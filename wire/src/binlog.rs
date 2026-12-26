@@ -2,6 +2,7 @@
 // of log rotation. Keep GTID ranges here, never SQL text or account secrets.
 mod archive;
 mod executed;
+mod recovery;
 mod stream;
 mod tagged;
 use super::*;
@@ -98,6 +99,7 @@ pub struct Binlog {
     // Core commits can publish several groups before wire dispatch resumes.
     pub published: VecDeque<(String, u64)>,
     files: VecDeque<File>,
+    recovery: recovery::Journal,
     capture: Option<Capture>,
     pub(super) seeded: String,
     purged: String,
@@ -107,6 +109,7 @@ impl Binlog {
         Self {
             published: VecDeque::new(),
             purged: previous.clone(),
+            recovery: Default::default(),
             files: VecDeque::from([File::new(index, previous, position)]),
             capture: None,
             seeded: String::new(),
@@ -391,6 +394,7 @@ impl Binlog {
                     .text()
             };
             self.files.drain(..count);
+            self.recovery.purge(self.files[0].index);
             self.files[0].purged_before = self.files[0].first_commit;
         }
         Ok(())

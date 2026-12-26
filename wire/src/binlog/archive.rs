@@ -132,8 +132,10 @@ impl Binlog {
     pub(crate) fn archive(&self, ids: &History) -> Option<Value> {
         let c = self.capture.as_ref()?;
         let files = self.files.iter().map(File::archive).collect::<Vec<_>>();
-        Some(json!({"executed":ids.text(),"accounts":c.accounts,
-            "next":u64::from(self.current().index)+1,"files":files,"seeded":self.seeded,"purged":self.purged}))
+        Some(
+            json!({"group_recovery":self.recovery.save(),"executed":ids.text(),"accounts":c.accounts,
+            "next":u64::from(self.current().index)+1,"files":files,"seeded":self.seeded,"purged":self.purged}),
+        )
     }
     pub fn save(&self, db: &Database, ids: &History) -> Result<()> {
         if !db.has_table_store() {
@@ -151,6 +153,14 @@ impl Binlog {
             let live = weak.upgrade().ok_or("Binary log closed")?;
             let mut draft = live.borrow().clone();
             draft.record(sid, seq, image, ddl);
+            if draft.current().stream.is_some() && image.group_gtid_block_size(sid).is_some() {
+                let file = draft.current().index;
+                if let Some(capture) = &live.borrow().capture {
+                    draft
+                        .recovery
+                        .append(file, sid, seq, &capture.previous, image, ddl);
+                }
+            }
             draft.published.push_back((sid.to_owned(), seq));
             let archive = draft.archive(ids).unwrap_or(Value::Null);
             Ok(mylite::PreparedLog {
@@ -210,6 +220,7 @@ impl Binlog {
                 server,
                 previous: db.fork(),
             });
+            self.recovery = recovery::Journal::load(&saved["group_recovery"], &self.files, ids)?;
             self.rotate(ids.text(), 4)?;
         }
         self.save(db, ids)?;

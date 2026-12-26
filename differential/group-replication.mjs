@@ -709,6 +709,11 @@ export async function coldGroup(nodes,version,freePort,phase,catchUp=false) {
     await a("INSERT INTO gr_test.cold VALUES(1)");
     assert.deepEqual(await b("SELECT WAIT_FOR_EXECUTED_GTID_SET(?,10) AS pending",[group+":1-3"]),[{pending:0}]);
     await b(stop);
+    if (catchUp==="archive") {
+      await wait(a,1);
+      await a("INSERT INTO gr_test.cold VALUES(3)");
+      await a("ALTER TABLE gr_test.cold ADD COLUMN stamp INT DEFAULT 8");
+    }
     await a(stop);
     await a("SET PERSIST group_replication_bootstrap_group=ON");
     return;
@@ -716,7 +721,9 @@ export async function coldGroup(nodes,version,freePort,phase,catchUp=false) {
   if (phase===1) {
     await wait(a,1);
     await a("SET PERSIST group_replication_bootstrap_group=OFF");
-    if (catchUp) {
+    if (catchUp==="archive") {
+      await a("UPDATE gr_test.cold SET stamp=9 WHERE id=3");
+    } else if (catchUp) {
       await a("INSERT INTO gr_test.cold VALUES(3)");
       await a("ALTER TABLE gr_test.cold ADD COLUMN stamp INT DEFAULT 8");
       await a("UPDATE gr_test.cold SET stamp=9 WHERE id=3");

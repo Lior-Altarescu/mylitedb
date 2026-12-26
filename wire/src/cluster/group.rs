@@ -241,6 +241,7 @@ impl Cluster {
         }
         // A new process has no cursor. Compare the actual restored objects
         // against the donor's matching baseline before replaying its suffix.
+        let mut archive = None;
         let recovered = if !resume_only
             && n.group_resume.is_none()
             && n.db.has_table_store()
@@ -252,7 +253,7 @@ impl Cluster {
                 donor.published()?
             } else {
                 let (start, image) = donor.group_boot.as_ref().ok_or(CONFIG)?;
-                if n.ids != donor.restored || n.position() != *start {
+                if !n.ids.subset(&donor.restored) || n.position() != *start {
                     return Err(CONFIG.into());
                 }
                 image.fork()
@@ -260,6 +261,24 @@ impl Cluster {
             let physical = published.fork();
             physical.replicate_accounts(&n.db);
             let mut local = n.db.fork();
+            if n.ids != donor.restored {
+                // The archived prefix predates the process-local log cursor.
+                // Keep it separate from the live suffix and preserve the
+                // receiver's existing archive. A seed resets import cursors.
+                if !n.checkpoints.is_empty() {
+                    return Err(CONFIG.into());
+                }
+                let mut log = n.binlog.borrow().clone();
+                let limit = RECOVERY_LIMIT
+                    .checked_sub(donor.position().saturating_sub(n.position()))
+                    .ok_or(CONFIG)?;
+                donor
+                    .binlog
+                    .borrow()
+                    .recover_group_history(&mut local, &mut log, &n.ids, &donor.restored, limit)
+                    .map_err(|_| CONFIG)?;
+                archive = Some((log, donor.restored.clone()));
+            }
             if !local.share_recovered_image(&physical)? {
                 return Err(CONFIG.into());
             }
@@ -293,7 +312,9 @@ impl Cluster {
                 .ok_or(CONFIG)?;
             // A cursor alone does not establish ancestry. Verify the complete
             // suffix before applying any image, including after a donor change.
-            let mut expected = n.ids.clone();
+            let mut expected = archive
+                .as_ref()
+                .map_or_else(|| n.ids.clone(), |(_, ids)| ids.clone());
             let pending: Vec<_> = donor.log.iter().skip(pos - donor.base).cloned().collect();
             for entry in &pending {
                 if entry.image.is_err() || expected.covers(&entry.origin, entry.seq, entry.seq) {
@@ -306,6 +327,12 @@ impl Cluster {
             }
             let n = &mut self.0[i];
             if let Some(projection) = recovered {
+                if let Some((log, ids)) = archive {
+                    n.db.apply_seed(&projection.physical, &ids, log.archive(&ids))?;
+                    *n.binlog.borrow_mut() = log;
+                    n.restored = ids.clone();
+                    n.ids = ids;
+                }
                 // The verified baseline now shares the donor's definitions.
                 // Keep the encoder on those identities or the first row
                 // event looks like unsupported DDL and invalidates the file.

@@ -40,6 +40,16 @@ fn fingerprint(item: Option<&Value>) -> Value {
 }
 
 impl Database {
+    // Member-local recovery users and administrator credentials can differ.
+    pub fn group_data_fingerprint(&self) -> Result<String> {
+        let mut image = self.data_image()?;
+        image["accounts"] = Value::Null;
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(image.to_string().as_bytes())
+        ))
+    }
+
     pub fn relay_metadata(&self, base: &Self) -> Result<Value> {
         let before = base.data_image()?;
         let after = self.data_image()?;

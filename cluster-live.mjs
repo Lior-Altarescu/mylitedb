@@ -327,14 +327,14 @@ for (const release of selectedReleases()) {
   const processes = [];
   const clients = [];
   const password = randomBytes(16).toString("hex");
-  const auto = ["--group-catchup","--group-cold","--group-boot","--group-restart","--group-crash-rejoin"].includes(process.argv[3]);
+  const auto = ["--group-archive","--group-catchup","--group-cold","--group-boot","--group-restart","--group-crash-rejoin"].includes(process.argv[3]);
   const config = join(temp,"boot.cnf");
   async function start(id, restartPort) {
     const port = restartPort ?? await freePort();
     const args = [
       auto ? "--defaults-file="+config : "--no-defaults",
       "--basedir=" + root,
-      ...(["--group-catchup","--group-cold","--group-crash-rejoin", "--group-restart", "--group-boot", "--group-replication", "--group-pair", "--group-blocks", "--group-seed","--group-donor","--group-election", "--group-tie", "--group-heal", "--group-retry"].includes(process.argv[3]) ? ["--plugin-dir=" + join(root, "lib/plugin")] : []),
+      ...(["--group-archive","--group-catchup","--group-cold","--group-crash-rejoin", "--group-restart", "--group-boot", "--group-replication", "--group-pair", "--group-blocks", "--group-seed","--group-donor","--group-election", "--group-tie", "--group-heal", "--group-retry"].includes(process.argv[3]) ? ["--plugin-dir=" + join(root, "lib/plugin")] : []),
       "--datadir=" + join(temp, "db" + id),
       "--mysqlx=OFF",
       "--secure-file-priv=NULL",
@@ -409,10 +409,10 @@ for (const release of selectedReleases()) {
         console.log(version,"crashed primary rejoined automatically as a secondary");
         continue;
       }
-      if (["--group-cold","--group-catchup"].includes(process.argv[3])) {
-        const catchUp = process.argv[3] === "--group-catchup";
+      if (["--group-archive","--group-cold","--group-catchup"].includes(process.argv[3])) {
+        const catchUp = process.argv[3] === "--group-archive" ? "archive" : process.argv[3] === "--group-catchup";
         const pair = [await start(1),await start(2)];
-        await coldGroup(pair,version,freePort,0);
+        await coldGroup(pair,version,freePort,0,catchUp);
         await pair[1].shutdown();
         await pair[0].shutdown();
         const a = await start(1,pair[0].port);

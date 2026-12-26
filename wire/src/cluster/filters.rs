@@ -2,6 +2,7 @@
 // performance_schema can distinguish global and per-channel changes.
 use super::*;
 
+const REWRITE: &str = "REPLICATE_REWRITE_DB";
 const DO_DB: &str = "REPLICATE_DO_DB";
 const IGNORE_DB: &str = "REPLICATE_IGNORE_DB";
 const DO: &str = "REPLICATE_DO_TABLE";
@@ -29,16 +30,34 @@ impl Filters {
             let key = key.value.to_ascii_uppercase();
             if !matches!(
                 key.as_str(),
-                DO_DB | IGNORE_DB | DO | IGNORE | WILD_DO | WILD_IGNORE
+                REWRITE | DO_DB | IGNORE_DB | DO | IGNORE | WILD_DO | WILD_IGNORE
             ) {
                 return Err("1235 42000 Unsupported replication filter".into());
             }
-            let end = rest
-                .iter()
-                .position(|t| *t == Token::RParen)
-                .ok_or(SYNTAX)?;
             let mut tables = vec![];
-            if end != 0 {
+            let mut end = 0;
+            if key == REWRITE {
+                if rest.first() != Some(&Token::RParen) {
+                    loop {
+                        let [Token::LParen, Token::Word(from), Token::Comma, Token::Word(to), Token::RParen, sep, ..] =
+                            &rest[end..]
+                        else {
+                            return Err(SYNTAX.into());
+                        };
+                        tables.push((from.value.clone(), to.value.clone()));
+                        end += 5;
+                        match sep {
+                            Token::Comma => end += 1,
+                            Token::RParen => break,
+                            _ => return Err(SYNTAX.into()),
+                        }
+                    }
+                }
+            } else if rest.first() != Some(&Token::RParen) {
+                end = rest
+                    .iter()
+                    .position(|t| *t == Token::RParen)
+                    .ok_or(SYNTAX)?;
                 for name in rest[..end].split(|t| *t == Token::Comma) {
                     if matches!(key.as_str(), DO_DB | IGNORE_DB) {
                         let [Token::Word(db)] = name else {
@@ -69,6 +88,12 @@ impl Filters {
         }
         Ok(filters)
     }
+    pub(super) fn rewrites(&self) -> &[(String, String)] {
+        self.0
+            .get(REWRITE)
+            .map_or(&[], |rule| rule.tables.as_slice())
+    }
+
     pub(super) fn accepts_database(&self, db: &str) -> bool {
         let matches = |rule: &Rule| rule.tables.iter().any(|(name, _)| name == db);
         if let Some(allow) = self.0.get(DO_DB).filter(|r| !r.tables.is_empty()) {
@@ -106,7 +131,9 @@ impl Filters {
             .into_iter()
             .flat_map(|r| &r.tables)
             .map(|(db, t)| {
-                if matches!(key, DO_DB | IGNORE_DB) {
+                if key == REWRITE {
+                    format!("({db},{t})")
+                } else if matches!(key, DO_DB | IGNORE_DB) {
                     db.clone()
                 } else {
                     format!("{db}.{t}")

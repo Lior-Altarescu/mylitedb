@@ -3,6 +3,7 @@
 use super::*;
 use std::{cmp::Reverse, rc::Rc};
 
+#[derive(Clone)]
 pub struct RowChanges {
     pub schema: String,
     pub name: String,
@@ -382,9 +383,17 @@ impl Database {
     }
 }
 
-// Project a logged change onto a snapshot which excludes session-local writes.
-// An incompatible DDL or conflicting row must stop snapshot replication.
+// Rewrite once, in declaration order, even when the target is also a source.
+fn mapped_schema<'a>(db: &'a str, rules: &'a [(String, String)]) -> &'a str {
+    rules
+        .iter()
+        .find(|(from, _)| from == db)
+        .map_or(db, |(_, to)| to.as_str())
+}
+
 impl Database {
+    // Project a logged change onto a snapshot which excludes session-local writes.
+    // An incompatible DDL or conflicting row must stop snapshot replication.
     pub fn project_commit(&self, base: &Self, target: &Self) -> Result<Self> {
         self.project_filtered_commit(base, target, |_, _| true, false)
             .map(|(db, _)| db)
@@ -399,14 +408,40 @@ impl Database {
         accepts: impl Fn(&str, &str) -> bool,
         ddl: bool,
     ) -> Result<(Self, bool)> {
+        self.project_mapped_commit(base, target, accepts, ddl, &[])
+    }
+
+    pub fn project_mapped_commit(
+        &self,
+        base: &Self,
+        target: &Self,
+        accepts: impl Fn(&str, &str) -> bool,
+        ddl: bool,
+        rewrites: &[(String, String)],
+    ) -> Result<(Self, bool)> {
         let mut skipped = false;
         let mut kept = false;
-        let mut include = |key: &str| {
-            let (schema, table) = schema::parts(key);
-            let yes = accepts(schema, table);
-            skipped |= !yes;
-            kept |= yes;
-            yes
+        let mut destinations = std::collections::BTreeSet::new();
+        let mut destination = |key: &str| -> Result<Option<String>> {
+            let (db, table) = schema::parts(key);
+            let mapped = mapped_schema(db, rewrites);
+            if !accepts(mapped, table) {
+                skipped = true;
+                return Ok(None);
+            }
+            kept = true;
+            let name = schema::key(mapped, table);
+            if !rewrites.is_empty() {
+                require(
+                    mapped == schema::DEFAULT || target.schemas.contains(mapped),
+                    "Replication rewrite destination database is missing",
+                )?;
+                require(
+                    destinations.insert(name.clone()),
+                    "Replication rewrite would merge multiple tables",
+                )?;
+            }
+            Ok(Some(name))
         };
         const CONFLICT: &str = "Replication conflict after unlogged changes";
         let mut out = target.fork();
@@ -468,37 +503,59 @@ impl Database {
             if current.is_some_and(|t| same(t, old) && t.rows.ptr_eq(&old.rows)) {
                 continue;
             }
-            if !include(key) {
+            let Some(name) = destination(key)? else {
+                continue;
+            };
+            let dest = target.tables.get(&name).ok_or(CONFLICT)?;
+            if !same(dest, old) && !ddl && &name != key {
+                // Independently created destination tables do not share a
+                // definition pointer. Compare their DDL after normalizing
+                // the database qualifier and preserve destination-only rows.
+                let mut normalized = old.clone();
+                Rc::make_mut(normalized.definition.as_mut().ok_or(CONFLICT)?).name =
+                    dest.ddl().name.clone();
+                require(
+                    normalized.show_create_sql() == dest.show_create_sql(),
+                    CONFLICT,
+                )?;
+                let t = current.filter(|t| same(t, old)).ok_or(CONFLICT)?;
+                out.tables.insert_mut(name, t.project_rows(old, dest)?);
                 continue;
             }
-            let dest = target.tables.get(key).ok_or(CONFLICT)?;
             require(same(dest, old), CONFLICT)?;
             if dest.rows.ptr_eq(&old.rows) {
                 if let Some(t) = current {
-                    out.tables.insert_mut(key.clone(), t.clone());
+                    out.tables.insert_mut(name, t.clone());
                 } else {
-                    out.tables.remove_mut(key);
+                    out.tables.remove_mut(&name);
                 }
             } else {
                 let t = current.filter(|t| same(t, old)).ok_or(CONFLICT)?;
-                out.tables
-                    .insert_mut(key.clone(), t.project_rows(old, dest)?);
+                out.tables.insert_mut(name, t.project_rows(old, dest)?);
             }
         }
         for (key, t) in self.tables.iter() {
-            if !base.tables.contains_key(key) && include(key) {
-                require(!target.tables.contains_key(key), CONFLICT)?;
-                out.tables.insert_mut(key.clone(), t.clone());
+            if !base.tables.contains_key(key) {
+                let Some(name) = destination(key)? else {
+                    continue;
+                };
+                require(!target.tables.contains_key(&name), CONFLICT)?;
+                out.tables.insert_mut(name, t.clone());
             }
         }
         if skipped && ddl {
             require(!kept, "Replication filter would split a DDL statement")?;
             out = target.fork();
             out.row_log = RowLog::default();
-        } else if skipped {
+        } else if skipped || (!ddl && !rewrites.is_empty()) {
             for (key, change) in self.row_log.statements.iter() {
-                if !accepts(&change.schema, &change.name) {
+                let db = mapped_schema(&change.schema, rewrites);
+                if !accepts(db, &change.name) {
                     out.row_log.statements.remove_mut(key);
+                } else if db != change.schema {
+                    let mut mapped = (**change).clone();
+                    mapped.schema = db.to_owned();
+                    out.row_log.statements.insert_mut(*key, Rc::new(mapped));
                 }
             }
         }

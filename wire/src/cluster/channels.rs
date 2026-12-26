@@ -126,16 +126,29 @@ impl Channel {
             if !n.ids.covers(&event.origin, event.seq, event.seq) {
                 // Query events use their selected database. Row events use
                 // the database in each table map, even in a mixed transaction.
-                let ddl = event.ddl.as_ref();
+                let mut ddl = event.ddl.clone();
+                let mut rewrites = self.filters.rewrites();
+                if let Some(q) = &mut ddl {
+                    // Query events change their default database, never the SQL
+                    // text. Only unqualified table names move with the default.
+                    let pair = rewrites.iter().find(|(from, _)| from == &q.schema);
+                    rewrites = &[];
+                    if let Some(pair) = pair.filter(|_| q.database_ddl.is_none()) {
+                        q.schema = pair.1.clone();
+                        if q.unqualified_table {
+                            rewrites = std::slice::from_ref(pair);
+                        }
+                    }
+                }
                 let target = n.published()?;
-                let (merged, omit_ddl) = if ddl.is_some_and(|q| {
+                let (merged, omit_ddl) = if ddl.as_ref().is_some_and(|q| {
                     !self
                         .filters
                         .accepts_database(q.database_ddl.as_deref().unwrap_or(&q.schema))
                 }) {
                     (target, true)
                 } else {
-                    image.project_filtered_commit(
+                    image.project_mapped_commit(
                         base,
                         &target,
                         |db, table| {
@@ -143,11 +156,12 @@ impl Channel {
                                 && self.filters.accepts_table(db, table)
                         },
                         ddl.is_some(),
+                        rewrites,
                     )?
                 };
                 n.apply_event(Rc::new(Entry {
                     image: Ok(merged),
-                    ddl: if omit_ddl { None } else { event.ddl.clone() },
+                    ddl: if omit_ddl { None } else { ddl },
                     time: event.time,
                     origin: event.origin.clone(),
                     seq: event.seq,

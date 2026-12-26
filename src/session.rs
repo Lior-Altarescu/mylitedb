@@ -37,6 +37,7 @@ pub struct LoggedQuery {
     // Database-level DDL uses its operand for replication filters even
     // when the session has selected a different schema.
     pub database_ddl: Option<String>,
+    pub unqualified_table: bool,
     pub schema: String,
     pub sql: String,
     pub account: bool,
@@ -656,6 +657,7 @@ impl Database {
                     let query = if capture {
                         admin::binlog::statement(&t, self.schema()).map(|sql| LoggedQuery {
                             database_ddl: None,
+                            unqualified_table: false,
                             schema: self.schema().to_owned(),
                             sql,
                             account: true,
@@ -1146,6 +1148,23 @@ impl Database {
         .map(|sql| {
             (
                 LoggedQuery {
+                    unqualified_table: match &c {
+                        Command::Sql(CreateTable(t), _) => t.name.0.len() == 1,
+                        Command::Sql(AlterTable { name, .. }, _) => name.0.len() == 1,
+                        Command::Sql(CreateIndex(index), _) => index.table_name.0.len() == 1,
+                        Command::Sql(Truncate { table_names, .. }, _) => {
+                            table_names.iter().all(|t| t.name.0.len() == 1)
+                        }
+                        Command::Sql(
+                            Drop {
+                                object_type: ObjectType::Table,
+                                names,
+                                ..
+                            },
+                            _,
+                        ) => names.iter().all(|name| name.0.len() == 1),
+                        _ => false,
+                    },
                     database_ddl: match &c {
                         Command::Sql(CreateDatabase { db_name, .. }, _) => db_name.0.first(),
                         Command::Sql(

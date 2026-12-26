@@ -2328,3 +2328,31 @@ test("a filtered replica relays only accepted rows from a mixed transaction", as
     assert.deepEqual(await sink.query("SELECT * FROM withheld"), []);
   }, {executable,initSql}), {executable,replicas:1,initSql,binlog:true});
 });
+
+test("database rewrites propagate the destination in query and row events", async t => {
+  if (!zlib.crc32) return t.skip("Node lacks crc32");
+  await withCluster(async ({primary, replicas:[relay]}) => withServer(async sink => {
+    await primary.query("CREATE DATABASE original_db");
+    await primary.query("CREATE DATABASE mapped_db");
+    await relay.query("STOP REPLICA SQL_THREAD");
+    await relay.query("CHANGE REPLICATION FILTER REPLICATE_REWRITE_DB=((original_db, mapped_db)), REPLICATE_DO_TABLE=(mapped_db.items) FOR CHANNEL ''");
+    await relay.query("START REPLICA SQL_THREAD");
+    const [start] = await relay.query("SHOW BINARY LOG STATUS");
+    await primary.query("USE original_db");
+    await primary.query("CREATE TABLE items(id INT PRIMARY KEY)");
+    await primary.query("INSERT INTO items VALUES(1)");
+    await primary.query("UPDATE items SET id=2");
+    const [state] = await relay.query("SHOW REPLICA STATUS");
+    assert.equal(state.Last_SQL_Error, "");
+    assert.equal(state.Replicate_Rewrite_DB, "(original_db,mapped_db)");
+    assert.deepEqual(await relay.query("SELECT * FROM mapped_db.items"), [{id:2}]);
+    assert.deepEqual(await relay.query("SHOW TABLES FROM original_db"), []);
+    let cursor = {file:start.File, position:start.Position};
+    for (const changes of [0,1,1]) {
+      const batch = await sink.pullBinlog(await relay.connect(), cursor, {ddlSchema:"mapped_db"});
+      assert.equal(batch.changes, changes);
+      cursor = batch.cursor;
+    }
+    assert.deepEqual(await sink.query("SELECT * FROM mapped_db.items"), [{id:2}]);
+  }, {executable,initSql:"CREATE DATABASE mapped_db"}), {executable,replicas:1,binlog:true});
+});

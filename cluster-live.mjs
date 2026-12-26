@@ -256,7 +256,24 @@ async function run(primary, replica, configureChannel) {
   await ready();
   result.push(await replica("SELECT * FROM sample.included ORDER BY id"), await replica("SELECT * FROM outside_filter.other"));
   await replica("STOP REPLICA SQL_THREAD FOR CHANNEL 'east'");
-  await filter("REPLICATE_IGNORE_DB=()");
+  await filter("REPLICATE_IGNORE_DB=(), REPLICATE_REWRITE_DB=((sample,accepted_db),(unused,other)), REPLICATE_DO_DB=(accepted_db)");
+  result.push(await filters(), (await status()).Replicate_Rewrite_DB);
+  await replica("START REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await primary("USE sample");
+  await primary("CREATE TABLE mapped(id INT PRIMARY KEY)");
+  await primary("CREATE TABLE sample.qualified_name(id INT)");
+  await primary("USE outside_filter");
+  await primary("INSERT INTO sample.mapped VALUES(1),(2)");
+  await primary("UPDATE sample.mapped SET id=3 WHERE id=2");
+  await primary("DELETE FROM sample.mapped WHERE id=1");
+  await ready();
+  result.push(await replica("SHOW TABLES FROM sample LIKE 'mapped'"),
+    await replica("SHOW TABLES FROM sample LIKE 'qualified_name'"),
+    await replica("SHOW TABLES FROM accepted_db"),
+    await replica("SELECT * FROM accepted_db.mapped ORDER BY id"));
+  await replica("STOP REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await filter("REPLICATE_REWRITE_DB=(), REPLICATE_DO_DB=()");
+  result.push((await status()).Replicate_Rewrite_DB);
   await primary("USE sample");
   await replica("STOP REPLICA FOR CHANNEL 'east'");
   // Keep both receivers stopped. MySQL permits separate configurations for

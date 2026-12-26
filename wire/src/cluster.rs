@@ -1154,11 +1154,12 @@ impl Cluster {
                         c.filters.list("REPLICATE_WILD_DO_TABLE"),
                         c.filters.list("REPLICATE_WILD_IGNORE_TABLE"),
                         c.filters.list("REPLICATE_DO_DB"),
-                        c.filters.list("REPLICATE_IGNORE_DB")
+                        c.filters.list("REPLICATE_IGNORE_DB"),
+                        c.filters.list("REPLICATE_REWRITE_DB")
                     ]));
                 }
                 return Ok(Some(
-                    json!({"columns":["Source_Host","Source_Port","Source_Server_Id","Replica_IO_Running","Replica_SQL_Running","Source_Log_File","Read_Source_Log_Pos","Exec_Source_Log_Pos","Seconds_Behind_Source","Last_Errno","Last_Error","Executed_Gtid_Set","Retrieved_Gtid_Set","Pending_Transactions","Source_UUID","SQL_Delay","Last_SQL_Error","Last_SQL_Errno","Channel_Name","Source_User","Auto_Position","Connect_Retry","Source_Retry_Count","Relay_Source_Log_File","Last_IO_Errno","Last_IO_Error","Until_Condition","Until_Log_File","Until_Log_Pos","Replicate_Do_Table","Replicate_Ignore_Table","Replicate_Wild_Do_Table","Replicate_Wild_Ignore_Table","Replicate_Do_DB","Replicate_Ignore_DB"],"rows":rows}),
+                    json!({"columns":["Source_Host","Source_Port","Source_Server_Id","Replica_IO_Running","Replica_SQL_Running","Source_Log_File","Read_Source_Log_Pos","Exec_Source_Log_Pos","Seconds_Behind_Source","Last_Errno","Last_Error","Executed_Gtid_Set","Retrieved_Gtid_Set","Pending_Transactions","Source_UUID","SQL_Delay","Last_SQL_Error","Last_SQL_Errno","Channel_Name","Source_User","Auto_Position","Connect_Retry","Source_Retry_Count","Relay_Source_Log_File","Last_IO_Errno","Last_IO_Error","Until_Condition","Until_Log_File","Until_Log_Pos","Replicate_Do_Table","Replicate_Ignore_Table","Replicate_Wild_Do_Table","Replicate_Wild_Ignore_Table","Replicate_Do_DB","Replicate_Ignore_DB","Replicate_Rewrite_DB"],"rows":rows}),
                 ));
             }
             cmd if cmd.starts_with("START REPLICA") || cmd.starts_with("STOP REPLICA") => {

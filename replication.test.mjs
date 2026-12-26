@@ -1073,3 +1073,31 @@ for (const binlog of [false, true]) {
     }, {replicas:1, executable, binlog});
   });
 }
+
+test("rewrite into an existing table preserves local rows and rejects incompatible definitions", async () => {
+  await withCluster(async ({primary, replicas:[r]}) => {
+    for (const name of ["origin_db","copy_db"]) {
+      await primary.query(`CREATE DATABASE ${name}`);
+      await primary.query(`CREATE TABLE ${name}.items (id INT PRIMARY KEY)`);
+    }
+    await primary.query("CREATE TABLE origin_db.different(id INT PRIMARY KEY)");
+    await primary.query("CREATE TABLE copy_db.different(id VARCHAR(20) PRIMARY KEY)");
+    await primary.query("INSERT INTO copy_db.items VALUES(99)");
+    await r.query("STOP REPLICA SQL_THREAD");
+    const change = rules => r.query("CHANGE REPLICATION FILTER REPLICATE_REWRITE_DB=" + rules);
+    await change("((origin_db,copy_db))");
+    await assert.rejects(change("((origin_db,copy_db),(broken))"), {errno:1064});
+    assert.equal((await r.query("SHOW REPLICA STATUS"))[0].Replicate_Rewrite_DB,"(origin_db,copy_db)");
+    await r.query("START REPLICA SQL_THREAD");
+    await primary.query("INSERT INTO origin_db.items VALUES(1),(2)");
+    await primary.query("UPDATE origin_db.items SET id=3 WHERE id=1");
+    await primary.query("DELETE FROM origin_db.items WHERE id=2");
+    assert.deepEqual(await r.query("SELECT * FROM copy_db.items ORDER BY id"), [{id:3},{id:99}]);
+    assert.deepEqual(await r.query("SELECT * FROM origin_db.items"), []);
+    await primary.query("INSERT INTO origin_db.different VALUES(1)");
+    const [state] = await r.query("SHOW REPLICA STATUS");
+    assert.equal(state.Replica_SQL_Running, "No");
+    assert.match(state.Last_SQL_Error,/conflict/i);
+    assert.deepEqual(await r.query("SELECT * FROM copy_db.different"), []);
+  }, {executable,replicas:1});
+});

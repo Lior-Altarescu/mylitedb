@@ -225,6 +225,66 @@ fn show_charsets(tail: &[Token], collations: bool) -> Result<(Statement, Options
     extended(&tokens)
 }
 
+// sqlparser accepts one OF target per clause. Expand a list into equivalent
+// clauses, copying the trailing wait policy to every target in that list.
+fn expand_lock_lists(tokens: Vec<Token>) -> Vec<Token> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i + 3 < tokens.len() {
+        if word(&tokens[i]) != "FOR"
+            || !matches!(word(&tokens[i + 1]).as_str(), "UPDATE" | "SHARE")
+            || word(&tokens[i + 2]) != "OF"
+        {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 3;
+        let mut names = Vec::new();
+        loop {
+            let name = end;
+            if !matches!(tokens.get(end), Some(Token::Word(_))) {
+                return tokens;
+            }
+            end += 1;
+            if tokens.get(end) == Some(&Token::Period) {
+                if !matches!(tokens.get(end + 1), Some(Token::Word(_))) {
+                    return tokens;
+                }
+                end += 2;
+            }
+            names.push(name..end);
+            if tokens.get(end) != Some(&Token::Comma) {
+                break;
+            }
+            end += 1;
+        }
+        let policy = end;
+        if tokens.get(end).is_some_and(|t| word(t) == "NOWAIT") {
+            end += 1;
+        } else if tokens.get(end).is_some_and(|t| word(t) == "SKIP")
+            && tokens.get(end + 1).is_some_and(|t| word(t) == "LOCKED")
+        {
+            end += 2;
+        }
+        if names.len() > 1 {
+            out.extend_from_slice(&tokens[start..i]);
+            for name in names {
+                out.extend_from_slice(&tokens[i..i + 3]);
+                out.extend_from_slice(&tokens[name]);
+                out.extend_from_slice(&tokens[policy..end]);
+            }
+            start = end;
+        }
+        i = end;
+    }
+    if start == 0 {
+        return tokens;
+    }
+    out.extend_from_slice(&tokens[start..]);
+    out
+}
+
 fn extended(tokens: &[Token]) -> Result<(Statement, Options)> {
     if tokens.len() > 3
         && word(&tokens[0]) == "CREATE"
@@ -533,7 +593,7 @@ fn extended(tokens: &[Token]) -> Result<(Statement, Options)> {
         }
     }
     let mut parsed = Parser::new(&MySqlDialect {})
-        .with_tokens(cleaned)
+        .with_tokens(expand_lock_lists(cleaned))
         .parse_statements()
         .map_err(|e| format!("1064 42000 {e}"))?;
     require(parsed.len() == 1, "expected one statement")?;

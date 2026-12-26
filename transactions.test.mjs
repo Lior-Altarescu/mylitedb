@@ -108,6 +108,9 @@ try {
   worker.exec('BEGIN; SELECT id FROM jobs WHERE id=1 FOR UPDATE NOWAIT');
   const query = 'SELECT j.id FROM jobs j JOIN owners o ON j.owner_id=o.id ORDER BY j.id FOR UPDATE SKIP LOCKED';
   assert.deepEqual(worker.query(query).rows, [{id:2}]);
+  const joined = 'SELECT j.id FROM jobs j JOIN owners o ON j.owner_id=o.id ORDER BY j.id';
+  assert.deepEqual(worker.query(joined + ' FOR SHARE OF j,o SKIP LOCKED').rows, [{id:2}]);
+  assert.deepEqual(worker.query(joined + ' FOR UPDATE OF j NOWAIT FOR SHARE OF o SKIP LOCKED').rows, [{id:2}]);
   locker.query('ROLLBACK');
   assert.deepEqual(worker.query(query).rows, [{id:1},{id:2}]);
   worker.query('COMMIT');

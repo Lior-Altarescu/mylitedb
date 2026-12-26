@@ -1003,7 +1003,7 @@ Inspect `information_schema.innodb_trx` for `trx_weight`, `trx_rows_modified`, `
 
 Commit, full rollback, reset and close release locks. A new BEGIN and ordinary non-temporary table DDL commit pending shared writes. Locking reads support LIMIT with simple column ordering.
 
-A joined locking read locks matching rows in each source by default. Use `OF` with one alias to lock only that source. For example, two workers can claim separate jobs that have the same owner.
+A joined locking read locks matching rows in each source by default. Use `OF` with one or more aliases to lock only those sources. For example, two workers can claim separate jobs that have the same owner.
 
 ```sql
 START TRANSACTION;
@@ -1013,7 +1013,9 @@ ORDER BY o.priority DESC, j.id
 LIMIT 1 FOR UPDATE OF j SKIP LOCKED;
 ```
 
-Keep the connection open to update the selected job, then commit or roll back. With a left join, skipping a locked right row can return the left row with NULL values on the right. Joined locking reads track matching records, including rows consumed by OFFSET. InnoDB can lock additional records or gaps depending on its access plan. Multiple locking clauses, multiple OF targets, derived tables and grouped locking joins are unsupported.
+Keep the connection open to update the selected job, then commit or roll back. With a left join, skipping a locked right row can return the left row with NULL values on the right. Joined locking reads track matching records, including rows consumed by OFFSET. InnoDB can lock additional records or gaps depending on its access plan. Derived tables and grouped locking joins are unsupported.
+
+Use `FOR UPDATE OF j, o NOWAIT` to apply the same policy to both aliases. To claim jobs exclusively while allowing other readers to share an owner, use `FOR UPDATE OF j SKIP LOCKED FOR SHARE OF o NOWAIT`. A busy job is skipped. An exclusive lock on its owner causes error 3572. Use each alias only once. A duplicate target raises 3569 and an unresolved alias raises 3568.
 
 Shared sessions and TCP connections can each create a private table with the same name. Keep using the same connection for all statements that need that table. Grant `CREATE TEMPORARY TABLES` on the database to let a user create temporary tables without granting permanent table creation.
 

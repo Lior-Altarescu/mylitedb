@@ -785,7 +785,7 @@ impl Database {
         }
         let ids = writes.ids;
         if self.shared.is_some() {
-            self.touched.extend(ids.iter().map(|id| (n.clone(), *id)));
+            self.touched.extend(ids.iter().map(|id| ((n.clone(), *id), session::LockMode::default())));
         }
         // Cascades bypass child triggers, but parent AFTER triggers must
         // see their effects and cannot repair a failed constraint.

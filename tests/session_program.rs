@@ -790,3 +790,83 @@ fn joined_locks_distinguish_self_join_aliases_and_null_extended_rows() {
     a.execute("SELECT id FROM tree WHERE id=3 FOR UPDATE NOWAIT", &[])
         .unwrap();
 }
+
+#[test]
+fn locking_lists_apply_the_policy_to_each_alias_and_reject_overlaps() {
+    let mut a = Database::new();
+    a.exec(
+        "CREATE TABLE jobs(id INT PRIMARY KEY);
+        CREATE TABLE owners(id INT PRIMARY KEY);
+        INSERT INTO jobs VALUES(1),(2); INSERT INTO owners VALUES(1),(2)",
+        false,
+    )
+    .unwrap();
+    let mut b = a.session().unwrap();
+    let join = "SELECT j.id FROM jobs j JOIN owners o ON j.id=o.id ORDER BY j.id";
+    a.exec(
+        "BEGIN; SELECT id FROM jobs WHERE id=1 FOR UPDATE;
+        SELECT id FROM owners WHERE id=2 FOR UPDATE",
+        false,
+    )
+    .unwrap();
+    let run = |db: &mut Database, clause: &str| db.execute(&format!("{join} {clause}"), &[]);
+    for list in ["j,o", "o,j", "ddl_test.j, ddl_test.o"] {
+        assert_eq!(
+            run(&mut b, &format!("FOR SHARE OF {list} SKIP LOCKED")).unwrap()["rows"],
+            json!([])
+        );
+        assert!(run(&mut b, &format!("FOR UPDATE OF {list} NOWAIT"))
+            .unwrap_err()
+            .starts_with("3572"));
+    }
+    assert!(run(&mut b, "FOR UPDATE OF j FOR SHARE OF o NOWAIT")
+        .unwrap_err()
+        .starts_with("1205"));
+    assert!(run(&mut b, "FOR SHARE OF j NOWAIT FOR UPDATE OF o")
+        .unwrap_err()
+        .starts_with("3572"));
+    assert!(run(&mut b, "FOR UPDATE OF J")
+        .unwrap_err()
+        .starts_with("3568"));
+    assert!(run(&mut b, "FOR UPDATE OF j,o FOR SHARE OF o")
+        .unwrap_err()
+        .starts_with("3569"));
+    a.execute("ROLLBACK", &[]).unwrap();
+    assert_eq!(
+        run(&mut b, "FOR UPDATE OF j,o").unwrap()["rows"],
+        json!([{"id":1},{"id":2}])
+    );
+}
+
+#[test]
+fn a_self_join_takes_the_strongest_requested_lock_on_each_row() {
+    let mut a = Database::new();
+    a.exec(
+        "CREATE TABLE link(id INT PRIMARY KEY, parent INT); INSERT INTO link VALUES(1,1),(2,1)",
+        false,
+    )
+    .unwrap();
+    let mut b = a.session().unwrap();
+    for mode in [
+        "FOR SHARE OF c FOR UPDATE OF p",
+        "FOR UPDATE OF p FOR SHARE OF c",
+    ] {
+        a.execute("BEGIN", &[]).unwrap();
+        a.execute(
+            &format!("SELECT c.id FROM link c JOIN link p ON p.id=c.parent {mode}"),
+            &[],
+        )
+        .unwrap();
+        assert!(b
+            .execute("SELECT id FROM link WHERE id=1 FOR SHARE NOWAIT", &[])
+            .unwrap_err()
+            .starts_with("3572"));
+        b.execute("SELECT id FROM link WHERE id=2 FOR SHARE NOWAIT", &[])
+            .unwrap();
+        assert!(b
+            .execute("SELECT id FROM link WHERE id=2 FOR UPDATE NOWAIT", &[])
+            .unwrap_err()
+            .starts_with("3572"));
+        a.execute("COMMIT", &[]).unwrap();
+    }
+}

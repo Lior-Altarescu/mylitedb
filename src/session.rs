@@ -9,6 +9,22 @@ use std::{
     rc::{Rc, Weak},
 };
 type Key = (String, u64);
+
+// Writes take an exclusive lock and wait. A joined read can specify a
+// different strength and wait policy for each source.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LockMode {
+    pub share: bool,
+    pub nowait: bool,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct LockTarget {
+    pub name: Option<String>,
+    pub mode: LockMode,
+    pub busy: std::collections::BTreeSet<u64>,
+}
+
 enum RoutineGrants {
     Create(&'static str, String),
     Drop(&'static str, String),
@@ -258,13 +274,7 @@ impl Database {
         q: &mut Query,
         args: &[Value],
         opts: &mut syntax::Options,
-    ) -> Result<(bool, Option<(String, Term)>)> {
-        let [lock] = q.locks.as_slice() else {
-            return Err("expected one lock".into());
-        };
-        let nowait = lock.nonblock == Some(NonBlock::Nowait);
-        let skip = lock.nonblock == Some(NonBlock::SkipLocked);
-        let exclusive = lock.lock_type == LockType::Update;
+    ) -> Result<Option<(String, Term)>> {
         let SetExpr::Select(s) = &*q.body else {
             return Err("expected SELECT".into());
         };
@@ -272,7 +282,7 @@ impl Database {
             !s.from.is_empty() && q.with.is_none(),
             "expected base tables for locking read",
         )?;
-        let mut targets = vec![];
+        let mut sources = vec![];
         for factor in s
             .from
             .iter()
@@ -280,25 +290,43 @@ impl Database {
         {
             let (name, alias) = self.resolve_table(factor)?;
             self.table(&name)?;
-            let selected = lock.of.as_ref().is_none_or(|of| match of.0.as_slice() {
-                [n] => n.value.eq_ignore_ascii_case(&alias),
-                [db, n] => {
-                    schema::parts(&name).0 == db.value && n.value.eq_ignore_ascii_case(&alias)
-                }
-                _ => false,
-            });
-            let busy = if selected && skip {
-                self.unavailable_rows(&name, exclusive)
-            } else {
-                Default::default()
-            };
-            targets.push((selected.then_some(name), busy));
+            sources.push((name, alias));
         }
-        if let Some(of) = &lock.of {
-            if targets.iter().all(|(t, _)| t.is_none()) {
-                return Err(format!(
-                    "3568 HY000 Unresolved table name `{of}` in locking clause."
-                ));
+        let mut targets = vec![LockTarget::default(); sources.len()];
+        for lock in &q.locks {
+            let mut resolved = false;
+            for ((name, alias), target) in sources.iter().zip(&mut targets) {
+                if let Some(of) = &lock.of {
+                    let selected = match of.0.as_slice() {
+                        [n] => n.value == *alias,
+                        [db, n] => schema::parts(name).0 == db.value && n.value == *alias,
+                        _ => false,
+                    };
+                    if !selected {
+                        continue;
+                    }
+                }
+                resolved = true;
+                if target.name.is_some() {
+                    return Err(format!(
+                        "3569 HY000 Table `{alias}` appears in multiple locking clauses."
+                    ));
+                }
+                target.name = Some(name.clone());
+                target.mode = LockMode {
+                    share: lock.lock_type == LockType::Share,
+                    nowait: lock.nonblock == Some(NonBlock::Nowait),
+                };
+                if lock.nonblock == Some(NonBlock::SkipLocked) {
+                    target.busy = self.unavailable_rows(name, !target.mode.share);
+                }
+            }
+            if !resolved {
+                if let Some(of) = &lock.of {
+                    return Err(format!(
+                        "3568 HY000 Unresolved table name `{of}` in locking clause."
+                    ));
+                }
             }
         }
         if targets.len() > 1 {
@@ -306,14 +334,15 @@ impl Database {
             // row identities follow their result rows until lock acquisition.
             opts.join_locks = Some(Box::new(query::JoinLocks::new(targets)));
             q.locks.clear();
-            return Ok((nowait, None));
+            return Ok(None);
         }
         require(
             s.projection.iter().all(|i| !i.to_string().contains('?')),
             "unsupported locking read projection",
         )?;
-        let (name, alias) = self.resolve_table(&s.from[0].relation)?;
-        for id in &targets[0].1 {
+        let (name, alias) = sources.pop().unwrap();
+        let mode = targets[0].mode;
+        for id in &targets[0].busy {
             let table = self.tables.get_mut(&name).unwrap();
             if table.rows.get(id).is_some() {
                 table.remove_row(*id)?;
@@ -351,16 +380,13 @@ impl Database {
             });
         }
         self.touched
-            .extend(ids.into_iter().map(|id| (name.clone(), id)));
+            .extend(ids.into_iter().map(|id| ((name.clone(), id), mode)));
         q.locks.clear();
-        Ok((
-            nowait,
-            (matches!(
-                self.effective_isolation(),
-                TransactionIsolationLevel::RepeatableRead | TransactionIsolationLevel::Serializable
-            ) && q.limit.is_none())
-            .then_some((name, filter)),
-        ))
+        Ok((matches!(
+            self.effective_isolation(),
+            TransactionIsolationLevel::RepeatableRead | TransactionIsolationLevel::Serializable
+        ) && q.limit.is_none())
+        .then_some((name, filter)))
     }
     pub fn claimed_gtids(&self) -> Vec<(String, u64)> {
         let Some(s) = &self.shared else { return vec![] };
@@ -954,8 +980,6 @@ impl Database {
                 }
             }
         }
-        let mut share = false;
-        let mut nowait = false;
         let mut range = None;
         let original = if dirty_read {
             let view = draft.dirty_view()?;
@@ -974,8 +998,7 @@ impl Database {
         };
         if let Command::Sql(Statement::Query(q), opts) = &mut c {
             if locking {
-                share = q.locks[0].lock_type == LockType::Share;
-                (nowait, range) = draft.locking_read(q, args, opts)?;
+                range = draft.locking_read(q, args, opts)?;
             }
         }
         // An ordinary DROP still commits before execution. Once resolved to
@@ -1140,7 +1163,7 @@ impl Database {
         if let Some(s) = &mut draft.shared {
             draft
                 .touched
-                .retain(|(name, _)| !draft.temporary.contains(name));
+                .retain(|((name, _), _)| !draft.temporary.contains(name));
             range = range.filter(|(name, _)| !draft.temporary.contains(name));
             let mut hub = s.hub.borrow_mut();
             hub.readers.retain(|_, readers| {
@@ -1152,7 +1175,7 @@ impl Database {
             hub.ranges.retain(|(_, _, o)| o.strong_count() > 0);
             // A statement stops on its first blocked row. All incompatible
             // owners of that one row are visible at the same time.
-            for key in &draft.touched {
+            for (key, mode) in &draft.touched {
                 let mut add = |other: &Weak<u32>| {
                     if !other.ptr_eq(&owner) {
                         if let Some(id) = other.upgrade() {
@@ -1165,7 +1188,7 @@ impl Database {
                 if let Some(holder) = hub.locks.get(key) {
                     add(holder);
                 }
-                if !share {
+                if !mode.share {
                     if let Some(readers) = hub.readers.get(key) {
                         for reader in readers {
                             add(reader);
@@ -1184,7 +1207,7 @@ impl Database {
                     }
                 }
                 if !self.blockers.is_empty() {
-                    return Err(if nowait{"3572 HY000 Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set"}else{"1205 HY000 Lock wait timeout exceeded"}.into());
+                    return Err(if mode.nowait{"3572 HY000 Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set"}else{"1205 HY000 Lock wait timeout exceeded"}.into());
                 }
             }
             require(
@@ -1192,7 +1215,7 @@ impl Database {
                 "1205 HY000 Lock wait timeout exceeded",
             )?;
             if allocating && active {
-                for (name, _) in &draft.touched {
+                for ((name, _), _) in &draft.touched {
                     if let (Some(committed), Some(local)) =
                         (hub.committed.tables.get_mut(name), draft.tables.get(name))
                     {
@@ -1268,7 +1291,8 @@ impl Database {
                 if let Some((name, filter)) = range {
                     hub.ranges.push((name, filter, owner.clone()));
                 }
-                for k in &draft.touched {
+                for (k, mode) in &draft.touched {
+                    let share = mode.share;
                     if let Some(tx) = &mut draft.transaction {
                         let (existing, changed) = if let Some(before) = &before_write {
                             let old = before.get(&k.0).and_then(|table| table.rows.get(&k.1));

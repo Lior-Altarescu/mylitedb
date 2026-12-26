@@ -3463,6 +3463,12 @@ test("joined reads lock both sources or the requested alias and skip unavailable
       [second], [first, second], [second], blocked,
       skipped, [first, second, unmatched], skipped, blocked,
       [first, second],
+      [first], blocked, blocked, blocked, blocked,
+      [first], [{id:1}], blocked, blocked, blocked,
+      [first], [{id:1}], blocked, blocked, blocked,
+      [3569,"HY000"], [3569,"HY000"], [3569,"HY000"], [3569,"HY000"],
+      [3568,"HY000"], [3568,"HY000"],
+      [second], blocked, blocked, [second],
     ]);
   }));
 

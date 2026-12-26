@@ -1,7 +1,7 @@
 mod grouped;
 pub(crate) mod positions;
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use Cell::*;
 
 enum Output {
@@ -472,24 +472,30 @@ fn join_key(term: &Term, start: usize) -> Option<(usize, usize)> {
 // side of an outer join has no physical record to lock.
 #[derive(Clone)]
 pub(crate) struct JoinLocks {
-    targets: Vec<(Option<String>, BTreeSet<u64>)>,
+    targets: Vec<session::LockTarget>,
     paths: Vec<Vec<Option<u64>>>,
-    pub touched: Vec<(String, u64)>,
+    pub touched: Vec<((String, u64), session::LockMode)>,
 }
 impl JoinLocks {
-    pub fn new(targets: Vec<(Option<String>, BTreeSet<u64>)>) -> Self {
+    pub fn new(targets: Vec<session::LockTarget>) -> Self {
         Self { targets, paths: Vec::new(), touched: Vec::new() }
     }
 
     fn acquire(&mut self, rows: &[Row]) {
-        let mut seen = BTreeSet::new();
+        let mut seen = BTreeMap::new();
         for row in rows {
             let Some(Num(position)) = row.last() else { unreachable!() };
-            for ((name, _), id) in self.targets.iter().zip(&self.paths[*position as usize]) {
-                if let (Some(name), Some(id)) = (name, id) {
-                    if seen.insert((name, *id)) {
-                        self.touched.push((name.clone(), *id));
-                    }
+            for (target, id) in self.targets.iter().zip(&self.paths[*position as usize]) {
+                if let (Some(name), Some(id)) = (&target.name, id) {
+                    // Two self-join aliases may visit the same physical row.
+                    // Keep its first position and take the stronger lock.
+                    let index = *seen.entry((name, *id)).or_insert_with(|| {
+                        self.touched.push(((name.clone(), *id), target.mode));
+                        self.touched.len() - 1
+                    });
+                    let mode = &mut self.touched[index].1;
+                    mode.share &= target.mode.share;
+                    mode.nowait |= target.mode.nowait;
                 }
             }
         }
@@ -519,7 +525,7 @@ fn join(
             }
         };
         let mut consider = |id: u64, other: &Row| -> Result<()> {
-            if locks.as_ref().is_some_and(|l| l.targets[factor].1.contains(&id)) {
+            if locks.as_ref().is_some_and(|l| l.targets[factor].busy.contains(&id)) {
                 return Ok(());
             }
             let mut combined = row.clone();
@@ -1156,7 +1162,7 @@ impl Database {
             let mut rows = vec![];
             for (id, row) in t.rows.iter() {
                 if let Some(trace) = &mut locks {
-                    if trace.targets[0].1.contains(id) { continue; }
+                    if trace.targets[0].busy.contains(id) { continue; }
                     trace.paths.push(vec![Some(*id)]);
                 }
                 rows.push(row.clone());

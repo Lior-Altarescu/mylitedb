@@ -5,28 +5,86 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Link {
     pub uuid: String,
+    pub read_only: bool,
+    // Keep the original channel fields at the top level for older snapshots.
+    #[serde(flatten)]
+    pub first: SavedChannel,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<SavedChannel>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub(super) struct SavedChannel {
     pub source: Option<usize>,
     pub options: SourceOptions,
     pub delay: Duration,
     pub receiver: bool,
     pub running: bool,
-    pub read_only: bool,
     // Filter rules are runtime-only. A filtered replica must continue to
     // apply deltas after restart, even when its GTIDs equal the source's.
     #[serde(default)]
     pub projected: bool,
 }
-impl Link {
-    pub fn follow(&mut self, source: Option<usize>) {
-        self.source = source;
-        self.projected = false;
-        self.options = SourceOptions {
-            auto_position: source.is_some(),
+impl SavedChannel {
+    pub fn capture(c: &Channel) -> Self {
+        Self {
+            source: c.source,
+            options: c.options.clone(),
+            delay: c.delay,
+            receiver: c.receiver,
+            running: c.running && c.until.is_none(),
+            projected: c.cursor.is_some(),
+        }
+    }
+
+    fn restore(&self, cluster: &Cluster) -> io::Result<Channel> {
+        let mut c = Channel {
+            source: self.source,
+            options: self.options.clone(),
+            delay: self.delay,
+            receiver: self.receiver,
+            running: self.running,
+            received: 4,
             ..Default::default()
         };
-        self.receiver = source.is_some();
-        self.running = source.is_some();
+        if self.projected {
+            let src = &cluster.0[self
+                .source
+                .ok_or_else(|| io::Error::other("Missing source"))?];
+            // At boot there is no retained suffix. Channel::advance checks
+            // restored GTIDs before accepting any new transactions.
+            c.received = src.position();
+            c.cursor = Some((c.received, src.published().map_err(io::Error::other)?));
+        }
+        Ok(c)
+    }
+}
+
+impl Link {
+    pub fn follow(&mut self, source: Option<usize>) {
+        self.extra.clear();
+        self.first = SavedChannel {
+            source,
+            options: SourceOptions {
+                auto_position: source.is_some(),
+                ..Default::default()
+            },
+            receiver: source.is_some(),
+            running: source.is_some(),
+            delay: self.first.delay,
+            ..Default::default()
+        };
         self.read_only = source.is_some();
+    }
+
+    fn valid(&self, i: usize, count: usize) -> bool {
+        let mut names = std::collections::HashSet::new();
+        std::iter::once(&self.first).chain(&self.extra).all(|c| {
+            (self.extra.is_empty() || c.projected)
+                && (!c.projected || c.source.is_some())
+                && c.source.is_none_or(|id| id < count && id != i)
+                && names.insert(&c.options.channel)
+        })
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -62,7 +120,7 @@ impl Storage {
                     .links
                     .iter()
                     .enumerate()
-                    .any(|(i, l)| l.source.is_some_and(|id| id >= count || id == i))
+                    .any(|(i, l)| !l.valid(i, count))
             {
                 return Err(io::Error::other("Incompatible cluster topology"));
             }
@@ -98,31 +156,17 @@ impl Storage {
     }
     pub(crate) fn install(mut self, cluster: &mut Cluster, dual: bool) -> io::Result<usize> {
         if self.restored() {
-            for (node, link) in cluster.0.iter_mut().zip(&self.topology.links) {
-                node.link.source = link.source;
-                node.link.options = link.options.clone();
-                node.link.delay = link.delay;
-                node.link.receiver = link.receiver;
-                node.link.running = link.running;
-                node.db.set_replica_role(link.read_only);
-            }
             for (i, link) in self.topology.links.iter().enumerate() {
-                if !link.projected {
-                    continue;
-                }
-                let id = link
-                    .source
-                    .ok_or_else(|| io::Error::other("Filtered channel without source"))?;
-                let src = &cluster.0[id];
-                // Without a shared checkpoint the existing missing-history
-                // checks must refuse catch-up rather than skip a transaction.
-                if cluster.0[i].ids == src.ids {
-                    let pos = src.position();
-                    let image = src.published().map_err(io::Error::other)?;
-                    let c = &mut cluster.0[i].link;
-                    c.cursor = Some((pos, image));
-                    c.received = pos;
-                }
+                let first = link.first.restore(cluster)?;
+                let extra = link
+                    .extra
+                    .iter()
+                    .map(|c| c.restore(cluster))
+                    .collect::<io::Result<_>>()?;
+                let node = &mut cluster.0[i];
+                node.link = first;
+                node.extra = extra;
+                node.db.set_replica_role(link.read_only);
             }
         } else {
             self.topology.links = cluster
@@ -131,13 +175,9 @@ impl Storage {
                 .enumerate()
                 .map(|(i, n)| Link {
                     uuid: n.uuid.clone(),
-                    source: n.link.source,
-                    options: n.link.options.clone(),
-                    delay: n.link.delay,
-                    receiver: n.link.receiver,
-                    running: n.link.running && n.link.until.is_none(),
+                    first: SavedChannel::capture(&n.link),
+                    extra: vec![],
                     read_only: i != 0 && !(dual && i == 1),
-                    projected: false,
                 })
                 .collect();
             self.store.save(&json!(self.topology))?;

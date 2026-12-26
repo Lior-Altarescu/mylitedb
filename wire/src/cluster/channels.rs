@@ -242,31 +242,40 @@ impl Cluster {
             delay,
             ..Default::default()
         };
-        if self.1.is_some() {
-            self.persist_links(|t| {
-                let saved = &mut t.links[i];
-                saved.projected = true;
-                saved.source = Some(id);
-                saved.options = link.options.clone();
-                saved.delay = delay;
-            })?;
-            self.0[i].link = link;
-            self.drain();
-            return Ok(());
-        }
-        if n.link.source.is_none() {
-            self.0[i].link = link;
-            self.drain();
-            return Ok(());
-        }
-        if n.link.cursor.is_none() {
-            let first = &self.0[n.link.source.unwrap()];
+        let first_cursor = if let Some(source) = n.link.source.filter(|_| n.link.cursor.is_none()) {
+            let first = &self.0[source];
             if !n.prefix(first) || n.position() < first.base {
                 return Err("1235 42000 Existing replica needs a common source history".into());
             }
-            self.0[i].link.cursor = Some((n.position(), n.published()?));
-        }
+            Some((n.position(), n.published()?))
+        } else {
+            None
+        };
+        self.persist_links(|t| {
+            let saved = &mut t.links[i];
+            let next = topology::SavedChannel::capture(&link);
+            saved.first.projected = true;
+            if saved.first.source.is_none() || saved.first.options.channel == next.options.channel {
+                saved.first = next;
+            } else if let Some(c) = saved
+                .extra
+                .iter_mut()
+                .find(|c| c.options.channel == next.options.channel)
+            {
+                *c = next;
+            } else {
+                saved.extra.push(next);
+            }
+        })?;
         let n = &mut self.0[i];
+        if n.link.source.is_none() {
+            n.link = link;
+            self.drain();
+            return Ok(());
+        }
+        if first_cursor.is_some() {
+            n.link.cursor = first_cursor;
+        }
         let current = n
             .channels_mut()
             .find(|c| c.options.channel == link.options.channel);
@@ -338,12 +347,18 @@ impl Cluster {
             c.matches(name) && ((io && c.receiver != start) || (sql && c.running != start))
         }) {
             self.persist_links(|t| {
-                if sql {
-                    // A bounded applier must never resume unbounded after restart.
-                    t.links[i].running = start && until.is_none();
-                }
-                if io {
-                    t.links[i].receiver = start;
+                let saved = &mut t.links[i];
+                for c in std::iter::once(&mut saved.first).chain(&mut saved.extra) {
+                    if name.is_some_and(|v| v != c.options.channel) {
+                        continue;
+                    }
+                    if sql {
+                        // A bounded applier must never resume unbounded after restart.
+                        c.running = start && until.is_none();
+                    }
+                    if io {
+                        c.receiver = start;
+                    }
                 }
             })?;
         }
@@ -393,11 +408,18 @@ impl Cluster {
         let pos = n.position();
         self.persist_links(|t| {
             let link = &mut t.links[i];
-            link.delay = Duration::ZERO;
+            let selected = |c: &topology::SavedChannel| name.is_none_or(|v| v == c.options.channel);
             if all {
-                link.projected = false;
-                link.source = None;
-                link.options = SourceOptions::default();
+                link.extra.retain(|c| !selected(c));
+                if selected(&link.first) {
+                    link.first = link.extra.pop().unwrap_or_default();
+                }
+            } else {
+                for c in std::iter::once(&mut link.first).chain(&mut link.extra) {
+                    if selected(c) {
+                        c.delay = Duration::ZERO;
+                    }
+                }
             }
         })?;
         let n = &mut self.0[i];

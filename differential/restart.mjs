@@ -131,12 +131,14 @@ const changes = [
   "SET PERSIST_ONLY innodb_lock_wait_timeout=85",
 ];
 
-// Keep this channel stopped throughout. The private reference never dials out.
+// Keep both channels stopped throughout. The private reference never dials out.
 const configure = "CHANGE REPLICATION SOURCE TO SOURCE_HOST='west', SOURCE_PORT=3306, SOURCE_AUTO_POSITION=1, SOURCE_DELAY=3, SOURCE_CONNECT_RETRY=7, SOURCE_RETRY_COUNT=19 FOR CHANNEL 'mirror'";
+const configureSecond = "CHANGE REPLICATION SOURCE TO SOURCE_HOST='north', SOURCE_PORT=3306, SOURCE_AUTO_POSITION=1, SOURCE_DELAY=5, SOURCE_CONNECT_RETRY=13, SOURCE_RETRY_COUNT=23 FOR CHANNEL 'second'";
 const setFilter = "CHANGE REPLICATION FILTER REPLICATE_IGNORE_TABLE=(app.hidden) FOR CHANNEL 'mirror'";
 const listFilters = "SELECT FILTER_NAME,FILTER_RULE FROM performance_schema.replication_applier_filters WHERE CHANNEL_NAME='mirror'";
 const filterHistory = [];
-const status = "SHOW REPLICA STATUS FOR CHANNEL 'mirror'";
+const status = "SHOW REPLICA STATUS";
+const byName = (a,b) => a.Channel_Name.localeCompare(b.Channel_Name);
 function channel(row) {
   const fields = ["Channel_Name","Source_Host","Source_Port","Auto_Position","SQL_Delay",
     "Connect_Retry","Source_Retry_Count","Replica_IO_Running","Replica_SQL_Running"];
@@ -153,11 +155,14 @@ await withServer(async server=>{
         await ref.query("RESET BINARY LOGS AND GTIDS");
         await ref.query(configure);
         await ref.query(setFilter);
+        await ref.query(configureSecond);
       }
       const [channels]=await ref.query(status);
+      channels.sort(byName);
+      assert.equal(channels.length,2);
       filterHistory.push([channels[0].Replicate_Ignore_Table,(await ref.query(listFilters))[0]]);
-      if (!phase) restored=channel(channels[0]);
-      else assert.deepEqual(channel(channels[0]),restored);
+      if (!phase) restored=channels.map(channel);
+      else assert.deepEqual(channels.map(channel),restored);
       const client=await server.connect();
       const both=async sql=>{await ref.query(sql);await client.query(sql);};
       try {
@@ -247,13 +252,15 @@ for(let phase=0;phase<3;phase++) {
       await replica.query("RESET REPLICA ALL");
       await replica.query(configure);
       await replica.query(setFilter);
+      await replica.query(configureSecond);
     }
-    const [row]=await replica.query(status);
+    const channels=(await replica.query(status)).sort(byName);
+    const [row]=channels;
     assert.deepEqual([row.Replicate_Ignore_Table,await replica.query(listFilters)],filterHistory[phase]);
-    assert.deepEqual(channel(row),restored,`replication channel boot ${phase+1}`);
-  },{version,executable,clusterDir,nodes:[{alias:"west"},{alias:"east"}]});
+    assert.deepEqual(channels.map(channel),restored,`replication channel boot ${phase+1}`);
+  },{version,executable,clusterDir,nodes:[{alias:"west"},{alias:"east"},{alias:"north"}]});
 }
-console.log(release,"scheduled events, routine and trigger execution, view metadata and writes, account access, persisted settings, variable sources, rollback, two restarts, UUID, GTID and log rotation and stopped channel recovery with runtime filter reset matched");
+console.log(release,"scheduled events, routine and trigger execution, view metadata and writes, account access, persisted settings, variable sources, rollback, two restarts, UUID, GTID and log rotation and two stopped channels recovering with runtime filter reset matched");
 
 if (process.env.MYLITEDB_GROUP_REPLICATION === "1") {
   const {groupStartup} = await import("./group-replication.mjs");

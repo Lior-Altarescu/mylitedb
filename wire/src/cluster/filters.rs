@@ -188,7 +188,7 @@ impl Cluster {
                 return Err("1235 42000 Filters require retained source history".into());
             }
             let cursor = (n.position(), n.published()?);
-            self.persist_links(|t| t.links[i].projected = true)?;
+            self.persist_links(|t| t.links[i].first.projected = true)?;
             self.0[i].link.cursor = Some(cursor);
         }
         let n = &mut self.0[i];

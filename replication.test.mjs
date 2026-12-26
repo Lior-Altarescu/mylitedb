@@ -274,7 +274,6 @@ test("clusterDir restores a named chain, stopped receiver and promoted primary a
     await leaf.stopReplication();
     await leaf.query("RESET REPLICA ALL");
     await leaf.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST='east', SOURCE_PORT=3306, SOURCE_AUTO_POSITION=1, SOURCE_CONNECT_RETRY=7, SOURCE_RETRY_COUNT=19 FOR CHANNEL 'mirror'");
-    await assert.rejects(leaf.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST='west' FOR CHANNEL 'another'"), {errno:1235});
     await leaf.query("START REPLICA FOR CHANNEL 'mirror'");
     await leaf.query("STOP REPLICA IO_THREAD FOR CHANNEL 'mirror'");
     process.kill(primary.pid,"SIGKILL");
@@ -354,8 +353,13 @@ test("clusterDir rejects failed topology saves and corrupted records",async t=>{
     try {
       await assert.rejects(cluster.promote(0),/Failed to save cluster topology/);
       await assert.rejects(replica.stopReplication(),/Failed to save cluster topology/);
+      await assert.rejects(replica.query(
+        "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=?, SOURCE_AUTO_POSITION=1 FOR CHANNEL 'second'",
+        [primary.port]), /Failed to save cluster topology/);
       assert.equal(cluster.primary,primary);
-      const [status]=await replica.query("SHOW REPLICA STATUS");
+      const channels=await replica.query("SHOW REPLICA STATUS");
+      assert.equal(channels.length,1);
+      const [status]=channels;
       assert.equal(status.Replica_IO_Running,"Yes");
       assert.equal(status.Replica_SQL_Running,"Yes");
     } finally {
@@ -1171,4 +1175,77 @@ test("a simulated replica restart clears runtime filters without replaying omitt
     assert.deepEqual(await r.query("SELECT * FROM transient_filter"),[{id:2}]);
     assert.deepEqual(await r.query("SELECT FILTER_NAME FROM performance_schema.replication_applier_filters"),[]);
   }, {executable,replicas:1});
+});
+
+for (const binlog of [false, true]) {
+  test(`clusterDir recovers independent channels and removes only the selected source with binlog=${binlog}`, async t => {
+    const opts = {executable, binlog, clusterDir:await clusterDirectory(t),
+      nodes:[{alias:"east"},{alias:"west"},{alias:"target"}]};
+    const status = async target => (await target.query("SHOW REPLICA STATUS"))
+      .map(c => [c.Channel_Name,c.Source_Host,c.Replica_IO_Running,c.Replica_SQL_Running,c.Connect_Retry]).sort();
+    await withCluster(async ({nodes:[east,west,target]}) => {
+      for (const node of [west,target]) {
+        await node.query("STOP REPLICA");
+        await node.query("RESET REPLICA ALL");
+      }
+      await west.query("SET GLOBAL read_only=0");
+      for (const name of ["east","west"]) {
+        await target.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST=?, SOURCE_AUTO_POSITION=1, SOURCE_CONNECT_RETRY=7 FOR CHANNEL ?",[name,name]);
+      }
+      await target.query("START REPLICA");
+      await east.query("CREATE TABLE eastern(id INT PRIMARY KEY)");
+      await west.query("CREATE TABLE western(id INT PRIMARY KEY)");
+      await east.query("INSERT INTO eastern VALUES(1)");
+      await west.query("INSERT INTO western VALUES(2)");
+      await target.query("STOP REPLICA FOR CHANNEL 'west'");
+      await target.query("CHANGE REPLICATION SOURCE TO SOURCE_CONNECT_RETRY=13 FOR CHANNEL 'west'");
+      await target.query("START REPLICA IO_THREAD FOR CHANNEL 'west'");
+      if (binlog) process.kill(east.pid,"SIGKILL");
+    },opts);
+    await withCluster(async ({nodes:[east,west,target]}) => {
+      assert.deepEqual(await status(target),[["east","east","Yes","Yes",7],["west","west","Yes","No",13]]);
+      await west.query("SET GLOBAL read_only=0");
+      await east.query("UPDATE eastern SET id=3");
+      await west.query("UPDATE western SET id=4");
+      assert.deepEqual(await target.query("SELECT * FROM eastern"),[{id:3}]);
+      assert.deepEqual(await target.query("SELECT * FROM western"),[{id:2}]);
+      await target.query("START REPLICA SQL_THREAD FOR CHANNEL 'west'");
+      assert.deepEqual(await target.query("SELECT * FROM western"),[{id:4}]);
+      await target.query("STOP REPLICA FOR CHANNEL 'east'");
+      await target.query("RESET REPLICA ALL FOR CHANNEL 'east'");
+    },opts);
+    await withCluster(async ({nodes:[,west,target]}) => {
+      assert.deepEqual(await status(target),[["west","west","Yes","Yes",13]]);
+      await west.query("SET GLOBAL read_only=0");
+      await west.query("INSERT INTO western VALUES(5)");
+      assert.deepEqual(await target.query("SELECT * FROM western ORDER BY id"),[{id:4},{id:5}]);
+      assert.deepEqual(await target.query("SELECT * FROM eastern"),[{id:3}]);
+    },opts);
+  });
+}
+
+test("clusterDir blocks only the channel with missing source history", async t => {
+  const opts = {executable,clusterDir:await clusterDirectory(t),
+    nodes:[{alias:"east"},{alias:"west"},{alias:"target"}]};
+  await withCluster(async ({nodes:[east,west,target]}) => {
+    await west.query("STOP REPLICA");
+    await west.query("RESET REPLICA ALL");
+    await west.query("SET GLOBAL read_only=0");
+    await target.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST='west', SOURCE_AUTO_POSITION=1 FOR CHANNEL 'west'");
+    await target.query("START REPLICA FOR CHANNEL 'west'");
+    await east.query("CREATE TABLE east_data(id INT PRIMARY KEY)");
+    await west.query("CREATE TABLE west_data(id INT PRIMARY KEY)");
+    await target.query("STOP REPLICA SQL_THREAD FOR CHANNEL 'west'");
+    await west.query("INSERT INTO west_data VALUES(1)");
+  },opts);
+  await withCluster(async ({nodes:[east,west,target]}) => {
+    await target.query("START REPLICA FOR CHANNEL 'west'");
+    await west.query("SET GLOBAL read_only=0");
+    await west.query("INSERT INTO west_data VALUES(2)");
+    await east.query("INSERT INTO east_data VALUES(3)");
+    const [state] = await target.query("SHOW REPLICA STATUS FOR CHANNEL 'west'");
+    assert.equal(state.Last_IO_Errno,13114);
+    assert.deepEqual(await target.query("SELECT * FROM west_data"),[]);
+    assert.deepEqual(await target.query("SELECT * FROM east_data"),[{id:3}]);
+  },opts);
 });

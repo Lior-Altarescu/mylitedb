@@ -730,7 +730,7 @@ For a cluster, pass `nodes: [{ alias: "primary" }, { alias: "replica", advertise
 
 To name a replication channel, append `FOR CHANNEL 'east'` to `CHANGE REPLICATION SOURCE TO`. Use the same suffix on `START REPLICA`, `STOP REPLICA`, `SHOW REPLICA STATUS` and `RESET REPLICA`. Names are case insensitive for ASCII. The empty name selects the default channel. To replace the default channel on a preconfigured cluster replica, first run `STOP REPLICA` and `RESET REPLICA ALL`. Plain `RESET REPLICA` keeps the source and clears the delay. Neither reset removes replicated tables.
 
-For a fresh in-memory cluster with aliases `east`, `west` and `target`, run `STOP REPLICA` and `RESET REPLICA ALL` on both replicas. Run `SET GLOBAL read_only=0` on `west` so it can accept its own writes. Before creating tables on either source, run the following on `target`.
+For a fresh in-memory or `clusterDir` cluster with aliases `east`, `west` and `target`, run `STOP REPLICA` and `RESET REPLICA ALL` on both replicas. Run `SET GLOBAL read_only=0` on `west` so it can accept its own writes. Before creating tables on either source, run the following on `target`.
 
 ```sql
 CHANGE REPLICATION SOURCE TO SOURCE_HOST='east', SOURCE_AUTO_POSITION=1 FOR CHANNEL 'east';
@@ -743,7 +743,7 @@ START REPLICA SQL_THREAD FOR CHANNEL 'east';
 
 Each channel tracks received and applied transactions separately. Use different tables on the two sources. An incompatible change stops that channel’s applier. A GTID received twice is applied once. Unqualified start, stop and reset commands apply to all channels. Specify a channel when changing a source.
 
-Multi-source replication requires a shared starting history. A new source with transactions missing on the target is rejected. Reset all multi-source channels before promoting a node or resetting binary logs. Clusters using `clusterDir` support one channel per replica.
+Multi-source replication requires a shared starting history. A new source with transactions missing on the target is rejected. Reset all multi-source channels before promoting a node or resetting binary logs. A `clusterDir` cluster saves each channel’s source, delay, retry settings and requested thread states. After restart, channels whose source GTIDs are already present can receive new changes. A channel missing earlier transactions reports error 13114 while other channels can continue. Pending relay transactions do not survive a restart. Let each applier catch up before shutting down.
 
 #### Filtering replicated tables
 
@@ -777,7 +777,7 @@ Rewrites apply once, before database and table filters. Under `USE sales`, an un
 
 Filtering advances GTIDs even when no rows are applied. Clearing a rule does not backfill skipped changes. Use these filters with independent tables. A DDL operation that would split across included and excluded tables stops the applier. Rewriting stored programs, views and cross-database dependencies remains unsupported.
 
-SQL filter rules expire on restart. A `clusterDir` replica keeps its channel settings and the rows it actually applied. If the executed GTIDs match the source, new row changes resume without copying skipped rows. If the replica missed source history, reseed it before continuing. To keep excluding writes, stop the SQL thread before shutdown and reapply the filters after restart before starting that thread.
+SQL filter rules expire on restart. A `clusterDir` replica keeps its channel settings and the rows it actually applied. If the replica has executed all of the source’s GTIDs, new row changes resume without copying skipped rows. If the replica missed source history, reseed it before continuing. To keep excluding writes, stop the SQL thread before shutdown and reapply the filters after restart before starting that thread.
 
 Read `performance_schema.replication_connection_configuration` for the source host, port, user, retry settings and heartbeat interval. Read `performance_schema.replication_applier_configuration` for the delay. A new channel defaults its heartbeat interval to half of `@@global.replica_net_timeout`. Use `SOURCE_CONNECT_RETRY`, `SOURCE_RETRY_COUNT` and `SOURCE_HEARTBEAT_PERIOD` to change the reported settings. Plain `RESET REPLICA` retains these settings.
 

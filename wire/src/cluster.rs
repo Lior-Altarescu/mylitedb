@@ -678,7 +678,7 @@ impl Cluster {
             self.0[id].db.apply_commit_with_history(&image, &ids)?;
             self.persist_links(|t| {
                 t.links[id].follow(Some(src));
-                t.links[id].delay = Duration::ZERO;
+                t.links[id].first.delay = Duration::ZERO;
             })?;
             let n = &mut self.0[id];
             if n.db.has_table_store() {
@@ -722,7 +722,7 @@ impl Cluster {
             return self.promote(id);
         }
         if action == "delay" && value <= 86400000 && id < self.0.len() {
-            self.persist_links(|t| t.links[id].delay = Duration::from_millis(value))?;
+            self.persist_links(|t| t.links[id].first.delay = Duration::from_millis(value))?;
         }
         let n = self.0.get_mut(id).ok_or("Invalid node")?;
         match action {
@@ -991,9 +991,6 @@ impl Cluster {
         }
         if change && channel.is_none() && !node.extra.is_empty() {
             return Err("3079 HY000 Multiple channels exist on the replica. Please provide channel name as an argument.".into());
-        }
-        if change && node.link.source.is_some() && !configured && self.1.is_some() {
-            return Err("1235 42000 Multiple channels require an in-memory topology".into());
         }
         if !change && !selected.is_empty() && !configured {
             return Err(format!(
@@ -1314,7 +1311,7 @@ impl Cluster {
                     return Ok(Some(json!({"affectedRows":0})));
                 }
                 self.persist_links(|t| {
-                    let link = &mut t.links[i];
+                    let link = &mut t.links[i].first;
                     link.source = Some(id);
                     link.projected = false;
                     link.delay = delay;

@@ -33,6 +33,40 @@ pub(super) fn remove(users: &mut Users, key: &Account) {
         u.defaults.remove(key);
     }
 }
+// Only privileges are inherited. The target's own role grants, defaults and
+// account settings remain separate from the transitive privilege set.
+pub(super) fn inherit(access: &mut User, users: &Users, roles: &BTreeSet<Account>) {
+    for role in closure(users, roles.iter().cloned()) {
+        if let Some(u) = users.get(&role) {
+            for (key, grants) in &u.columns {
+                for (action, names) in grants {
+                    access
+                        .columns
+                        .entry(key.clone())
+                        .or_default()
+                        .entry(action.clone())
+                        .or_default()
+                        .extend(names.iter().cloned());
+                }
+            }
+            for (key, rights) in &u.routine_grants {
+                access
+                    .routine_grants
+                    .entry(key.clone())
+                    .or_default()
+                    .extend(rights);
+            }
+            for (k, g) in &u.grants {
+                access
+                    .grants
+                    .entry(k.clone())
+                    .or_default()
+                    .extend(g.iter().cloned());
+            }
+        }
+    }
+}
+
 impl Server {
     pub(crate) fn principal(&self) -> Account {
         self.account
@@ -53,35 +87,7 @@ impl Server {
     fn activate(&mut self, roles: BTreeSet<Account>) {
         let s = self.state.borrow();
         let mut access = User::default();
-        for role in closure(&s.users, roles.iter().cloned()) {
-            if let Some(u) = s.users.get(&role) {
-                for (key, grants) in &u.columns {
-                    for (action, names) in grants {
-                        access
-                            .columns
-                            .entry(key.clone())
-                            .or_default()
-                            .entry(action.clone())
-                            .or_default()
-                            .extend(names.iter().cloned());
-                    }
-                }
-                for (key, rights) in &u.routine_grants {
-                    access
-                        .routine_grants
-                        .entry(key.clone())
-                        .or_default()
-                        .extend(rights);
-                }
-                for (k, g) in &u.grants {
-                    access
-                        .grants
-                        .entry(k.clone())
-                        .or_default()
-                        .extend(g.iter().cloned());
-                }
-            }
-        }
+        inherit(&mut access, &s.users, &roles);
         self.active = roles;
         self.role_access = Rc::new(access);
     }

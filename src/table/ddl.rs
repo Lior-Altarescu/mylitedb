@@ -284,9 +284,9 @@ impl Database {
         alteration: Option<&AlterValidation>,
     ) -> Result<()> {
         let mut previous = old.tables.clone();
-        // Key the ancestry by row so independent branches can update the
-        // same table. A single path may not cascade updates back into it.
-        let mut update_paths: BTreeMap<(String, u64), Vec<String>> = BTreeMap::new();
+        // Track ancestry per affected row. Independent branches can visit
+        // the same table without being a recursive cascade.
+        let mut cascade_paths: BTreeMap<(String, u64), Vec<String>> = BTreeMap::new();
         for depth in 0..=15 {
             let current = self.tables.clone();
             let mut changed = false;
@@ -432,20 +432,31 @@ impl Database {
                             .ok_or("1452 23000 foreign key violation")?;
                         let replacement = parent.rows.get(&pid);
                         let action = if replacement.is_some() {
-                            let mut path = update_paths
-                                .get(&(parent_key.clone(), pid))
-                                .cloned()
-                                .unwrap_or_default();
-                            path.push(parent_key.clone());
-                            require(
-                                !path.contains(name),
-                                "1451 23000 parent key still referenced",
-                            )?;
-                            update_paths.insert((name.clone(), id), path);
                             fk.update
                         } else {
                             fk.delete
                         };
+                        if replacement.is_some() || !matches!(self.version, Version::V84) {
+                            let mut path = cascade_paths
+                                .get(&(parent_key.clone(), pid))
+                                .cloned()
+                                .unwrap_or_default();
+                            if replacement.is_some() {
+                                require(
+                                    name != &parent_key && !path.contains(name),
+                                    "1451 23000 parent key still referenced",
+                                )?;
+                            } else if name != &parent_key
+                                && path.contains(name)
+                                && matches!(action, Some(Action::Cascade | Action::SetNull))
+                            {
+                                // MySQL 9.7+ stops a delete cascade at a
+                                // multi-table cycle. Self deletes recurse.
+                                continue;
+                            }
+                            path.push(parent_key.clone());
+                            cascade_paths.insert((name.clone(), id), path);
+                        }
                         let target = match action {
                             Some(Action::Cascade) => replacement.map(|r| key(r, &fields)),
                             Some(Action::SetNull) => Some(vec![Null; fields.len()]),

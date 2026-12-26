@@ -1,3 +1,4 @@
+import { grantReports } from "./differential/grant-reports.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { withServer } from "mylitedb/testing";
@@ -58,3 +59,13 @@ test("account management, role creation and role delegation have distinct author
       await Promise.all([manager.end(), registrar.end()]);
     }
   }, { executable }));
+
+test("SHOW GRANTS expands active and specified roles without changing membership", () =>
+  withServer(async server => {
+    const admin = await server.connect();
+    try {
+      await grantReports(admin,user => server.connect({user,password:""}));
+    } finally {
+      await admin.end();
+    }
+  },{executable}));

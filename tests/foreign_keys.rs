@@ -282,11 +282,12 @@ fn metadata_edits_with_missing_parent_preserve_orphans_until_copy() {
 
 #[test]
 fn update_cycle_is_atomic_and_delete_cycle_terminates() {
-    for (a, b) in [("fk_a", "fk_b"), ("fk_b", "fk_a")] {
-        let mut db = Database::new();
-        db.exec(
-            &format!(
-                "CREATE TABLE {a}(id INT PRIMARY KEY,prev INT);
+    for version in ["8.4", "9.7", "26.7", "26.10"] {
+        for (a, b) in [("fk_a", "fk_b"), ("fk_b", "fk_a")] {
+            let mut db = Database::for_version(version).unwrap();
+            db.exec(
+                &format!(
+                    "CREATE TABLE {a}(id INT PRIMARY KEY,prev INT);
             CREATE TABLE {b}(id INT PRIMARY KEY,FOREIGN KEY(id) REFERENCES {a}(id)
                 ON UPDATE CASCADE ON DELETE CASCADE);
             ALTER TABLE {a} ADD FOREIGN KEY(prev) REFERENCES {b}(id)
@@ -294,31 +295,37 @@ fn update_cycle_is_atomic_and_delete_cycle_terminates() {
             INSERT INTO {a} VALUES(1,NULL),(2,NULL);
             INSERT INTO {b} VALUES(1),(2);
             UPDATE {a} SET prev=1 WHERE id=2"
-            ),
-            false,
-        )
-        .unwrap();
-        assert!(db
-            .execute(&format!("UPDATE {a} SET id=3 WHERE id=1"), &[])
-            .unwrap_err()
-            .starts_with("1451"));
-        let rows = |db: &mut Database, table: &str| {
-            db.execute(&format!("SELECT * FROM {table} ORDER BY id"), &[])
-                .unwrap()["rows"]
-                .clone()
-        };
-        assert_eq!(
-            rows(&mut db, a),
-            json!([{"id":1,"prev":null},{"id":2,"prev":1}])
-        );
-        assert_eq!(rows(&mut db, b), json!([{"id":1},{"id":2}]));
-        db.exec(
-            &format!("UPDATE {a} SET prev=2 WHERE id=1; DELETE FROM {a} WHERE id=1"),
-            false,
-        )
-        .unwrap();
-        assert_eq!(rows(&mut db, a), json!([]));
-        assert_eq!(rows(&mut db, b), json!([]));
+                ),
+                false,
+            )
+            .unwrap();
+            assert!(db
+                .execute(&format!("UPDATE {a} SET id=3 WHERE id=1"), &[])
+                .unwrap_err()
+                .starts_with("1451"));
+            let rows = |db: &mut Database, table: &str| {
+                db.execute(&format!("SELECT * FROM {table} ORDER BY id"), &[])
+                    .unwrap()["rows"]
+                    .clone()
+            };
+            assert_eq!(
+                rows(&mut db, a),
+                json!([{"id":1,"prev":null},{"id":2,"prev":1}])
+            );
+            assert_eq!(rows(&mut db, b), json!([{"id":1},{"id":2}]));
+            db.exec(
+                &format!("UPDATE {a} SET prev=2 WHERE id=1; DELETE FROM {a} WHERE id=1"),
+                false,
+            )
+            .unwrap();
+            if version == "8.4" {
+                assert_eq!(rows(&mut db, a), json!([]));
+                assert_eq!(rows(&mut db, b), json!([]));
+            } else {
+                assert_eq!(rows(&mut db, a), json!([{"id":2,"prev":1}]));
+                assert_eq!(rows(&mut db, b), json!([{"id":2}]));
+            }
+        }
     }
 }
 

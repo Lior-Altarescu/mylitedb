@@ -1772,22 +1772,56 @@ impl Database {
     fn show_admin(&self, t: &[Token], arrays: bool) -> Result<Value> {
         let s = self.server.state.borrow();
         if kw(t, 1) == "GRANTS" {
-            let k = if t.len() == 2 {
-                self.server
-                    .account
-                    .clone()
-                    .unwrap_or_else(|| ("root".into(), "localhost".into()))
+            let (k, current, tail) = if t.len() == 2 {
+                (self.server.principal(), true, &t[2..])
             } else {
                 require(kw(t, 2) == "FOR", INVALID)?;
-                let (k, tail) = account(&t[3..])?;
-                require(tail.is_empty(), INVALID)?;
-                k
+                if matches!(t.get(3), Some(Token::Word(w)) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case("CURRENT_USER"))
+                {
+                    let tail = &t[4..];
+                    (
+                        self.server.principal(),
+                        true,
+                        tail.strip_prefix(&[Token::LParen, Token::RParen])
+                            .unwrap_or(tail),
+                    )
+                } else {
+                    let (k, tail) = account(&t[3..])?;
+                    (k, false, tail)
+                }
             };
-            require(
-                self.is_admin() || Some(&k) == self.server.account.as_ref(),
-                DENIED,
-            )?;
+            require(self.is_admin() || k == self.server.principal(), DENIED)?;
             let user = s.users.get(&k).ok_or("1141 42000 No such grant")?;
+            // Naming an account shows direct privileges, even if it happens
+            // to be the caller. CURRENT_USER includes active roles by default.
+            let selected = if tail.is_empty() {
+                if current {
+                    self.server.active.clone()
+                } else {
+                    BTreeSet::new()
+                }
+            } else {
+                require(kw(tail, 0) == "USING", INVALID)?;
+                let roles = roles::accounts(&tail[1..])?;
+                for role in &roles {
+                    if !user.roles.contains_key(role) {
+                        return Err(format!(
+                            "3530 HY000 {} is not granted to {}",
+                            display(role),
+                            display(&k)
+                        ));
+                    }
+                }
+                roles.into_iter().collect()
+            };
+            let mut expanded;
+            let user = if selected.is_empty() {
+                user
+            } else {
+                expanded = user.clone();
+                roles::inherit(&mut expanded, &s.users, &selected);
+                &expanded
+            };
             let mut rows = vec![];
             if !user.grants.contains_key(&("*".into(), "*".into())) {
                 rows.push(vec![json!(format!(
@@ -1976,7 +2010,9 @@ impl Database {
                     return None;
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                let elapsed = a.state_since.map_or(0, |start| start.elapsed().as_secs() as i64);
+                let elapsed = a
+                    .state_since
+                    .map_or(0, |start| start.elapsed().as_secs() as i64);
                 #[cfg(target_arch = "wasm32")]
                 let elapsed = 0;
                 Some(vec![

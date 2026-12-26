@@ -48,6 +48,9 @@ run_release() (
     sleep 0.1
   done
   grep -q 'ready for connections' "$dir/log" || { tail "$dir/log"; exit 1; }
+  if [[ -n ${MYLITEDB_NODE_ORMS:-} ]]; then
+    timeout 120 node differential/node-orms.mjs "$dir/$1.s"
+  fi
   local go_probe=
   if [[ -n ${MYLITEDB_GO:-} ]]; then
     go_probe="$dir/go-driver"

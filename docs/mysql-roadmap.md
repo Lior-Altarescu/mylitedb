@@ -365,6 +365,26 @@ For supported standalone table writes, the wire encoder prepares the binary log 
 
 ## Phase 92
 
+The [Node.js ORM comparison](../differential/node-orms.mjs) uses Sequelize, Drizzle and TypeORM, with an optional generated Prisma client. Each client inserts Unicode and NULL values, reads a generated key, updates one record and returns ordered results from a fresh schema. Sequelize checks rollback and Drizzle checks commit. The fixture creates tables with SQL, so these checks do not establish migration or schema synchronization coverage.
+All four Node.js clients matched MySQL 8.4.10, 9.7.4, 26.7.0 and 26.10.0 in this workflow.
+
+
+Use separate directories for the optional test dependencies. Run from the repository root on Linux with Node.js 24.
+
+```sh
+export MYLITEDB_NODE_ORMS="$(mktemp -d)"
+npm install --prefix "$MYLITEDB_NODE_ORMS" --ignore-scripts --legacy-peer-deps \
+  mysql2@3.27.0 sequelize@6.37.7 drizzle-orm@0.45.1 typeorm@0.3.28 reflect-metadata@0.2.2
+export MYLITEDB_PRISMA="$(mktemp -d)"
+npm install --prefix "$MYLITEDB_PRISMA" --ignore-scripts --legacy-peer-deps \
+  prisma@7.4.2 @prisma/client@7.4.2 @prisma/adapter-mariadb@7.4.2 @prisma/internals@7.4.2
+cp differential/orm.prisma "$MYLITEDB_PRISMA/schema.prisma"
+node differential/generate-prisma.mjs
+npm run test:differential -- /opt/mysql
+```
+
+To run without Prisma, omit its installation and generation steps and leave `MYLITEDB_PRISMA` unset.
+
 The optional [Python comparison](../differential/python-drivers.py) runs PyMySQL and SQLAlchemy against the private MySQL socket and the native MyLiteDB TCP endpoint. To include it in the Linux matrix, set `MYLITEDB_PYTHON` to an interpreter with the drivers installed.
 
 ```sh

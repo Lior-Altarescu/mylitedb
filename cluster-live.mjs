@@ -327,14 +327,15 @@ for (const release of selectedReleases()) {
   const processes = [];
   const clients = [];
   const password = randomBytes(16).toString("hex");
-  const auto = ["--group-archive","--group-catchup","--group-cold","--group-boot","--group-restart","--group-crash-rejoin"].includes(process.argv[3]);
+  const cold = ["--group-accounts","--group-archive","--group-catchup","--group-cold"].includes(process.argv[3]);
+  const auto = cold || ["--group-boot","--group-restart","--group-crash-rejoin"].includes(process.argv[3]);
   const config = join(temp,"boot.cnf");
   async function start(id, restartPort) {
     const port = restartPort ?? await freePort();
     const args = [
       auto ? "--defaults-file="+config : "--no-defaults",
       "--basedir=" + root,
-      ...(["--group-archive","--group-catchup","--group-cold","--group-crash-rejoin", "--group-restart", "--group-boot", "--group-replication", "--group-pair", "--group-blocks", "--group-seed","--group-donor","--group-election", "--group-tie", "--group-heal", "--group-retry"].includes(process.argv[3]) ? ["--plugin-dir=" + join(root, "lib/plugin")] : []),
+      ...(auto || ["--group-replication", "--group-pair", "--group-blocks", "--group-seed","--group-donor","--group-election", "--group-tie", "--group-heal", "--group-retry"].includes(process.argv[3]) ? ["--plugin-dir=" + join(root, "lib/plugin")] : []),
       "--datadir=" + join(temp, "db" + id),
       "--mysqlx=OFF",
       "--secure-file-priv=NULL",
@@ -409,8 +410,9 @@ for (const release of selectedReleases()) {
         console.log(version,"crashed primary rejoined automatically as a secondary");
         continue;
       }
-      if (["--group-archive","--group-cold","--group-catchup"].includes(process.argv[3])) {
-        const catchUp = process.argv[3] === "--group-archive" ? "archive" : process.argv[3] === "--group-catchup";
+      if (cold) {
+        const login = process.argv[3] === "--group-accounts" ? {user:"cold_reader",password:randomBytes(16).toString("hex"),database:"gr_test"} : null;
+        const catchUp = login || (process.argv[3] === "--group-archive" ? "archive" : process.argv[3] === "--group-catchup");
         const pair = [await start(1),await start(2)];
         await coldGroup(pair,version,freePort,0,catchUp);
         await pair[1].shutdown();
@@ -418,6 +420,7 @@ for (const release of selectedReleases()) {
         const a = await start(1,pair[0].port);
         await coldGroup([a],version,freePort,1,catchUp);
         const b = await start(2,pair[1].port);
+        if (login) login.connect = () => mysql.createConnection({socketPath:b.socketPath,user:login.user,password:login.password,database:login.database});
         await coldGroup([a,b],version,freePort,2,catchUp);
         console.log(release,process.argv[3],"passed on MySQL");
         continue;

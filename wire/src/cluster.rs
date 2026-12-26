@@ -229,8 +229,18 @@ impl Node {
     ) -> Result<()> {
         let origin = event.map(|e| (e.origin.as_str(), e.seq, e.ddl.as_ref()));
         if let Some(p) = &mut self.projection {
-            let next =
-                image.project_commit(p.published.as_ref().map_err(Clone::clone)?, &p.physical)?;
+            let base = p.published.as_ref().map_err(Clone::clone)?;
+            let next = if (self.group_primary.is_some() || self.group_resume.is_some())
+                && image.account_revision() != base.account_revision()
+            {
+                // Group members have independent local accounts and revision
+                // counters. Merge only changes to the affected principals.
+                p.physical
+                    .replay_channel_metadata(&image.relay_metadata(base)?, |_, _| true, &[])?
+                    .0
+            } else {
+                image.project_commit(base, &p.physical)?
+            };
             self.db.apply_logged_commit(&next, ids, origin)?;
             p.physical = next;
             p.published = Ok(image.clone());

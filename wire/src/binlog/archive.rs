@@ -220,7 +220,8 @@ impl Binlog {
                 server,
                 previous: db.fork(),
             });
-            self.recovery = recovery::Journal::load(&saved["group_recovery"], &self.files, ids)?;
+            self.recovery =
+                recovery::Journal::load(&saved["group_recovery"], &self.files, ids, accounts)?;
             self.rotate(ids.text(), 4)?;
         }
         self.save(db, ids)?;

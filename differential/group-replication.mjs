@@ -682,6 +682,7 @@ export async function simulatedGroupRestart(version) {
 // Restart both servers from a synchronized shutdown. Only the explicitly
 // selected first member may bootstrap a new view.
 export async function coldGroup(nodes,version,freePort,phase,catchUp=false) {
+  const login=typeof catchUp==="object" ? catchUp : null;
   const [a,b] = nodes.map(node=>node.query);
   const wait = async (q,count) => {
     const deadline=Date.now()+40000;
@@ -709,8 +710,15 @@ export async function coldGroup(nodes,version,freePort,phase,catchUp=false) {
     await a("INSERT INTO gr_test.cold VALUES(1)");
     assert.deepEqual(await b("SELECT WAIT_FOR_EXECUTED_GTID_SET(?,10) AS pending",[group+":1-3"]),[{pending:0}]);
     await b(stop);
-    if (catchUp==="archive") {
+    if (login || catchUp==="archive") {
       await wait(a,1);
+      if (login) {
+        await a("CREATE ROLE 'cold_readers'");
+        await a("GRANT SELECT ON gr_test.* TO 'cold_readers'");
+        await a("CREATE USER 'cold_reader'@'%' IDENTIFIED BY ?",[login.password]);
+        await a("GRANT 'cold_readers' TO 'cold_reader'@'%'");
+        await a("SET DEFAULT ROLE 'cold_readers' TO 'cold_reader'@'%'");
+      }
       await a("INSERT INTO gr_test.cold VALUES(3)");
       await a("ALTER TABLE gr_test.cold ADD COLUMN stamp INT DEFAULT 8");
     }
@@ -721,7 +729,8 @@ export async function coldGroup(nodes,version,freePort,phase,catchUp=false) {
   if (phase===1) {
     await wait(a,1);
     await a("SET PERSIST group_replication_bootstrap_group=OFF");
-    if (catchUp==="archive") {
+    if (login || catchUp==="archive") {
+      if (login) await a("GRANT INSERT ON gr_test.* TO 'cold_reader'@'%'");
       await a("UPDATE gr_test.cold SET stamp=9 WHERE id=3");
     } else if (catchUp) {
       await a("INSERT INTO gr_test.cold VALUES(3)");
@@ -735,6 +744,14 @@ export async function coldGroup(nodes,version,freePort,phase,catchUp=false) {
     const [{ids}]=await a("SELECT @@gtid_executed AS ids");
     assert.deepEqual(await b("SELECT WAIT_FOR_EXECUTED_GTID_SET(?,10) AS pending",[ids]),[{pending:0}]);
     assert.deepEqual(await b("SELECT * FROM gr_test.cold ORDER BY id"),[{id:1,stamp:8},{id:3,stamp:9}]);
+    if (login) {
+      const client=await login.connect();
+      try {
+        assert.deepEqual((await client.query(rows))[0],[{id:1},{id:3}]);
+        assert.ok((await client.query("SHOW GRANTS"))[0].some(row=>Object.values(row)[0].includes("INSERT")));
+      } finally { await client.end(); }
+      await a("REVOKE INSERT ON gr_test.* FROM 'cold_reader'@'%'");
+    }
     await a("DELETE FROM gr_test.cold WHERE id=3");
     await a("ALTER TABLE gr_test.cold DROP COLUMN stamp");
   } else assert.deepEqual(await b(rows),[{id:1}]);
@@ -744,6 +761,13 @@ export async function coldGroup(nodes,version,freePort,phase,catchUp=false) {
   const [{ids}]=await a("SELECT @@gtid_executed AS ids");
   assert.deepEqual(await b("SELECT WAIT_FOR_EXECUTED_GTID_SET(?,10) AS pending",[ids]),[{pending:0}]);
   assert.deepEqual(await b("SELECT * FROM gr_test.cold ORDER BY id"),[{id:1,qty:7},{id:2,qty:7}]);
+  if (login) {
+    const client=await login.connect();
+    try {
+      assert.deepEqual((await client.query(rows))[0],[{id:1},{id:2}]);
+      assert.ok(!(await client.query("SHOW GRANTS"))[0].some(row=>Object.values(row)[0].includes("INSERT")));
+    } finally { await client.end(); }
+  }
   await b(stop);
   await a(stop);
 }

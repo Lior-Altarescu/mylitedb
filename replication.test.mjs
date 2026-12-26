@@ -1866,20 +1866,31 @@ test("rewritten relay ALTER preserves destination rows on conflict", async t=>{
 
 async function reopenGroup(t,version,binlog,check,scenario) {
   const {coldGroup}=await import("./differential/group-replication.mjs");
+  const login=scenario?.startsWith("accounts")?{user:"cold_reader",password:(await import("node:crypto")).randomBytes(16).toString("hex"),database:"gr_test"}:null;
   const options=async ()=>{
     const dataDir=await clusterDirectory(t);
-    return {version,binlog,executable,dataDir,persistedGlobalsDir:dataDir};
+    return {version,binlog,binlogAccounts:!!login && scenario!=="accounts disabled",executable,dataDir,persistedGlobalsDir:dataDir};
   };
   const first=await options(),second=await options();
   let port=33060;
-  const run=(phase,...servers)=>coldGroup(servers.map(n=>({port:n.port,query:n.query.bind(n)})),version,()=>++port,phase,scenario?.startsWith("archive")?"archive":scenario==="catch-up");
+  const run=(phase,...servers)=>coldGroup(servers.map(n=>({port:n.port,query:n.query.bind(n)})),version,()=>++port,phase,login || (scenario?.startsWith("archive")?"archive":scenario==="catch-up"));
   await withServer(a=>withServer(async b=>{
     first.port=a.port;
     second.port=b.port;
+    if (login) {
+      await b.query("SET SESSION sql_log_bin=OFF");
+      await b.query("CREATE ROLE 'member_only'");
+      await b.query("SET SESSION sql_log_bin=ON");
+    }
     await run(0,a,b);
     if (scenario==="missing transaction") {
       await a.query("SET GLOBAL read_only=OFF");
       await a.query("INSERT INTO gr_test.cold VALUES(10)");
+    }
+    if (scenario==="accounts conflict") {
+      await b.query("SET GLOBAL read_only=OFF");
+      await b.query("SET SESSION sql_log_bin=OFF");
+      await b.query("CREATE USER 'cold_reader'@'%' ACCOUNT LOCK");
     }
     if (scenario==="archive purged") {
       await a.query("FLUSH BINARY LOGS");
@@ -1900,7 +1911,7 @@ async function reopenGroup(t,version,binlog,check,scenario) {
   }
   await withServer(async a=>{
     await run(1,a);
-    await check(a,second,run);
+    await check(a,second,run,login,first);
   },first);
 }
 
@@ -1986,6 +1997,56 @@ for (const scenario of ["archive disabled","archive purged","archive divergent"]
         assert.deepEqual(await b.query(history),before);
         assert.deepEqual(await b.query("SELECT * FROM gr_test.cold ORDER BY id"),scenario==="archive divergent"?[{id:1},{id:10}]:[{id:1}]);
         assert.deepEqual(await a.query("SELECT id FROM gr_test.cold ORDER BY id"),[{id:1},{id:3}]);
+      },second);
+    },scenario);
+  });
+}
+
+for (const version of ["8.4","9.7","26.7","26.10"]) {
+  test(version+" group account recovery preserves local roles and replays grants",async t=>{
+    await reopenGroup(t,version,true,async (a,second,run,login,first)=>{
+      const {readFile}=await import("node:fs/promises");
+      const {join}=await import("node:path");
+      await withServer(async b=>{
+        const members=await b.query("SELECT MEMBER_STATE FROM performance_schema.replication_group_members");
+        assert.equal(members.length,2);
+        login.connect=()=>b.connect({user:login.user,password:login.password,database:login.database});
+        await run(2,a,b);
+        assert.ok((await b.query("SHOW GRANTS FOR 'member_only'")).length);
+        const events=await b.query("SHOW BINLOG EVENTS IN 'binlog.000002'");
+        assert.ok(events.some(e=>e.Info==="Account authentication change (redacted)"));
+        assert.ok(!JSON.stringify(events).includes(login.password));
+      },second);
+      await withServer(async b=>{
+        const client=await b.connect({user:login.user,password:login.password,database:login.database});
+        try {
+          assert.deepEqual((await client.query("SELECT id FROM cold ORDER BY id"))[0],[{id:1},{id:2}]);
+          await assert.rejects(client.query("INSERT INTO cold VALUES(9,1)"),{errno:1142});
+        } finally { await client.end(); }
+      },{...second,persistedGlobalsDir:undefined});
+      for (const {dataDir} of [first,second]) {
+        const file=await readFile(join(dataDir,"mylitedb-tables-v1.json"));
+        assert.ok(!file.includes(login.password));
+      }
+    },"accounts");
+  });
+}
+
+for (const scenario of ["accounts conflict","accounts disabled"]) {
+  test("group recovery refuses "+scenario+" before applying any grant",async t=>{
+    await reopenGroup(t,"8.4",true,async (a,second)=>{
+      await withServer(async b=>{
+        const history="SELECT @@gtid_executed AS ids";
+        const before=await b.query(history);
+        assert.deepEqual(await b.query("SELECT MEMBER_STATE FROM performance_schema.replication_group_members"),[{MEMBER_STATE:"OFFLINE"}]);
+        await assert.rejects(b.query("START GROUP_REPLICATION"),{errno:3092});
+        assert.deepEqual(await b.query(history),before);
+        await assert.rejects(b.query("SHOW GRANTS FOR 'cold_readers'"),{errno:1141});
+        assert.deepEqual(await b.query("SELECT id FROM gr_test.cold"),[{id:1}]);
+        assert.ok((await b.query("SHOW GRANTS FOR 'member_only'")).length);
+        if (scenario==="accounts conflict") {
+          assert.deepEqual(await b.query("SELECT account_locked FROM mysql.user WHERE User='cold_reader'"),[{account_locked:"Y"}]);
+        }
       },second);
     },scenario);
   });

@@ -55,7 +55,9 @@ impl Journal {
         new: &Database,
         ddl: Option<&LoggedQuery>,
     ) {
-        if ddl.is_some_and(|q| q.account) || old.account_revision() != new.account_revision() {
+        // Only the verifier-based account encoder may supply account SQL.
+        let account = ddl.is_some_and(|q| q.account);
+        if !account && old.account_revision() != new.account_revision() {
             return;
         }
         let patch = if ddl.is_some() {
@@ -64,7 +66,7 @@ impl Journal {
             new.relay_rows(old)
         };
         if let (Ok(patch), Ok(before)) = (patch, old.group_data_fingerprint()) {
-            if patch.get("users").is_none() {
+            if account == patch.get("users").is_some() {
                 self.push(Change {
                     file,
                     sid: sid.into(),
@@ -86,7 +88,12 @@ impl Journal {
         )
     }
 
-    pub(super) fn load(data: &Value, files: &VecDeque<File>, ids: &History) -> Result<Self> {
+    pub(super) fn load(
+        data: &Value,
+        files: &VecDeque<File>,
+        ids: &History,
+        accounts: bool,
+    ) -> Result<Self> {
         let mut out = Self::default();
         if data.is_null() {
             return Ok(out);
@@ -94,8 +101,9 @@ impl Journal {
         let changes = data.as_array().ok_or(BAD)?;
         for raw in changes {
             let change: Change = serde_json::from_value(raw.clone()).map_err(|_| BAD)?;
-            if change.ddl.as_ref().is_some_and(|q| q.account)
-                || change.patch.get("users").is_some()
+            let account = change.ddl.as_ref().is_some_and(|q| q.account);
+            if account != change.patch.get("users").is_some()
+                || (account && !accounts)
                 || !ids.covers(&change.sid, change.seq, change.seq)
                 || !files.iter().any(|f| {
                     f.index == change.file
@@ -125,9 +133,11 @@ impl Binlog {
         from: &History,
         to: &History,
         limit: usize,
+        donor: &Database,
     ) -> Result<()> {
         let mut expected = from.clone();
         let mut count = 0;
+        let mut touched = std::collections::BTreeSet::new();
         for (_, change) in &self.recovery.changes {
             let Change {
                 sid,
@@ -146,6 +156,9 @@ impl Binlog {
             {
                 return Err(BAD.into());
             }
+            if let Some(users) = patch.get("users") {
+                touched.extend(users.as_object().ok_or(BAD)?.keys());
+            }
             *local = if ddl.is_some() {
                 local.replay_channel_metadata(patch, |_, _| true, &[])?.0
             } else {
@@ -153,6 +166,17 @@ impl Binlog {
             };
             log.record(sid, *seq, local, ddl.as_ref());
             expected.insert(sid.clone(), *seq);
+        }
+        // Unrelated member-local users may differ. Every account changed
+        // by the archived prefix must match the donor at startup.
+        if !touched.is_empty() {
+            let differences = local.relay_metadata(donor)?;
+            if touched
+                .iter()
+                .any(|name| differences["users"].get(*name).is_some())
+            {
+                return Err(BAD.into());
+            }
         }
         if expected != *to {
             return Err(BAD.into());

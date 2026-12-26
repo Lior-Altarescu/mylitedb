@@ -259,7 +259,6 @@ impl Cluster {
                 image.fork()
             };
             let physical = published.fork();
-            physical.replicate_accounts(&n.db);
             let mut local = n.db.fork();
             if n.ids != donor.restored {
                 // The archived prefix predates the process-local log cursor.
@@ -275,10 +274,18 @@ impl Cluster {
                 donor
                     .binlog
                     .borrow()
-                    .recover_group_history(&mut local, &mut log, &n.ids, &donor.restored, limit)
+                    .recover_group_history(
+                        &mut local,
+                        &mut log,
+                        &n.ids,
+                        &donor.restored,
+                        limit,
+                        &published,
+                    )
                     .map_err(|_| CONFIG)?;
                 archive = Some((log, donor.restored.clone()));
             }
+            physical.replicate_accounts(&local);
             if !local.share_recovered_image(&physical)? {
                 return Err(CONFIG.into());
             }

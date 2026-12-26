@@ -55,9 +55,24 @@ async function sequelize(options) {
       await tx.rollback();
     }
     await Item.update({ qty: 5 }, { where: { id: first.id } });
-    return await Item.findAll({ order: [["id", "ASC"]], raw: true }).then(
-      (rows) => ({ id: first.id, rows }),
-    );
+    const qi = db.getQueryInterface();
+    await qi.addColumn(table, "price", {
+      type: DataTypes.INTEGER, allowNull: false, defaultValue: 17,
+    });
+    await qi.addIndex(table, ["title", "price"], { name: "by_title_price" });
+    const columns = await qi.describeTable(table);
+    assert.equal(columns.price.allowNull, false);
+    assert.equal(Number(columns.price.defaultValue), 17);
+    const indexes = await qi.showIndex(table);
+    const added = indexes.find(index => index.name === "by_title_price");
+    assert.deepEqual(added.fields.map(field => field.attribute), ["title", "price"]);
+    const [prices] = await db.query("SELECT price FROM orm_items ORDER BY id");
+    assert.deepEqual(prices, [{ price: 17 }, { price: 17 }]);
+    await qi.removeIndex(table, "by_title_price");
+    await qi.removeColumn(table, "price");
+    assert.equal((await qi.describeTable(table)).price, undefined);
+    const rows = await Item.findAll({ order: [["id", "ASC"]], raw: true });
+    return { id: first.id, rows };
   } finally {
     await db.close();
   }
@@ -110,6 +125,16 @@ async function typeorm(options) {
   await db.initialize();
   try {
     const repo = db.getRepository(item);
+    const runner = db.createQueryRunner();
+    try {
+      const schema = await runner.getTable(table);
+      assert.deepEqual(schema.columns.map(column => column.name).sort(), ["id", "qty", "title"]);
+      assert.equal(schema.primaryColumns[0].isGenerated, true);
+      assert.equal(schema.findColumnByName("title").length, "64");
+      assert.equal(schema.findColumnByName("qty").isNullable, true);
+    } finally {
+      await runner.release();
+    }
     const [first] = await repo.save(seed.map((row) => ({ ...row })));
     await repo.update({ id: first.id }, { qty: 5 });
     return { id: first.id, rows: await repo.find({ order: { id: "ASC" } }) };

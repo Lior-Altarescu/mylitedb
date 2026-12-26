@@ -367,7 +367,7 @@ For supported standalone table writes, the wire encoder prepares the binary log 
 
 ## Phase 92
 
-The [Node.js ORM comparison](../differential/node-orms.mjs) uses Sequelize, Drizzle and TypeORM, with an optional generated Prisma client. Each client inserts Unicode and NULL values, reads a generated key, updates one record and returns ordered results from a fresh schema. Sequelize checks rollback and Drizzle checks commit. The fixture creates tables with SQL, so these checks do not establish migration or schema synchronization coverage.
+The [Node.js ORM comparison](../differential/node-orms.mjs) uses Sequelize, Drizzle and TypeORM, with an optional generated Prisma client. Each client inserts Unicode and NULL values, reads a generated key, updates one record and returns ordered results from a fresh schema. Drizzle checks commit. Sequelize checks rollback, adds a column with a default to a populated table, inspects a composite index and removes both changes. TypeORM checks generated keys, column lengths and nullability through its schema inspector. The fixture creates the original table with SQL. Full schema synchronization remains untested.
 All four Node.js clients matched MySQL 8.4.10, 9.7.4, 26.7.0 and 26.10.0 in this workflow.
 
 

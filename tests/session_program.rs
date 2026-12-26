@@ -655,3 +655,29 @@ fn temporary_definitions_survive_rollback_but_rows_do_not() {
     assert!(db.execute("SELECT * FROM tmp", &[]).is_err());
     db.session().unwrap();
 }
+
+#[test]
+fn derived_metadata_sources_are_not_catalog_tables() {
+    let mut db = Database::new();
+    db.exec("CREATE TABLE items(id INT PRIMARY KEY)", false)
+        .unwrap();
+    let result = db
+        .execute(
+            "SELECT s.index_name AS idx FROM
+        (SELECT * FROM information_schema.statistics WHERE table_name='items') s
+        LEFT JOIN (SELECT * FROM information_schema.referential_constraints) rc
+        ON s.index_name=rc.constraint_name AND s.table_schema=rc.constraint_schema",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(result["rows"], json!([{"idx":"PRIMARY"}]));
+    let tables = db
+        .execute(
+            "WITH local_rows AS (SELECT 1 AS id)
+        SELECT table_name AS name FROM information_schema.tables
+        WHERE table_name IN ('items','local_rows')",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(tables["rows"], json!([{"name":"items"}]));
+}

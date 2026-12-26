@@ -589,7 +589,8 @@ impl Database {
     pub(crate) fn permanent(&self) -> impl Iterator<Item = (&String, &Table)> {
         self.tables
             .iter()
-            .filter(|(name, _)| !self.temporary.contains(*name))
+            // Materialized CTEs and derived tables have no DDL and are query-local.
+            .filter(|(name, t)| t.definition.is_some() && !self.temporary.contains(*name))
     }
     pub(crate) fn metadata(&self, kind: &str) -> Result<Table> {
         let mut rows = vec![];

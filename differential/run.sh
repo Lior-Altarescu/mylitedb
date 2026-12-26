@@ -72,6 +72,7 @@ run_release() (
   timeout 120 node differential/binlog-reader.mjs "$root" "$dir/$1.s" "$dir"
   timeout 120 node differential/restart.mjs "$root" "$dir"
   timeout 120 node cluster-live.mjs "$base"
+  timeout 180 node cluster-live.mjs "$base" --relay-restart
   if [[ ${MYLITEDB_GROUP_REPLICATION:-} == 1 ]]; then
     timeout 120 node cluster-live.mjs "$base" --group-replication
     timeout 180 node cluster-live.mjs "$base" --group-boot

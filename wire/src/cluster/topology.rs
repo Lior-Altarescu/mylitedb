@@ -55,6 +55,11 @@ impl SavedChannel {
                 .source
                 .ok_or_else(|| io::Error::other("Missing source"))?];
             c.relay = self.relay.clone();
+            c.exec_coord = c
+                .relay
+                .front()
+                .and_then(|e| e.prior.or_else(|| e.span.map(|(start, _)| start)));
+            c.read_coord = c.relay.back().and_then(|e| e.span).map(|(_, end)| end);
             let mut received = History::default();
             for event in &c.relay {
                 if !src.ids.covers(&event.origin, event.seq, event.seq) {

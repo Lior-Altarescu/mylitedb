@@ -1387,3 +1387,45 @@ test("clusterDir skips an already committed relay after a stale topology save", 
     assert.deepEqual(await r.query("SELECT * FROM once_only"),[{id:1}]);
   },opts);
 });
+
+test("recovered relay stops at original source offsets on both sides of rotation", async t => {
+  const {queueRows,replayRows}=await import("./differential/relay-restart.mjs");
+  const opts={executable,binlog:true,clusterDir:await clusterDirectory(t),replicas:1};
+  const stops=await withCluster(async ({primary,replicas:[r]})=>{
+    const pending=await queueRows(sql=>primary.query(sql),sql=>r.query(sql));
+    process.kill(primary.pid,"SIGKILL");
+    return pending;
+  },opts);
+  await withCluster(async ({primary,replicas:[r]})=>{
+    const [state]=await r.query("SHOW REPLICA STATUS");
+    assert.equal(state.Read_Source_Log_Pos,stops.at(-1).Position);
+    assert.equal(state.Source_Log_File,stops.at(-1).File);
+    assert.equal(state.Pending_Transactions,3);
+    await replayRows(sql=>r.query(sql),stops);
+    await r.query("START REPLICA");
+    await primary.query("INSERT INTO relay_test.t VALUES(4)");
+    assert.deepEqual(await r.query("SELECT id FROM relay_test.t ORDER BY id"),[1,2,3,4].map(id=>({id})));
+  },opts);
+});
+
+test("partially replayed relay keeps the executed file before rotation across another restart", async t => {
+  const {queueRows}=await import("./differential/relay-restart.mjs");
+  const opts={executable,binlog:true,clusterDir:await clusterDirectory(t),replicas:1};
+  const [first,second]=await withCluster(({primary,replicas:[r]})=>
+    queueRows(sql=>primary.query(sql),sql=>r.query(sql)),opts);
+  const until = ({File,Position}) =>
+    `START REPLICA SQL_THREAD UNTIL SOURCE_LOG_FILE='${File}', SOURCE_LOG_POS=${Position}`;
+  await withCluster(async ({replicas:[r]})=>{
+    await r.query(until(first));
+    assert.deepEqual(await r.query("SELECT id FROM relay_test.t"),[{id:1}]);
+  },opts);
+  await withCluster(async ({replicas:[r]})=>{
+    const [state]=await r.query("SHOW REPLICA STATUS");
+    assert.equal(state.Relay_Source_Log_File,first.File);
+    assert.equal(state.Exec_Source_Log_Pos,first.Position);
+    await r.query(until(first));
+    assert.deepEqual(await r.query("SELECT id FROM relay_test.t"),[{id:1}]);
+    await r.query(until(second));
+    assert.deepEqual(await r.query("SELECT id FROM relay_test.t ORDER BY id"),[{id:1},{id:2}]);
+  },opts);
+});

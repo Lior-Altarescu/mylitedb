@@ -13,6 +13,13 @@ pub(super) struct Pending {
     pub origin: String,
     pub seq: u64,
     committed: Duration,
+    // A restart opens a new binlog. Never reconstruct old offsets from
+    // the new file's transaction count. Older queues lack this field.
+    #[serde(default)]
+    pub span: Option<(binlog::Coordinate, binlog::Coordinate)>,
+    // The previous commit can end in a different file from this event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior: Option<binlog::Coordinate>,
     rows: Value,
 }
 
@@ -51,8 +58,16 @@ impl Channel {
                         self.running = false
                     }
                     Some(Until::After(set)) if set.subset(&n.ids) => self.running = false,
-                    Some(Until::Position(_)) => {
-                        return Err("Source coordinates unavailable for recovered relay".into())
+                    Some(Until::Position(target)) => {
+                        let (before, _) = event
+                            .span
+                            .ok_or("Source coordinates unavailable for recovered relay")?;
+                        if self.exec_coord.is_some_and(|at| at >= *target) {
+                            self.running = false;
+                        } else if before >= *target {
+                            self.exec_coord = Some(before);
+                            self.running = false;
+                        }
                     }
                     _ => {}
                 }
@@ -83,6 +98,12 @@ impl Channel {
                     origin: event.origin.clone(),
                     seq: event.seq,
                 }))?;
+            }
+            self.exec_coord = event.span.map(|(_, end)| end);
+            if let (Some(Until::Position(target)), Some(end)) = (&self.until, self.exec_coord) {
+                if end >= *target {
+                    self.running = false;
+                }
             }
             self.relay.pop_front();
             moved = true;
@@ -137,7 +158,16 @@ impl Channel {
             let Ok(rows) = image.relay_rows(&base) else {
                 break;
             };
+            let log = src.binlog.borrow();
+            let before = log.coordinate(pos);
+            let end = log.boundary(pos + 1, before);
             queue.push_back(Pending {
+                prior: queue
+                    .back()
+                    .and_then(|e| e.span)
+                    .map(|(_, end)| end)
+                    .filter(|end| *end != before),
+                span: Some((before, end)),
                 origin: entry.origin.clone(),
                 seq: entry.seq,
                 committed: now().saturating_sub(entry.time.elapsed()),

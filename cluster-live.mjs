@@ -1,3 +1,4 @@
+import { queueRows, replayRows } from "./differential/relay-restart.mjs";
 import { groupRestart, simulatedGroupRestart, autoBootstrap, compareGroup, groupBlocks, groupPair, simulatedPair, groupElection, simulatedElection } from "./differential/group-replication.mjs";
 import { jdbcComparison } from "./differential/jdbc.mjs";
 import { procedureFailures } from "./differential/procedure-failures.mjs";
@@ -474,6 +475,19 @@ for (const release of selectedReleases()) {
       [primary.port, password],
     );
     await replica.query("START REPLICA");
+    if (process.argv[3] === "--relay-restart") {
+      const stops = await queueRows(primary.query, replica.query);
+      await replica.shutdown();
+      const reopened = await start(2, replica.port);
+      await replayRows(reopened.query, stops);
+      const opts = { version, binlog:true, replicas:1, executable:process.env.MYLITEDB_TEST_BINARY,
+        clusterDir:await mkdtemp(join(temp,"cluster-")) };
+      const local = await withCluster(({primary,replicas:[r]}) =>
+        queueRows(sql => primary.query(sql),sql => r.query(sql)),opts);
+      await withCluster(({replicas:[r]}) => replayRows(sql => r.query(sql),local),opts);
+      console.log(release,"relay restart and source position stops across rotation matched");
+      continue;
+    }
     const sourceSql = "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1',SOURCE_PORT=?,SOURCE_USER='sync',SOURCE_PASSWORD=?,SOURCE_AUTO_POSITION=1,SOURCE_DELAY=3,GET_SOURCE_PUBLIC_KEY=1";
     const channelSql = " FOR CHANNEL 'East'";
     const expected = await run(primary.query, replica.query, () =>

@@ -1,3 +1,4 @@
+import { showCreateUser } from "./differential/show-create-user.mjs";
 import { queueRows, replayRows } from "./differential/relay-restart.mjs";
 import { coldGroup, groupRestart, simulatedGroupRestart, autoBootstrap, compareGroup, groupBlocks, groupPair, simulatedPair, groupElection, simulatedElection } from "./differential/group-replication.mjs";
 import { jdbcComparison } from "./differential/jdbc.mjs";
@@ -400,6 +401,15 @@ for (const release of selectedReleases()) {
     throw Error("Startup failed for " + release);
   }
   try {
+    if (process.argv[3] === "--show-create-user") {
+      const ref=await start(1);
+      const expected=await showCreateUser(ref.query,opts=>mysql.createConnection({...opts,socketPath:ref.socketPath}));
+      const actual=await withServer(server=>showCreateUser(server.query.bind(server),opts=>server.connect({...opts,database:undefined})),
+        {version,executable:process.env.MYLITEDB_TEST_BINARY});
+      assert.deepEqual(actual,expected);
+      console.log(release,"SHOW CREATE USER output and permissions matched");
+      continue;
+    }
     if (auto) {
       await writeFile(config,"",{mode:0o600});
       if (process.argv[3] === "--group-crash-rejoin") {

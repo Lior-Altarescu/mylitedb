@@ -1,3 +1,4 @@
+import { showCreateUser } from "./differential/show-create-user.mjs";
 import { describeAccess } from "./differential/describe-access.mjs";
 import { grantReports } from "./differential/grant-reports.mjs";
 import { test } from "node:test";
@@ -134,3 +135,25 @@ test("DESCRIBE and SHOW FULL COLUMNS respect grants on tables and views", () =>
     },
     { executable },
   ));
+
+test("SHOW CREATE USER reports policies and limits access to other accounts",()=>withServer(async server=>{
+  const rows=await showCreateUser(server.query.bind(server),opts=>server.connect({...opts,database:undefined}));
+  assert.deepEqual(rows[1],rows.at(-1));
+  assert.match(rows[0][0]["CREATE USER for scu_role@%"],/PASSWORD EXPIRE ACCOUNT LOCK/);
+  assert.match(rows[2][0]["CREATE USER for scu_policy@%"],/PASSWORD_LOCK_TIME UNBOUNDED/);
+  const [row]=await server.query("SHOW CREATE USER 'scu_reader'");
+  assert.match(row["CREATE USER for scu_reader@%"],/ AS <secret> REQUIRE NONE/);
+},{executable}));
+
+test("SHOW CREATE USER distinguishes quoted names and rejects malformed targets",()=>withServer(async server=>{
+  await server.query("CREATE USER 'CURRENT_USER' ACCOUNT LOCK");
+  const [literal]=await server.query("SHOW CREATE USER 'CURRENT_USER'");
+  assert.match(literal["CREATE USER for CURRENT_USER@%"],/ACCOUNT LOCK/);
+  assert.notDeepEqual(await server.query("SHOW CREATE USER CURRENT_USER()"),[literal]);
+  await server.query("CREATE USER 'a`b'@'localhost'");
+  const [escaped]=await server.query("SHOW CREATE USER 'a`b'@'localhost'");
+  assert.ok(escaped["CREATE USER for a`b@localhost"].startsWith("CREATE USER `a``b`@`localhost` "));
+  for (const suffix of ["CURRENT_USER(1)","'CURRENT_USER' extra","'a','b'"]) {
+    await assert.rejects(server.query("SHOW CREATE USER "+suffix),{errno:1064});
+  }
+},{executable}));

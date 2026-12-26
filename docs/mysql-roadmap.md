@@ -59,7 +59,7 @@ The [binary comparison](../differential/binary.mjs) exercises byte buffers in pr
 
 ## Phase 82
 
-`SHOW CREATE USER` remains open. The native server returns error 1064 for an explicit account. The group recovery test currently verifies the saved account lock through `mysql.user.account_locked`.
+The [SHOW CREATE USER comparison](../differential/show-create-user.mjs) runs with `node cluster-live.mjs <mysql-distributions> --show-create-user`. Text and prepared statements matched MySQL 8.4.10, 9.7.4, 26.7.0 and 26.10.0 for default roles, TLS requirements, quotas, password policies, account attributes and unprivileged self-inspection. The comparison checks 1396 for an absent account, 1044 for unauthorized inspection, and reuse of a prepared statement after revoking SELECT on mysql.*. MyLiteDB always displays `AS <secret>` for password-bearing accounts. MySQL can show a privileged caller a reusable authentication string. MyLiteDB stores a different verifier and does not export it through this statement.
 
 [Role management](../role-management.test.mjs) exercises CREATE USER with DEFAULT ROLE, ALTER USER DEFAULT ROLE, SET ROLE ALL EXCEPT and delegation through ROLE_ADMIN. Tests distinguish CREATE USER from CREATE ROLE and DROP ROLE and protect accounts with a direct SYSTEM_USER grant. [Grant reports](../differential/grant-reports.mjs) cover explicit accounts, active roles, CURRENT_USER, nested column grants and rejection of roles the account does not hold directly. A direct SYSTEM_USER grant protects a target against account edits. A default role carrying that privilege does not. An editor can gain SYSTEM_USER by activating a nested role. The role tests check that SET ROLE NONE removes that authority.
 

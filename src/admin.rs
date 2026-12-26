@@ -14,6 +14,7 @@ mod replication;
 mod restart;
 mod roles;
 mod routines;
+mod show_user;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod storage;
 pub(super) mod threads;
@@ -574,6 +575,10 @@ pub(super) fn account_change(t: &[Token]) -> bool {
     }
 }
 
+pub(super) fn is_show_user(t: &[Token]) -> bool {
+    kw(t, 0) == "SHOW" && kw(t, 1) == "CREATE" && kw(t, 2) == "USER"
+}
+
 pub(super) fn handles(t: &[Token]) -> bool {
     match kw(t, 0).as_str() {
         "INSTALL" | "UNINSTALL" => kw(t, 1) == "PLUGIN",
@@ -615,6 +620,7 @@ pub(super) fn handles(t: &[Token]) -> bool {
         "RESET" => kw(t, 1) == "PERSIST",
         "SHOW" => {
             matches!(kw(t, 1).as_str(), "GRANTS" | "STATUS" | "PROCESSLIST")
+                || is_show_user(t)
                 || kw(t, 1) == "FULL" && kw(t, 2) == "PROCESSLIST"
                 || matches!(kw(t, 1).as_str(), "GLOBAL" | "SESSION" | "LOCAL")
                     && matches!(kw(t, 2).as_str(), "STATUS" | "VARIABLES")
@@ -1819,6 +1825,9 @@ impl Database {
         }
     }
     fn show_admin(&self, t: &[Token], arrays: bool) -> Result<Value> {
+        if is_show_user(t) {
+            return self.show_create_user(&t[3..], arrays);
+        }
         let s = self.server.state.borrow();
         if kw(t, 1) == "GRANTS" {
             let (k, current, tail) = if t.len() == 2 {

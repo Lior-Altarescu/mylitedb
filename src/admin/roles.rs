@@ -220,6 +220,7 @@ impl Database {
                         a,
                         User {
                             locked: true,
+                            password_expired: true,
                             ..Default::default()
                         },
                     );

@@ -259,12 +259,22 @@ impl Database {
         #[cfg(not(target_arch = "wasm32"))]
         self.capture_ddl(sql, &mut commands[0]);
         let cmd = commands.remove(0);
+        // Validate the target syntax now. Account lookup and authorization
+        // run at execution time, including when the plan is reused.
+        let show_user = match &cmd {
+            Command::Admin(t) if admin::is_show_user(t) => {
+                self.show_user_target(&t[3..])?;
+                true
+            }
+            _ => false,
+        };
         let setting = match &cmd {
             Command::Admin(tokens) => gtid_setting::Setting::parse(tokens)?.map(Box::new),
             _ => None,
         };
         require(
             matches!(cmd, Command::Sql(..))
+                || show_user
                 || setting.is_some()
                 || matches!(&cmd,Command::Admin(t) if admin::zones::global_assignment(t)),
             "1295 HY000 unsupported prepared command",
@@ -362,6 +372,17 @@ impl Database {
         Some(fields)
     }
     pub fn prepared_columns(&self, id: u32) -> Vec<(String, u8)> {
+        if let Some(Plan {
+            cmd: Command::Admin(t),
+            ..
+        }) = self.cache.plans.get(&id)
+        {
+            if admin::is_show_user(t) {
+                if let Ok((user, host)) = self.show_user_target(&t[3..]) {
+                    return vec![(format!("CREATE USER for {user}@{host}"), 253)];
+                }
+            }
+        }
         let Some(Plan {
             cmd: Command::Sql(Statement::Query(q), options),
             ..

@@ -464,6 +464,8 @@ The engine supports individual CREATE, ALTER and DROP USER statements, account l
 
 Inspect schema and table grants through information_schema.SCHEMA_PRIVILEGES and TABLE_PRIVILEGES. `performance_schema.data_lock_waits` requires SELECT access and reports one row per blocking session on the first conflicting row. A writer waiting for two shared readers appears twice. Use `PS_CURRENT_THREAD_ID()` to match the thread IDs to sessions.
 
+Use `SHOW CREATE USER CURRENT_USER()` to inspect your own account. To inspect another account, such as `SHOW CREATE USER 'reader'@'%'`, the caller needs SELECT on `mysql.*` or a broader grant. SELECT on `mysql.user` alone is insufficient. The result includes default roles, transport requirements, limits, password policies and account locks. Password-bearing accounts display `AS <secret>` even to an administrator. Supply a new password when recreating an account.
+
 Use `SHOW GRANTS` or `SHOW GRANTS FOR CURRENT_USER()` to include privileges from active roles. An explicit account name shows direct grants. For example, `SHOW GRANTS FOR 'reader'@'%' USING 'reporting'@'%'` also expands the named role and its nested roles without activating them. The account must hold the named role directly.
 
 To inspect completed statements from a separate monitoring connection, grant it SELECT on the summary table. Bind the worker’s connection ID to the placeholder.

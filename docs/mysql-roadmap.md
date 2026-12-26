@@ -113,13 +113,15 @@ All four releases matched the channel observations in the two-server test, inclu
 
 [Table filters](../wire/src/cluster/filters.rs) support exact and wildcard include and exclude rules on in-memory channels. The two-server comparison covers mixed transactions, filter changes and clearing, filter metadata and SQL thread checks. [Relay tests](../binlog.test.mjs) read the filtered binary log on another server. Table discovery supports `SHOW FULL TABLES FROM db LIKE 'pattern'`.
 
-Adding a source requires its history to be present on the target. Independent durable relay logs, database filters and rewrites, durable filtering, multi-source restart recovery and receiving external streams via SQL remain open. Durable clusters accept a single source per replica. Local positions are simulated.
+Database filters support `REPLICATE_DO_DB` and `REPLICATE_IGNORE_DB` on in-memory channels. [Tests](../replication.test.mjs) cover database precedence over table rules, quoted database names, cross-database transactions and the selected database for DDL with binary log export enabled and disabled.
+
+Adding a source requires its history to be present on the target. Independent durable relay logs, database rewrites, durable filtering, multi-source restart recovery and receiving external streams via SQL remain open. Durable clusters accept a single source per replica. Local positions are simulated.
 
 ## Phase 84
 
 The [row importer](../binlog-import.mjs) decodes ENUM ordinals and SET masks up to 64 members. Matching member order is required on both ends. The [migration parser](../binlog-ddl.mjs) accepts simple ENUM and SET declarations, grouped column additions, multiple ADD clauses, named prefix indexes and invisible indexes. The importer rejects unrecognized statement forms and requires an explicit DDL schema.
 
-[Binary log comparisons](../differential/binlog.mjs) cover file listing, initial positions, reset numbering, event pagination, rotation, rollback, purging and GTID retention. The two-server test matched 80 observations on each of the four releases, including GTID and source position stop boundaries and receiver error 13114 after a missed transaction is purged. [Native tests](../binlog.test.mjs) distinguish already retrieved transactions from missing history and check separate grants for listing, reading, rotating and purging logs.
+[Binary log comparisons](../differential/binlog.mjs) cover file listing, initial positions, reset numbering, event pagination, rotation, rollback, purging and GTID retention. The two-server test matched 90 observations on each of the four releases, including GTID and source position stop boundaries and receiver error 13114 after a missed transaction is purged. [Native tests](../binlog.test.mjs) distinguish already retrieved transactions from missing history and check separate grants for listing, reading, rotating and purging logs.
 
 The SQL file index stores compact ranges of transaction IDs independently of snapshot reclamation. Format, previous GTID and rotation metadata follow the tested profiles. By default each committed transaction contributes only a GTID entry.
 

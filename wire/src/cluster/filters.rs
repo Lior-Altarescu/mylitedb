@@ -2,6 +2,8 @@
 // performance_schema can distinguish global and per-channel changes.
 use super::*;
 
+const DO_DB: &str = "REPLICATE_DO_DB";
+const IGNORE_DB: &str = "REPLICATE_IGNORE_DB";
 const DO: &str = "REPLICATE_DO_TABLE";
 const IGNORE: &str = "REPLICATE_IGNORE_TABLE";
 const WILD_DO: &str = "REPLICATE_WILD_DO_TABLE";
@@ -25,7 +27,10 @@ impl Filters {
                 return Err(SYNTAX.into());
             };
             let key = key.value.to_ascii_uppercase();
-            if !matches!(key.as_str(), DO | IGNORE | WILD_DO | WILD_IGNORE) {
+            if !matches!(
+                key.as_str(),
+                DO_DB | IGNORE_DB | DO | IGNORE | WILD_DO | WILD_IGNORE
+            ) {
                 return Err("1235 42000 Unsupported replication filter".into());
             }
             let end = rest
@@ -35,6 +40,13 @@ impl Filters {
             let mut tables = vec![];
             if end != 0 {
                 for name in rest[..end].split(|t| *t == Token::Comma) {
+                    if matches!(key.as_str(), DO_DB | IGNORE_DB) {
+                        let [Token::Word(db)] = name else {
+                            return Err(SYNTAX.into());
+                        };
+                        tables.push((db.value.clone(), String::new()));
+                        continue;
+                    }
                     if matches!(key.as_str(), WILD_DO | WILD_IGNORE) {
                         let [v] = name else { return Err(SYNTAX.into()) };
                         let (db, table) =
@@ -57,7 +69,15 @@ impl Filters {
         }
         Ok(filters)
     }
-    pub(super) fn accepts(&self, db: &str, table: &str) -> bool {
+    pub(super) fn accepts_database(&self, db: &str) -> bool {
+        let matches = |rule: &Rule| rule.tables.iter().any(|(name, _)| name == db);
+        if let Some(allow) = self.0.get(DO_DB).filter(|r| !r.tables.is_empty()) {
+            return matches(allow);
+        }
+        !self.0.get(IGNORE_DB).is_some_and(matches)
+    }
+
+    pub(super) fn accepts_table(&self, db: &str, table: &str) -> bool {
         let hit = |r: &Rule| r.tables.iter().any(|(d, t)| d == db && t == table);
         if self.0.get(DO).is_some_and(hit) {
             return true;
@@ -85,7 +105,13 @@ impl Filters {
             .get(key)
             .into_iter()
             .flat_map(|r| &r.tables)
-            .map(|(db, t)| format!("{db}.{t}"))
+            .map(|(db, t)| {
+                if matches!(key, DO_DB | IGNORE_DB) {
+                    db.clone()
+                } else {
+                    format!("{db}.{t}")
+                }
+            })
             .collect::<Vec<_>>()
             .join(",")
     }

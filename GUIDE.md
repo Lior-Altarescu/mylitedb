@@ -760,6 +760,10 @@ START REPLICA SQL_THREAD FOR CHANNEL 'east';
 
 Use `REPLICATE_DO_TABLE` or `REPLICATE_WILD_DO_TABLE` to include selected tables. Exact rules take precedence over wildcard rules. Use `%` for any sequence of characters and `_` for one character. Assign an empty list such as `REPLICATE_IGNORE_TABLE=()` to clear that rule. Omit `FOR CHANNEL` to set a rule across channels after stopping all SQL threads.
 
+Use `REPLICATE_DO_DB=(sales,inventory)` to include only those databases, or `REPLICATE_IGNORE_DB=(staging)` to exclude a database. A nonempty database allowlist takes priority over the database exclusion list. Database rules run before table rules.
+
+For row changes, the applier checks the database of each affected table. A transaction can therefore replicate only some of its rows. For table DDL, the selected database matters. After `USE sales`, a statement such as `CREATE TABLE staging.orders(id INT)` passes a `REPLICATE_DO_DB=(sales)` filter. Database DDL such as `CREATE DATABASE staging` uses the named database instead.
+
 Filtering advances GTIDs even when no rows are applied. Clearing a rule does not backfill skipped changes. Use these filters with independent tables. A DDL operation that would split across included and excluded tables stops the applier. Database rewrite rules, durable filter configuration and filtering of stored programs are unsupported.
 
 Read `performance_schema.replication_connection_configuration` for the source host, port, user, retry settings and heartbeat interval. Read `performance_schema.replication_applier_configuration` for the delay. A new channel defaults its heartbeat interval to half of `@@global.replica_net_timeout`. Use `SOURCE_CONNECT_RETRY`, `SOURCE_RETRY_COUNT` and `SOURCE_HEARTBEAT_PERIOD` to change the reported settings. Plain `RESET REPLICA` retains these settings.

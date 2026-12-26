@@ -34,6 +34,9 @@ enum RoutineGrants {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct LoggedQuery {
+    // Database-level DDL uses its operand for replication filters even
+    // when the session has selected a different schema.
+    pub database_ddl: Option<String>,
     pub schema: String,
     pub sql: String,
     pub account: bool,
@@ -652,6 +655,7 @@ impl Database {
                 if generation != self.account_revision() {
                     let query = if capture {
                         admin::binlog::statement(&t, self.schema()).map(|sql| LoggedQuery {
+                            database_ddl: None,
                             schema: self.schema().to_owned(),
                             sql,
                             account: true,
@@ -1142,6 +1146,19 @@ impl Database {
         .map(|sql| {
             (
                 LoggedQuery {
+                    database_ddl: match &c {
+                        Command::Sql(CreateDatabase { db_name, .. }, _) => db_name.0.first(),
+                        Command::Sql(
+                            Drop {
+                                object_type: ObjectType::Database,
+                                names,
+                                ..
+                            },
+                            _,
+                        ) => names.first().and_then(|n| n.0.first()),
+                        _ => None,
+                    }
+                    .map(|ident| ident.value.clone()),
                     schema: draft.schema().to_owned(),
                     sql,
                     account: false,

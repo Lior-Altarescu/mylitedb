@@ -124,12 +124,27 @@ impl Channel {
             }
             let image = event.image.as_ref().map_err(Clone::clone)?;
             if !n.ids.covers(&event.origin, event.seq, event.seq) {
-                let (merged, omit_ddl) = image.project_filtered_commit(
-                    base,
-                    &n.published()?,
-                    |db, table| self.filters.accepts(db, table),
-                    event.ddl.is_some(),
-                )?;
+                // Query events use their selected database. Row events use
+                // the database in each table map, even in a mixed transaction.
+                let ddl = event.ddl.as_ref();
+                let target = n.published()?;
+                let (merged, omit_ddl) = if ddl.is_some_and(|q| {
+                    !self
+                        .filters
+                        .accepts_database(q.database_ddl.as_deref().unwrap_or(&q.schema))
+                }) {
+                    (target, true)
+                } else {
+                    image.project_filtered_commit(
+                        base,
+                        &target,
+                        |db, table| {
+                            (ddl.is_some() || self.filters.accepts_database(db))
+                                && self.filters.accepts_table(db, table)
+                        },
+                        ddl.is_some(),
+                    )?
+                };
                 n.apply_event(Rc::new(Entry {
                     image: Ok(merged),
                     ddl: if omit_ddl { None } else { event.ddl.clone() },

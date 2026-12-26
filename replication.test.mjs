@@ -1033,3 +1033,43 @@ test("a per-channel filter leaves the other applier and its settings alone", asy
     assert.deepEqual(rules, [{CHANNEL_NAME:"first"}]);
   }, {executable, nodes:[{alias:"first"},{alias:"second"},{alias:"dest"}]});
 });
+
+for (const binlog of [false, true]) {
+  test(`database filters separate DDL context and row destinations with binlog=${binlog}`, async () => {
+    await withCluster(async ({primary, replicas:[target]}) => {
+      await primary.query("CREATE DATABASE allowed");
+      await primary.query("CREATE DATABASE blocked");
+      for (const db of ["allowed", "blocked"]) {
+        await primary.query(`CREATE TABLE ${db}.items(id INT PRIMARY KEY)`);
+      }
+      await target.query("STOP REPLICA SQL_THREAD");
+      await target.query("CHANGE REPLICATION FILTER REPLICATE_DO_DB=(allowed, `new-db`), REPLICATE_DO_TABLE=(blocked.items,allowed.items)");
+      await target.query("START REPLICA SQL_THREAD");
+      await primary.query("USE blocked");
+      await primary.query("START TRANSACTION");
+      await primary.query("INSERT INTO allowed.items VALUES(1)");
+      await primary.query("INSERT INTO blocked.items VALUES(2)");
+      await primary.query("COMMIT");
+      assert.deepEqual(await target.query("SELECT * FROM allowed.items"), [{id:1}]);
+      assert.deepEqual(await target.query("SELECT * FROM blocked.items"), []);
+      await target.query("STOP REPLICA SQL_THREAD");
+      await target.query("CHANGE REPLICATION FILTER REPLICATE_DO_TABLE=()");
+      await target.query("START REPLICA SQL_THREAD");
+      await primary.query("CREATE DATABASE skipped DEFAULT CHARACTER SET latin1");
+      await primary.query("CREATE DATABASE `new-db` DEFAULT CHARACTER SET latin1");
+      await primary.query("CREATE TABLE allowed.skipped(id INT)");
+      await primary.query("USE allowed");
+      await primary.query("CREATE TABLE blocked.visible_table(id INT)");
+      assert.deepEqual(await target.query("SHOW TABLES FROM allowed LIKE 'skipped'"), []);
+      assert.equal((await target.query("SHOW TABLES FROM blocked LIKE 'visible_table'")).length, 1);
+      await assert.rejects(target.query("SHOW TABLES FROM skipped"), {errno:1049});
+      assert.deepEqual(await target.query("SHOW TABLES FROM `new-db`"), []);
+      await primary.query("DROP DATABASE `new-db`");
+      await assert.rejects(target.query("SHOW TABLES FROM `new-db`"), {errno:1049});
+      const [state] = await target.query("SHOW REPLICA STATUS");
+      assert.equal(state.Replicate_Do_DB, "allowed,new-db");
+      assert.equal(state.Executed_Gtid_Set, state.Retrieved_Gtid_Set);
+      assert.equal(state.Last_SQL_Errno, 0);
+    }, {replicas:1, executable, binlog});
+  });
+}

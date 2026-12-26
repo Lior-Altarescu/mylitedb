@@ -227,6 +227,37 @@ async function run(primary, replica, configureChannel) {
   await primary("INSERT INTO sample.omitted VALUES(5)");
   await ready();
   result.push(await replica("SELECT * FROM sample.omitted ORDER BY id"));
+  await primary("CREATE DATABASE outside_filter");
+  await primary("CREATE TABLE outside_filter.other(id INT PRIMARY KEY)");
+  await ready();
+  await replica("STOP REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await filter("REPLICATE_DO_DB=(sample,accepted_db), REPLICATE_IGNORE_DB=(outside_filter)");
+  result.push(await filters(), (await status()).Replicate_Do_DB, (await status()).Replicate_Ignore_DB);
+  await replica("START REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await primary("CREATE DATABASE omitted_db DEFAULT CHARACTER SET latin1");
+  await primary("CREATE DATABASE accepted_db DEFAULT CHARACTER SET latin1");
+  await primary("USE sample");
+  await primary("CREATE TABLE outside_filter.by_statement(id INT)");
+  await primary("USE outside_filter");
+  await primary("CREATE TABLE sample.by_statement(id INT)");
+  await primary("START TRANSACTION");
+  await primary("INSERT INTO sample.included VALUES(10)");
+  await primary("INSERT INTO outside_filter.other VALUES(11)");
+  await primary("COMMIT");
+  await ready();
+  result.push(await replica("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ('accepted_db','omitted_db') ORDER BY SCHEMA_NAME"),
+    await replica("SHOW TABLES FROM outside_filter"), await replica("SHOW TABLES FROM sample LIKE 'by_statement'"),
+    await replica("SELECT * FROM sample.included ORDER BY id"), await replica("SELECT * FROM outside_filter.other"));
+  await replica("STOP REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await filter("REPLICATE_DO_DB=(), REPLICATE_IGNORE_DB=(sample)");
+  await replica("START REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await primary("INSERT INTO sample.included VALUES(12)");
+  await primary("INSERT INTO outside_filter.other VALUES(13)");
+  await ready();
+  result.push(await replica("SELECT * FROM sample.included ORDER BY id"), await replica("SELECT * FROM outside_filter.other"));
+  await replica("STOP REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await filter("REPLICATE_IGNORE_DB=()");
+  await primary("USE sample");
   await replica("STOP REPLICA FOR CHANNEL 'east'");
   // Keep both receivers stopped. MySQL permits separate configurations for
   // the same endpoint, but an unqualified CHANGE is ambiguous.
@@ -847,6 +878,9 @@ async function importRows(sql, version, dir, connect) {
 
 async function relayOrigin(primary, replica, version, password, dataDir) {
   const source = primary.query, sink = replica.query;
+  // binaryLogCases reset the source sequence. Clear the disconnected
+  // disposable sink's earlier GTIDs too, or auto-position can skip new DDL.
+  await sink("RESET BINARY LOGS AND GTIDS");
   const connect = () => mysql.createConnection({socketPath:primary.socketPath,user:"root",password});
   await source("CREATE DATABASE IF NOT EXISTS ddl_test");
   await source("USE ddl_test");
@@ -878,6 +912,8 @@ async function relayOrigin(primary, replica, version, password, dataDir) {
     await source("CREATE TABLE relay_origin(id INT PRIMARY KEY, label VARCHAR(24))");
     const created = await resume(relay);
     assert.equal(created.changes,0);
+    const [before] = await sink("SELECT GTID_SUBSET(?, @@global.gtid_executed) AS applied", [await origin()]);
+    assert.equal(before.applied, 0);
     await pointAt(relay);
     await verify(relay);
     // Leave one transaction in the old file while the replica is stopped.

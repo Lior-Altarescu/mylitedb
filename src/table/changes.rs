@@ -419,8 +419,39 @@ impl Database {
             out.replicate_accounts(self);
         }
         if self.schemas != base.schemas {
-            require(target.schemas == base.schemas, CONFLICT)?;
-            out.schemas = self.schemas.clone();
+            // A previous database may have been filtered out. Merge only
+            // the named schemas changed by this transaction.
+            for name in base
+                .schemas
+                .iter()
+                .filter(|name| !self.schemas.contains(*name))
+            {
+                require(target.schemas.contains(name), CONFLICT)?;
+                out.schemas.remove_mut(name);
+            }
+            for name in self
+                .schemas
+                .iter()
+                .filter(|name| !base.schemas.contains(*name))
+            {
+                require(!target.schemas.contains(name), CONFLICT)?;
+                out.schemas.insert_mut(name.clone());
+            }
+        }
+        if !self.schema_defaults.ptr_eq(&base.schema_defaults) {
+            for (name, old) in base.schema_defaults.iter() {
+                if !self.schema_defaults.contains_key(name) {
+                    require(target.schema_defaults.get(name) == Some(old), CONFLICT)?;
+                    out.schema_defaults.remove_mut(name);
+                }
+            }
+            for (name, new) in self.schema_defaults.iter() {
+                let old = base.schema_defaults.get(name);
+                if old != Some(new) {
+                    require(target.schema_defaults.get(name) == old, CONFLICT)?;
+                    out.schema_defaults.insert_mut(name.clone(), new.clone());
+                }
+            }
         }
         macro_rules! metadata {
             ($($field:ident),*) => {$(
@@ -430,14 +461,7 @@ impl Database {
                 }
             )*};
         }
-        metadata!(
-            schema_defaults,
-            views,
-            events,
-            triggers,
-            procedures,
-            routines
-        );
+        metadata!(views, events, triggers, procedures, routines);
         let same = |a: &Table, b: &Table| matches!((&a.definition,&b.definition),(Some(x),Some(y)) if std::rc::Rc::ptr_eq(x,y));
         for (key, old) in base.tables.iter() {
             let current = self.tables.get(key);

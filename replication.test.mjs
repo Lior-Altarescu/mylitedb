@@ -1864,7 +1864,7 @@ test("rewritten relay ALTER preserves destination rows on conflict", async t=>{
   },opts);
 });
 
-async function reopenGroup(t,version,binlog,check,scenario) {
+async function reopenGroup(t,version,binlog,check,scenario,beforeShutdown) {
   const {coldGroup}=await import("./differential/group-replication.mjs");
   const login=scenario?.startsWith("accounts")?{user:"cold_reader",password:(await import("node:crypto")).randomBytes(16).toString("hex"),database:"gr_test"}:null;
   const options=async ()=>{
@@ -1883,6 +1883,7 @@ async function reopenGroup(t,version,binlog,check,scenario) {
       await b.query("SET SESSION sql_log_bin=ON");
     }
     await run(0,a,b);
+    await beforeShutdown?.(a,b);
     if (scenario==="missing transaction") {
       await a.query("SET GLOBAL read_only=OFF");
       await a.query("INSERT INTO gr_test.cold VALUES(10)");
@@ -2051,3 +2052,70 @@ for (const scenario of ["accounts conflict","accounts disabled"]) {
     },scenario);
   });
 }
+
+for (const mode of ["file","gtid"]) {
+  test("archived group recovery preserves the secondary's "+mode+" import checkpoint",async t=>{
+    if (!(await import("node:zlib")).crc32) return t.skip("Node lacks crc32");
+    const sourceOpts={executable,binlog:true,dataDir:await clusterDirectory(t),
+      initSql:"CREATE DATABASE gr_test; CREATE TABLE gr_test.cold(id INT PRIMARY KEY, qty INT DEFAULT 7)"};
+    const checkpoint="independent_feed";
+    const start=mode==="file"?{file:"binlog.000001"}:{gtidSet:""};
+    const read=b=>b.getBinlogCheckpoint(checkpoint);
+    const pull=async (b,source,cursor=start)=>b.pullBinlog(await source.connect(),cursor,{checkpoint});
+    let saved;
+    await reopenGroup(t,"8.4",true,async (a,second,run)=>{
+      assert.equal(await read(a),null);
+      await withServer(async b=>{
+        assert.equal((await b.query("SELECT MEMBER_STATE FROM performance_schema.replication_group_members")).length,2);
+        assert.deepEqual(await read(b),saved);
+        await run(2,a,b);
+        assert.deepEqual(await read(b),saved);
+      },second);
+      const offline={...second,persistedGlobalsDir:undefined};
+      await withServer(async source=>{
+        await withServer(async b=>{
+          assert.deepEqual(await read(b),saved);
+          const batch=await pull(b,source);
+          assert.equal(batch.changes,1);
+          saved=batch.cursor;
+          assert.deepEqual(await b.query("SELECT * FROM gr_test.cold ORDER BY id"),[{id:1,qty:7},{id:2,qty:7},{id:4,qty:12}]);
+        },offline);
+        await withServer(async b=>{
+          assert.deepEqual(await read(b),saved);
+          assert.equal((await pull(b,source)).changes,0);
+        },offline);
+      },sourceOpts);
+    },"archive",async (a,b)=>{
+      await withServer(async source=>{
+        // The group already owns row 1. Mark that source transaction as
+        // consumed so losing the checkpoint would attempt a duplicate insert.
+        await source.query("INSERT INTO gr_test.cold VALUES(1,7)");
+        const [{File,Position,Executed_Gtid_Set}]=await source.query("SHOW BINARY LOG STATUS");
+        const cursor=mode==="file"?{file:File,position:Position}:{gtidSet:Executed_Gtid_Set};
+        await b.query("SET GLOBAL read_only=OFF");
+        const initial=await pull(b,source,cursor);
+        assert.equal(initial.changes,0);
+        saved=initial.cursor;
+        assert.deepEqual(await read(b),saved);
+        await source.query("INSERT INTO gr_test.cold VALUES(4,12)");
+      },sourceOpts);
+    });
+  });
+}
+
+test("a fresh group seed clears the secondary's previous import checkpoint",async t=>{
+  if (!(await import("node:zlib")).crc32) return t.skip("Node lacks crc32");
+  const {coldGroup}=await import("./differential/group-replication.mjs");
+  const dataDir=await clusterDirectory(t);
+  const opts={executable,version:"8.4",binlog:true,dataDir,persistedGlobalsDir:dataDir};
+  const read=b=>b.getBinlogCheckpoint("prior_feed");
+  await withServer(a=>withServer(async b=>{
+    const initial=await b.pullBinlog(await a.connect(),{file:"binlog.000001"},{checkpoint:"prior_feed"});
+    assert.equal(initial.changes,0);
+    assert.deepEqual(await read(b),initial.cursor);
+    let port=33060;
+    await coldGroup([a,b].map(n=>({port:n.port,query:n.query.bind(n)})),"8.4",()=>++port,0);
+    assert.equal(await read(b),null);
+  },opts),{...opts,dataDir:await clusterDirectory(t),persistedGlobalsDir:await clusterDirectory(t)});
+  await withServer(async b=>assert.equal(await read(b),null),{...opts,persistedGlobalsDir:undefined});
+});

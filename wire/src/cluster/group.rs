@@ -263,10 +263,7 @@ impl Cluster {
             if n.ids != donor.restored {
                 // The archived prefix predates the process-local log cursor.
                 // Keep it separate from the live suffix and preserve the
-                // receiver's existing archive. A seed resets import cursors.
-                if !n.checkpoints.is_empty() {
-                    return Err(CONFIG.into());
-                }
+                // receiver's existing archive and import cursors.
                 let mut log = n.binlog.borrow().clone();
                 let limit = RECOVERY_LIMIT
                     .checked_sub(donor.position().saturating_sub(n.position()))
@@ -335,7 +332,12 @@ impl Cluster {
             let n = &mut self.0[i];
             if let Some(projection) = recovered {
                 if let Some((log, ids)) = archive {
-                    n.db.apply_seed(&projection.physical, &ids, log.archive(&ids))?;
+                    n.db.apply_recovered_commits(
+                        &projection.physical,
+                        &n.ids,
+                        &ids,
+                        log.archive(&ids),
+                    )?;
                     *n.binlog.borrow_mut() = log;
                     n.restored = ids.clone();
                     n.ids = ids;

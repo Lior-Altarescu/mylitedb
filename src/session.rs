@@ -1672,6 +1672,7 @@ impl Database {
         ids: &History,
         origin: Option<(&str, u64, Option<&LoggedQuery>)>,
     ) -> Result<()> {
+        let _reset = origin.is_none().then(|| self.stage_reseed());
         self.apply_image(image, ids, origin, None, None)
     }
 
@@ -1681,6 +1682,23 @@ impl Database {
         ids: &History,
         archive: Option<serde_json::Value>,
     ) -> Result<()> {
+        let _reset = self.stage_reseed();
+        self.apply_image(image, ids, None, archive, None)
+    }
+
+    /// Publish a verified replay over the receiver's current snapshot.
+    /// Its independent import cursors remain valid across incremental recovery.
+    pub fn apply_recovered_commits(
+        &mut self,
+        image: &Self,
+        previous: &History,
+        ids: &History,
+        archive: Option<Value>,
+    ) -> Result<()> {
+        require(
+            self.history_saved(previous) && previous.subset(ids),
+            "Invalid recovery history",
+        )?;
         self.apply_image(image, ids, None, archive, None)
     }
 
@@ -1692,6 +1710,7 @@ impl Database {
         mut select: impl FnMut(bool) -> Result<()>,
     ) -> Result<()> {
         require(self.table_store.is_some(), "Missing cluster node store")?;
+        let _reset = self.stage_reseed();
         self.apply_image(image, ids, None, archive, Some(&mut select))
     }
 
@@ -1711,8 +1730,6 @@ impl Database {
             let mut local = image.fork();
             local.server = self.server.fork();
             local.replicate_accounts(image);
-            // A full replacement invalidates this target's import cursors.
-            let _reset = origin.is_none().then(|| self.stage_reseed());
             if select.is_some() {
                 local.save_snapshot(store, ids, archive, select)?;
             } else {

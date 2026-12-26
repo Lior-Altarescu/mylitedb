@@ -570,16 +570,22 @@ test("group joins validate the donor, protect local data and keep replica channe
     try {
       await assert.rejects(recovery.query("SELECT group_replication_set_as_primary(?)",[uuid]),{errno:1227});
     } finally { await recovery.end(); }
+    const stable = "SELECT TRANSACTIONS_COMMITTED_ALL_MEMBERS AS ids, LAST_CONFLICT_FREE_TRANSACTION AS last_id FROM performance_schema.replication_group_member_stats ORDER BY COUNT_TRANSACTIONS_LOCAL_PROPOSED DESC";
+    const group = "b4551d96-03a7-11f1-a56b-0242ac120002";
     await a.query("CREATE TABLE after_join(id INT PRIMARY KEY)");
     const counts = "SELECT COUNT_TRANSACTIONS_CHECKED AS n, COUNT_TRANSACTIONS_LOCAL_PROPOSED AS proposed, COUNT_TRANSACTIONS_REMOTE_APPLIED AS applied FROM performance_schema.replication_group_member_stats ORDER BY COUNT_TRANSACTIONS_LOCAL_PROPOSED DESC";
     await a.query("START TRANSACTION");
     await a.query("INSERT INTO after_join VALUES (8)");
+    const first = {ids:group+":1",last_id:group+":1"};
+    assert.deepEqual(await b.query(stable),[first,first]);
     await a.query("ROLLBACK");
     await a.query("START TRANSACTION");
     await a.query("INSERT INTO after_join VALUES (6)");
     await a.query("UPDATE after_join SET id=7 WHERE id=6");
     await a.query("COMMIT");
     for (const server of [a,b]) {
+      const committed = {ids:group+":1-2",last_id:group+":2"};
+      assert.deepEqual(await server.query(stable),[committed,committed]);
       assert.deepEqual(await server.query(counts), [
         {n:2,proposed:2,applied:0}, {n:2,proposed:0,applied:2},
       ]);
@@ -591,6 +597,9 @@ test("group joins validate the donor, protect local data and keep replica channe
     }
     await b.query("START GROUP_REPLICATION");
     assert.deepEqual(await b.query("SELECT COUNT(*) AS n FROM after_join"), [{n:257}]);
+    assert.deepEqual(await b.query(stable), [
+      {ids:group+":1-258",last_id:group+":258"}, {ids:group+":1-258",last_id:""},
+    ]);
     assert.deepEqual(await b.query(counts), [
       {n:258,proposed:258,applied:0}, {n:0,proposed:0,applied:0},
     ]);

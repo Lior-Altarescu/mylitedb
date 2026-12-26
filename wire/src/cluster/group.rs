@@ -31,7 +31,10 @@ impl Cluster {
     fn install_view(&mut self, ids: &[usize]) {
         let members: Vec<_> = ids
             .iter()
-            .map(|&i| self.0[i].db.group_member(&self.0[i].uuid, self.0[i].port))
+            .map(|&i| {
+                let n = &self.0[i];
+                n.db.group_member(&n.uuid, n.port, &n.ids)
+            })
             .collect();
         let view = ids
             .iter()

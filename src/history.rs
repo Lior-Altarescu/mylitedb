@@ -23,6 +23,30 @@ impl History {
         }
         Self::parse(&format!("{},{}", self.text(), other.text()))
     }
+    // Intersect sorted intervals without expanding individual transactions.
+    pub(crate) fn intersect(&mut self, other: &Self) {
+        self.0.retain(|sid, ranges| {
+            let Some(known) = other.0.get(sid) else {
+                return false;
+            };
+            let mut common = Vec::new();
+            let mut j = 0;
+            for &(start, end) in ranges.iter() {
+                while j < known.len() && known[j].0 <= end {
+                    let (lo, hi) = known[j];
+                    if hi >= start {
+                        common.push((start.max(lo), end.min(hi)));
+                    }
+                    if hi > end {
+                        break;
+                    }
+                    j += 1;
+                }
+            }
+            *ranges = common;
+            !ranges.is_empty()
+        });
+    }
     pub fn overlaps(&self, other: &Self) -> bool {
         self.0.iter().any(|(sid, ranges)| {
             other.0.get(sid).is_some_and(|known| {
@@ -204,6 +228,21 @@ impl GroupBlocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn intersection_preserves_gaps_tags_and_large_ranges() {
+        let id = "b4551d96-03a7-11f1-a56b-0242ac120002";
+        let mut a =
+            History::parse(&format!("{id}:1-4:7-10:12-20:red:1-9000000000000:blue:2")).unwrap();
+        let b = History::parse(&format!("{id}:2-8:10-13:15:red:7-8000000000000")).unwrap();
+        a.intersect(&b);
+        assert_eq!(
+            a.text(),
+            format!("{id}:2-4:7-8:10:12-13:15:red:7-8000000000000")
+        );
+        a.intersect(&History::default());
+        assert_eq!(a.text(), "");
+    }
+
     #[test]
     fn automatic_assignment_skips_claims_and_sparse_ranges() {
         let mut a = History::default();

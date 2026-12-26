@@ -131,8 +131,8 @@ export async function groupPair(nodes, version, freePort) {
   await a("INSERT INTO gr_test.items VALUES (1)");
   const memberIds = await Promise.all([a,b].map(async q => (await q("SELECT @@server_uuid AS uuid"))[0].uuid));
   async function counters(q, expected) {
-    // Peers advertise their aggregate counters asynchronously. Only the
-    // local member reports the last conflict-free transaction.
+    // Peers periodically advertise their last conflict-free GTID, which
+    // can be blank or behind the local report during a view change.
     const deadline = Date.now()+15000;
     const wanted = expected.map(([proposed,applied,last],i) => ({
       MEMBER_ID:memberIds[i], COUNT_TRANSACTIONS_CHECKED:proposed+applied,
@@ -142,8 +142,15 @@ export async function groupPair(nodes, version, freePort) {
     for (;;) {
       const rows = await q("SELECT MEMBER_ID, COUNT_TRANSACTIONS_CHECKED, COUNT_TRANSACTIONS_REMOTE_APPLIED, COUNT_TRANSACTIONS_LOCAL_PROPOSED, LAST_CONFLICT_FREE_TRANSACTION FROM performance_schema.replication_group_member_stats");
       rows.sort((x,y)=>memberIds.indexOf(x.MEMBER_ID)-memberIds.indexOf(y.MEMBER_ID));
-      if (JSON.stringify(rows)===JSON.stringify(wanted)) return;
-      if (Date.now()>=deadline) return assert.deepEqual(rows,wanted);
+      const advertised = wanted.map((row,i)=>{
+        if (q===[a,b][i]) return row;
+        const last = rows[i]?.LAST_CONFLICT_FREE_TRANSACTION;
+        if (!last) return row;
+        const valid = Array.from({length:expected[i][2]},(_,k)=>group+":"+(k+1));
+        return valid.includes(last) ? {...row,LAST_CONFLICT_FREE_TRANSACTION:last} : row;
+      });
+      if (JSON.stringify(rows)===JSON.stringify(advertised)) return;
+      if (Date.now()>=deadline) return assert.deepEqual(rows,advertised);
       await new Promise(resolve=>setTimeout(resolve,200));
     }
   }
@@ -212,6 +219,22 @@ export async function groupPair(nodes, version, freePort) {
   assert.deepEqual(await a("SELECT WAIT_FOR_EXECUTED_GTID_SET(?,10) AS pending", [history]), [{pending:0}]);
   assert.deepEqual(await a(read), [{id:1},{id:2}]);
   for (const q of [a,b]) await counters(q,[[3,1,4],[1,0,4]]);
+  // MySQL advertises the stable set periodically, independently of the
+  // applier counters. Poll both observers after the primary handoff.
+  const stableSql = "SELECT MEMBER_ID, TRANSACTIONS_COMMITTED_ALL_MEMBERS AS stable_set FROM performance_schema.replication_group_member_stats";
+  const deadlineStable = Date.now()+100000;
+  for (;;) {
+    const reports = await Promise.all([a(stableSql),b(stableSql)]);
+    for (const rows of reports) {
+      assert.equal(rows.length,2);
+      for (const {stable_set} of rows) {
+        assert.ok(["",group+":1-3",group+":1-4"].includes(stable_set),stable_set);
+      }
+    }
+    if (reports.every((rows,i)=>rows.find(r=>r.MEMBER_ID===memberIds[i])?.stable_set===group+":1-4")) break;
+    assert.ok(Date.now()<deadlineStable,JSON.stringify(reports));
+    await new Promise(resolve=>setTimeout(resolve,500));
+  }
   const promote = "SELECT group_replication_set_as_primary(?) AS promotion";
   assert.deepEqual(await a(promote,[uuid]), [
     {promotion:"The requested member is already the current group primary."},
@@ -221,6 +244,7 @@ export async function groupPair(nodes, version, freePort) {
   }
   await a(stop);
   await counters(a,[[0,0,0]]);
+  assert.deepEqual((await a(stableSql)).map(r=>r.stable_set),[""]);
   await b("INSERT INTO gr_test.items VALUES(3)");
   await rejectMismatchedBlock(a,b);
   await a(start);

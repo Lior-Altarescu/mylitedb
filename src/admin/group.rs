@@ -35,19 +35,17 @@ pub struct GroupMember {
 
 #[derive(Default)]
 struct Counters {
+    #[cfg(not(target_arch = "wasm32"))]
+    executed: History,
     proposed: i64,
     applied: i64,
     last: String,
 }
 
 impl Counters {
-    fn populate(&self, row: &mut Row, local: bool) {
+    fn populate(&self, row: &mut Row) {
         row[4] = Num(self.proposed + self.applied);
-        row[8] = Text(if local {
-            self.last.clone()
-        } else {
-            String::new()
-        });
+        row[8] = Text(self.last.clone());
         row[10] = Num(self.applied);
         row[11] = Num(self.proposed);
     }
@@ -212,9 +210,7 @@ impl State {
                     .map(|(index, GroupMember { id, port, counters })| {
                         if stats {
                             row[2] = Text(id.clone());
-                            counters
-                                .borrow()
-                                .populate(&mut row, Rc::ptr_eq(counters, &group.counters));
+                            counters.borrow().populate(&mut row);
                         } else {
                             row[1] = Text(id.clone());
                             row[3] = Num((*port).into());
@@ -237,11 +233,30 @@ impl State {
                     .collect();
             }
             if stats && group.online {
-                group.counters.borrow().populate(&mut row, true);
+                group.counters.borrow().populate(&mut row);
             }
             vec![row]
         };
         if stats {
+            // Synchronous members publish their common history immediately.
+            // A bootstrap without peers has no installed membership vector.
+            #[cfg(target_arch = "wasm32")]
+            let stable = blank.clone();
+            #[cfg(not(target_arch = "wasm32"))]
+            let stable = if group.online {
+                let mut peers = group.members.iter();
+                if let Some(first) = peers.next() {
+                    let mut common = first.counters.borrow().executed.clone();
+                    for member in peers {
+                        common.intersect(&member.counters.borrow().executed);
+                    }
+                    Text(common.text())
+                } else {
+                    self.vars.get("gtid_executed").unwrap_or(&blank).clone()
+                }
+            } else {
+                blank.clone()
+            };
             let view = if group.online {
                 Text(format!("{}:1", group.view))
             } else {
@@ -257,7 +272,7 @@ impl State {
                     Num(0),
                     Num(0),
                     Num(0),
-                    blank.clone(),
+                    stable,
                     blank,
                     Num(0),
                     Num(0),
@@ -487,9 +502,10 @@ impl Database {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn group_member(&self, id: &str, port: u16) -> GroupMember {
+    pub fn group_member(&self, id: &str, port: u16, ids: &History) -> GroupMember {
         let s = self.server.state.borrow();
         let group = s.group.as_ref().expect("installed group member");
+        group.counters.borrow_mut().executed = ids.clone();
         GroupMember {
             id: id.into(),
             port,
@@ -509,6 +525,7 @@ impl Database {
         } else {
             counters.proposed += 1;
         }
+        counters.executed.insert(sid.into(), seq);
         counters.last = format!("{sid}:{seq}");
     }
 

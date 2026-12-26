@@ -20,7 +20,7 @@ pub(super) enum Target {
 }
 
 impl Target {
-    fn parse(names: &[String], token: &Token) -> Result<Self> {
+    pub(super) fn parse(names: &[String], token: &Token) -> Result<Self> {
         let name = ident(token)?;
         if name.starts_with('@')
             && !name.starts_with("@@")
@@ -219,20 +219,17 @@ impl Database {
         if word(&tokens[0]) == "RESIGNAL" {
             return Err("1645 0K000 RESIGNAL when handler not active".into());
         }
-        match Conditions::default().signal(&tokens[1..])? {
-            Step::Signal(r) => {
-                let result = if r.state.starts_with("01") {
-                    self.warnings.push((r.errno, r.message.clone()));
-                    Ok(json!({"affectedRows":0}))
-                } else {
-                    Err(r.error())
-                };
-                self.diag_record = Some(*r);
-                result
-            }
-            Step::InvalidSignal(msg) => Err(msg),
-            _ => unreachable!(),
-        }
+        let r = Conditions::default()
+            .signal(&tokens[1..], &[])?
+            .resolve(&[], &self.cache)?;
+        let result = if r.state.starts_with("01") {
+            self.warnings.push((r.errno, r.message.clone()));
+            Ok(json!({"affectedRows":0}))
+        } else {
+            Err(r.error())
+        };
+        self.diag_record = Some(r);
+        result
     }
 
     pub(crate) fn get_diagnostics(&mut self, tokens: &[Token]) -> Result<Value> {

@@ -40,3 +40,30 @@ fn metadata_uses_declared_type_on_the_null_side_of_a_join() {
         json!([{"cs":"utf8mb4","co":"utf8mb4_bin","n":2}])
     );
 }
+
+#[test]
+fn general_ci_uses_one_weight_per_character() {
+    let mut db = Database::new();
+    db.execute("SET NAMES utf8mb4 COLLATE utf8mb4_general_ci", &[])
+        .unwrap();
+    for (a, b, equal) in [
+        ("É", "e", 1),
+        ("e\u{301}", "e", 0),
+        ("ß", "s", 1),
+        ("ß", "ss", 0),
+        ("🐈", "🐕", 1),
+        ("ﬂ", "fl", 0),
+    ] {
+        let result = db
+            .execute("SELECT ? = ? AS eq", &[json!(a), json!(b)])
+            .unwrap();
+        assert_eq!(result["rows"][0]["eq"], equal, "{a} and {b}");
+    }
+    let result = db
+        .execute(
+            "SELECT 'a' < '_' AS ordered, '🐈' LIKE '🐕' AS matched",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(result["rows"], json!([{"ordered":1,"matched":1}]));
+}

@@ -69,7 +69,7 @@ impl Conditions {
         }
     }
 
-    pub(super) fn signal(&self, tokens: &[Token]) -> Result<Step> {
+    pub(super) fn signal(&self, tokens: &[Token], names: &[String]) -> Result<Signal> {
         let [first, rest @ ..] = tokens else {
             return Err(UNBALANCED.into());
         };
@@ -83,11 +83,7 @@ impl Conditions {
                 "1646 HY000 SIGNAL/RESIGNAL can only use a CONDITION defined with SQLSTATE".into(),
             );
         };
-        let mut message = None;
-        let mut number = None;
-        let mut fields = std::collections::BTreeMap::new();
-        let mut invalid = None;
-        let mut seen = std::collections::BTreeSet::new();
+        let mut assignments = vec![];
         if let [set, items @ ..] = tail {
             require(word(set) == "SET", UNBALANCED)?;
             for item in items.split(|t| *t == Token::Comma) {
@@ -99,42 +95,50 @@ impl Conditions {
                     area::metadata(&key) || matches!(key.as_str(), "MYSQL_ERRNO" | "MESSAGE_TEXT"),
                     UNBALANCED,
                 )?;
-                if !seen.insert(key.clone()) {
+                if assignments.iter().any(|(k, _)| k == &key) {
                     return Err(format!(
                         "1641 42000 Duplicate condition information item '{key}'"
                     ));
                 }
-                // Invalid values are raised when the statement runs so an
-                // enclosing handler can catch them.
-                match value {
-                    Token::Number(n, _) if key == "MYSQL_ERRNO" => number = Some(n.as_str()),
-                    Token::SingleQuotedString(text) if key != "MYSQL_ERRNO" => {
-                        let limit = if key == "MESSAGE_TEXT" { 128 } else { 64 };
-                        if text.chars().count() > limit {
-                            invalid.get_or_insert_with(|| {
-                                format!("1648 HY000 Data too long for condition item '{key}'")
-                            });
-                        }
-                        if key == "MESSAGE_TEXT" {
-                            message = Some(text.as_str());
-                        } else {
-                            fields.insert(key, text.clone());
-                        }
+                let source = match value {
+                    Token::Number(n, _) | Token::SingleQuotedString(n) => {
+                        Source::Literal(n.clone())
                     }
-                    t if word(t) == "NULL" => {
-                        invalid.get_or_insert_with(|| {
-                            format!(
-                                "1231 42000 Variable '{key}' can't be set to the value of 'NULL'"
-                            )
-                        });
-                    }
+                    t if word(t) == "NULL" => Source::Null,
+                    Token::Word(w) => match area::Target::parse(names, value) {
+                        Ok(target) => Source::Variable(target),
+                        Err(_) => Source::Unknown(w.value.clone()),
+                    },
                     _ => return Err(UNBALANCED.into()),
-                }
+                };
+                assignments.push((key, source));
             }
         }
-        if let Some(error) = invalid {
-            return Ok(Step::InvalidSignal(error));
-        }
+        // MySQL checks string items before MYSQL_ERRNO even when it appears first.
+        assignments.sort_by_key(|(key, _)| key == "MYSQL_ERRNO");
+        Ok(Signal { code, assignments })
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::program) struct Signal {
+    code: String,
+    assignments: Vec<(String, Source)>,
+}
+
+#[derive(Clone)]
+enum Source {
+    Literal(String),
+    Null,
+    Variable(area::Target),
+    Unknown(String),
+}
+
+impl Signal {
+    // Capture values at execution, including changes made since an earlier
+    // invocation. Conversion errors are ordinary conditions visible to handlers.
+    pub(super) fn resolve(&self, frame: &[Cell], session: &prepared::Cache) -> Result<Record> {
+        let code = &self.code;
         let (default_errno, default_message) = if code.starts_with("01") {
             (1642, "Unhandled user-defined warning condition")
         } else if code.starts_with("02") {
@@ -142,24 +146,57 @@ impl Conditions {
         } else {
             (1644, "Unhandled user-defined exception condition")
         };
-        let errno = match number {
-            Some(n) => match n.parse::<u16>() {
-                Ok(value) if value > 0 => value,
-                _ => {
-                    return Ok(Step::InvalidSignal(format!(
-                        "1231 42000 Variable 'MYSQL_ERRNO' can't be set to the value of '{n}'"
-                    )))
-                }
-            },
-            None => default_errno,
+        let mut record = Record {
+            errno: default_errno,
+            state: code.clone(),
+            message: default_message.to_owned(),
+            fields: Some(Default::default()),
         };
-        let message = message.unwrap_or(default_message);
-        Ok(Step::Signal(Box::new(Record {
-            errno,
-            state: code,
-            message: message.to_owned(),
-            fields: Some(fields),
-        })))
+        for (key, source) in &self.assignments {
+            let invalid = |value: &str| {
+                format!("1231 42000 Variable '{key}' can't be set to the value of '{value}'")
+            };
+            let value = match source {
+                Source::Literal(s) => s.clone(),
+                Source::Unknown(name) => {
+                    return Err(format!(
+                        "1054 42S22 Unknown column '{name}' in 'field list'"
+                    ))
+                }
+                Source::Null => return Err(invalid("NULL")),
+                Source::Variable(target) => {
+                    let cell = match target {
+                        area::Target::Local(i) => frame[*i].clone(),
+                        area::Target::User(name) => session.user_value(name)?,
+                    };
+                    if matches!(cell, Cell::Null) {
+                        return Err(invalid("NULL"));
+                    }
+                    functions::string(&cell)
+                }
+            };
+            if key == "MYSQL_ERRNO" {
+                record.errno = value
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| invalid(&value))?;
+            } else {
+                let limit = if key == "MESSAGE_TEXT" { 128 } else { 64 };
+                if value.chars().count() > limit {
+                    return Err(format!(
+                        "1648 HY000 Data too long for condition item '{key}'"
+                    ));
+                }
+                if key == "MESSAGE_TEXT" {
+                    record.message = value;
+                } else {
+                    record.fields.as_mut().unwrap().insert(key.clone(), value);
+                }
+            }
+        }
+        Ok(record)
     }
 }
 

@@ -1,4 +1,5 @@
 pub(crate) mod arithmetic;
+pub(crate) mod compound;
 mod days;
 mod duration;
 mod epoch;
@@ -371,6 +372,17 @@ pub(crate) fn with_truncation<T>(truncate: bool, run: impl FnOnce() -> T) -> T {
 thread_local! {
     static CALENDAR: std::cell::Cell<(u8, Version)> = const { std::cell::Cell::new((0, Version::V84)) };
 }
+pub(crate) fn legacy_calendar() -> bool {
+    matches!(CALENDAR.get().1, Version::V84)
+}
+
+pub(crate) fn session_midnight() -> NaiveDateTime {
+    ZONE.get()
+        .local(clock())
+        .date()
+        .and_time(chrono::NaiveTime::MIN)
+}
+
 pub(crate) fn begin_statement(
     zone: Option<&str>,
     mode: Option<&str>,

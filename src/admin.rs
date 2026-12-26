@@ -16,7 +16,7 @@ mod roles;
 mod routines;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod storage;
-mod threads;
+pub(super) mod threads;
 mod users;
 pub(crate) mod views;
 pub(crate) mod zones;
@@ -182,6 +182,7 @@ struct Activity {
     tls_version: String,
     #[cfg(not(target_arch = "wasm32"))]
     client_certificate: Option<PeerCertificate>,
+    statements: BTreeMap<&'static str, threads::Summary>,
     questions: i64,
     commands: BTreeMap<&'static str, u64>,
     id: u32,
@@ -195,6 +196,8 @@ struct Activity {
     read_only: bool,
     waiting: Vec<u32>,
     gtid_wait: Option<GtidWait>,
+    #[cfg(not(target_arch = "wasm32"))]
+    state_since: Option<std::time::Instant>,
 }
 struct GtidWait {
     assignment: bool,
@@ -219,6 +222,7 @@ struct State {
     table_locks: BTreeMap<String, Vec<(Weak<RefCell<Activity>>, bool)>>,
     sessions: Vec<Weak<RefCell<Activity>>>,
     connections: i64,
+    statements: BTreeMap<&'static str, threads::Summary>,
     questions: i64,
     commands: BTreeMap<&'static str, u64>,
     group: Option<group::Group>,
@@ -324,7 +328,6 @@ impl Server {
             .unwrap_or_else(|| "root@localhost".into())
     }
     pub(super) fn count(&self, c: &program::Command, prepared: bool) -> Result<()> {
-        use Statement::*;
         let mut s = self.state.borrow_mut();
         s.questions += 1;
         let mut activity = self.activity.borrow_mut();
@@ -336,17 +339,8 @@ impl Server {
                 s.charge_statement(key, c)?;
             }
         }
-        let key = match c {
-            program::Command::Sql(stmt, _) => match stmt {
-                Query(_) => "Com_select",
-                Insert(_) => "Com_insert",
-                Update { .. } => "Com_update",
-                Delete(_) => "Com_delete",
-                Commit { .. } => "Com_commit",
-                Rollback { .. } => "Com_rollback",
-                _ => return Ok(()),
-            },
-            _ => return Ok(()),
+        let Some((_, key)) = threads::statement_event(c) else {
+            return Ok(());
         };
         *s.commands.entry(key).or_default() += 1;
         *activity.commands.entry(key).or_default() += 1;
@@ -372,6 +366,11 @@ impl Server {
             a.locked = tx.work.locked + usize::from(!db.blockers.is_empty());
             a.isolation = Some(tx.isolation);
             a.read_only = tx.read_only;
+        }
+        // Polling the same pending command must not restart its timer.
+        #[cfg(not(target_arch = "wasm32"))]
+        if a.gtid_wait.is_none() && (a.waiting.is_empty() || db.blockers.is_empty()) {
+            a.state_since = Some(std::time::Instant::now());
         }
         a.waiting.clone_from(&db.blockers);
         a.account = self.account.clone();
@@ -1976,6 +1975,10 @@ impl Database {
                 if !all && !me {
                     return None;
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                let elapsed = a.state_since.map_or(0, |start| start.elapsed().as_secs() as i64);
+                #[cfg(target_arch = "wasm32")]
+                let elapsed = 0;
                 Some(vec![
                     Num(a.id as i64),
                     Text(a.user.clone()),
@@ -1989,7 +1992,7 @@ impl Database {
                         }
                         .into(),
                     ),
-                    Num(0),
+                    Num(elapsed),
                     Text(
                         if a.gtid_wait.is_some() {
                             "Waiting for GTID to be committed"
@@ -2437,6 +2440,15 @@ impl Database {
                         .collect(),
                 )
             }
+            "performance_schema.events_statements_summary_by_thread_by_event_name"
+            | "performance_schema.events_statements_summary_global_by_event_name" => {
+                let table = kind.split('.').nth(1).unwrap().to_ascii_lowercase();
+                require(
+                    self.server.permits("SELECT", "performance_schema", &table),
+                    "1142 42000 Command denied for table",
+                )?;
+                s.statement_rows(table.contains("_by_thread_"))
+            }
             "performance_schema.variables_by_thread" | "performance_schema.status_by_thread" => {
                 let status = kind.eq_ignore_ascii_case("performance_schema.status_by_thread");
                 let table = if status {
@@ -2675,6 +2687,7 @@ impl Database {
         state.questions = 0;
         state.connections = 0;
         state.commands.clear();
+        state.statements.clear();
     }
     pub fn wire_statistics(&self) -> String {
         let mut state = self.server.state.borrow_mut();

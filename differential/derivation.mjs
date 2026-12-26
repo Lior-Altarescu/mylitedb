@@ -39,3 +39,7 @@ derivationCases.push(["insert expression properties",steps(
   "CREATE TABLE captured_props(cs VARCHAR(32),co VARCHAR(64),rank_value INT)",
   "INSERT INTO captured_props VALUES(CHARSET('x'),COLLATION('a' COLLATE utf8mb4_bin),COERCIBILITY(42))",
   "SELECT * FROM captured_props", "DROP TABLE captured_props")]);
+derivationCases.push(["legacy general_ci character weights", steps(
+  "SELECT 'a' COLLATE utf8mb4_general_ci < '_' AS ordered, 'É' COLLATE utf8mb4_general_ci = 'e' AS accent, 'e\u0301' COLLATE utf8mb4_general_ci = 'e' AS combining_mark",
+  "SELECT '🐈' COLLATE utf8mb4_general_ci = '🐕' AS supplementary, '🐈' COLLATE utf8mb4_general_ci LIKE '🐕' AS matched, 'ß' COLLATE utf8mb4_general_ci = 's' AS sharp_s"
+)]);

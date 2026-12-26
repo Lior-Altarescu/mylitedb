@@ -165,3 +165,35 @@ test("connection reset keeps USE and clears the previous borrower's work", async
     }
   }, {executable});
 });
+
+test("statement totals outlive a disconnected worker only in the global summary", () =>
+  withServer(async server => {
+    const monitor = await server.connect();
+    const worker = await server.connect();
+    const sql = `SELECT EVENT_NAME, COUNT_STAR, SUM_ERRORS, SUM_ROWS_SENT, SUM_ROWS_AFFECTED
+      FROM performance_schema.events_statements_summary_by_thread_by_event_name
+      WHERE THREAD_ID = PS_THREAD_ID(?) AND COUNT_STAR > 0 ORDER BY EVENT_NAME`;
+    const id = worker.threadId;
+    try {
+      await worker.query("CREATE TABLE sample (id INT PRIMARY KEY)");
+      await worker.query("INSERT INTO sample VALUES (1),(2)");
+      const [active] = await monitor.execute(sql, [id]);
+      assert.deepEqual(active.find(r => r.EVENT_NAME === "statement/sql/insert"), {
+        EVENT_NAME:"statement/sql/insert", COUNT_STAR:1, SUM_ERRORS:0,
+        SUM_ROWS_SENT:0, SUM_ROWS_AFFECTED:2,
+      });
+      await worker.end();
+      for (let i = 0; i < 100; i++) {
+        if (!(await monitor.execute(sql, [id]))[0].length) break;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.deepEqual((await monitor.execute(sql, [id]))[0], []);
+      const [global] = await monitor.query(`SELECT COUNT_STAR, SUM_ROWS_AFFECTED
+        FROM performance_schema.events_statements_summary_global_by_event_name
+        WHERE EVENT_NAME='statement/sql/insert'`);
+      assert.deepEqual(global, [{COUNT_STAR:1, SUM_ROWS_AFFECTED:2}]);
+    } finally {
+      worker.destroy();
+      await monitor.end();
+    }
+  }, {executable}));

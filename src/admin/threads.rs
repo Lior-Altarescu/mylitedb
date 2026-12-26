@@ -84,3 +84,103 @@ impl State {
         rows
     }
 }
+
+#[derive(Default)]
+pub(super) struct Summary {
+    count: i64,
+    errors: i64,
+    sent: i64,
+    affected: i64,
+}
+
+const EVENTS: &[&str] = &["select", "insert", "update", "delete", "commit", "rollback"];
+
+pub(crate) fn statement_event(command: &program::Command) -> Option<(&'static str, &'static str)> {
+    use Statement::*;
+    let program::Command::Sql(stmt, _) = command else {
+        return None;
+    };
+    Some(match stmt {
+        Query(_) => ("select", "Com_select"),
+        Insert(_) => ("insert", "Com_insert"),
+        Update { .. } => ("update", "Com_update"),
+        Delete(_) => ("delete", "Com_delete"),
+        Commit { .. } => ("commit", "Com_commit"),
+        Rollback { .. } => ("rollback", "Com_rollback"),
+        _ => return None,
+    })
+}
+
+impl Database {
+    pub(crate) fn record_statement(&self, event: &'static str, result: &Result<Value>) {
+        // A blocked command can be retried by the wire scheduler.
+        if result.as_ref().is_err_and(|e| {
+            e == gtid::PENDING
+                || e == gtid::CLAIM_PENDING
+                || (e.starts_with("1205 ") && !self.blockers.is_empty())
+        }) {
+            return;
+        }
+        let mut activity = self.server.activity.borrow_mut();
+        if activity.id == 0 {
+            return;
+        }
+        let mut state = self.server.state.borrow_mut();
+        for totals in [&mut activity.statements, &mut state.statements] {
+            let summary = totals.entry(event).or_default();
+            summary.count += 1;
+            match result {
+                Ok(v) => {
+                    summary.sent += v
+                        .get("rows")
+                        .and_then(Value::as_array)
+                        .map_or(0, |rows| rows.len() as i64);
+                    summary.affected += v.get("affectedRows").and_then(Value::as_i64).unwrap_or(0);
+                }
+                Err(_) => summary.errors += 1,
+            }
+        }
+    }
+}
+
+impl State {
+    pub(super) fn statement_rows(&self, per_thread: bool) -> (&'static [&'static str], Vec<Row>) {
+        const COLUMNS: &[&str] = &[
+            "THREAD_ID",
+            "EVENT_NAME",
+            "COUNT_STAR",
+            "SUM_ERRORS",
+            "SUM_ROWS_AFFECTED",
+            "SUM_ROWS_SENT",
+        ];
+        let mut rows = vec![];
+        let mut append = |id: Option<u32>, totals: &BTreeMap<&'static str, Summary>| {
+            let empty = Summary::default();
+            for &event in EVENTS {
+                let summary = totals.get(event).unwrap_or(&empty);
+                let mut row = Vec::with_capacity(COLUMNS.len());
+                if let Some(id) = id {
+                    row.push(Num(id.into()));
+                }
+                row.extend([
+                    Text(format!("statement/sql/{event}")),
+                    Num(summary.count),
+                    Num(summary.errors),
+                    Num(summary.affected),
+                    Num(summary.sent),
+                ]);
+                rows.push(row);
+            }
+        };
+        if per_thread {
+            for session in self.sessions.iter().filter_map(Weak::upgrade) {
+                let a = session.borrow();
+                append(Some(a.id), &a.statements);
+            }
+            (COLUMNS, rows)
+        } else {
+            append(None, &self.statements);
+            (&COLUMNS[1..], rows)
+        }
+    }
+}

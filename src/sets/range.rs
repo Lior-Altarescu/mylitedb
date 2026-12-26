@@ -6,7 +6,11 @@ const BAD_ORDER: &str = "3587 HY000 Window '<unnamed window>' with RANGE N PRECE
 
 pub(super) enum Offset {
     Number(BigDecimal),
-    Interval(i64, String),
+    Interval {
+        amount: i64,
+        unit: String,
+        calendar: bool,
+    },
 }
 
 impl Offset {
@@ -23,14 +27,11 @@ impl Offset {
             ),
             _ => (expr, None),
         };
-        let n = match value {
-            Expr::Value(Literal::Number(n, _)) => Cell::Text(n.clone()).big()?,
-            Expr::Value(Literal::SingleQuotedString(n)) if unit.is_some() => {
-                Cell::Text(n.clone()).big()?
-            }
+        let cell = match value {
+            Expr::Value(Literal::Number(n, _)) => Cell::Text(n.clone()),
+            Expr::Value(Literal::SingleQuotedString(n)) if unit.is_some() => Cell::Text(n.clone()),
             Expr::Value(Literal::Placeholder(p)) if p == "?" => {
-                let cell = Term::bind(value, &vec![], args)?.eval(&[])?;
-                cell.big().map_err(|_| INVALID_BOUND)?
+                Term::bind(value, &vec![], args)?.eval(&[])?
             }
             Expr::UnaryOp {
                 op: UnaryOperator::Minus,
@@ -38,6 +39,18 @@ impl Offset {
             } if unit.is_some() => return Err(INVALID_BOUND.into()),
             _ => return Err("expected a numeric or interval RANGE offset".into()),
         };
+        if let Some(unit) = unit.as_deref().filter(|u| u.contains('_')) {
+            require(cell != Cell::Null, INVALID_BOUND)?;
+            let (amount, normalized) =
+                temporal::compound::interval(&functions::string(&cell), unit)?;
+            require(amount >= 0, INVALID_BOUND)?;
+            return Ok(Self::Interval {
+                amount,
+                unit: normalized,
+                calendar: unit.starts_with("DAY_") || unit == "YEAR_MONTH",
+            });
+        }
+        let n = cell.big().map_err(|_| INVALID_BOUND)?;
         require(n >= BigDecimal::from(0), INVALID_BOUND)?;
         if let Some(unit) = unit {
             use bigdecimal::ToPrimitive;
@@ -45,10 +58,18 @@ impl Offset {
                 let micros = (n * BigDecimal::from(1_000_000))
                     .to_i64()
                     .ok_or(INVALID_BOUND)?;
-                return Ok(Self::Interval(micros, "MICROSECOND".into()));
+                return Ok(Self::Interval {
+                    amount: micros,
+                    unit: "MICROSECOND".into(),
+                    calendar: false,
+                });
             }
             require(n.is_integer(), INVALID_BOUND)?;
-            Ok(Self::Interval(n.to_i64().ok_or(INVALID_BOUND)?, unit))
+            Ok(Self::Interval {
+                amount: n.to_i64().ok_or(INVALID_BOUND)?,
+                calendar: matches!(unit.as_str(), "DAY" | "WEEK" | "MONTH" | "QUARTER" | "YEAR"),
+                unit,
+            })
         } else {
             Ok(Self::Number(n))
         }
@@ -62,7 +83,7 @@ impl Offset {
         require(temporal || number, BAD_ORDER)?;
         match self {
             Self::Number(_) => require(number, "3588 HY000 Window '<unnamed window>' with RANGE frame has ORDER BY expression of datetime type. Only INTERVAL bound value allowed."),
-            Self::Interval(..) => require(temporal, "3589 HY000 Window '<unnamed window>' with RANGE frame has ORDER BY expression of numeric type, INTERVAL bound value not allowed."),
+            Self::Interval { .. } => require(temporal, "3589 HY000 Window '<unnamed window>' with RANGE frame has ORDER BY expression of numeric type, INTERVAL bound value not allowed."),
         }
     }
 }
@@ -95,6 +116,7 @@ impl Window {
 enum Key {
     Null,
     Number(BigDecimal),
+    Time(NaiveDateTime),
     DateTime(NaiveDateTime),
 }
 
@@ -109,8 +131,8 @@ impl Key {
                 let (h, m, sec, ns) = temporal::parts(s.trim_start_matches('-'))?;
                 let delta =
                     TimeDelta::seconds(h * 3600 + m * 60 + sec) + TimeDelta::nanoseconds(ns.into());
-                let midnight = NaiveDateTime::default();
-                return Ok(Self::DateTime(if s.starts_with('-') {
+                let midnight = temporal::session_midnight();
+                return Ok(Self::Time(if s.starts_with('-') {
                     midnight - delta
                 } else {
                     midnight + delta
@@ -127,12 +149,28 @@ impl Key {
             (Self::Number(n), Offset::Number(d)) => {
                 Ok(Self::Number(if subtract { n - d } else { n + d }))
             }
-            (Self::DateTime(t), Offset::Interval(n, unit)) => {
-                let n = if subtract { -*n } else { *n };
-                Ok(Self::DateTime(
-                    temporal::shift_datetime(*t, n, unit)?
-                        .ok_or("1292 22007 Incorrect datetime value")?,
-                ))
+            (
+                Self::Time(t) | Self::DateTime(t),
+                Offset::Interval {
+                    amount,
+                    unit,
+                    calendar,
+                },
+            ) => {
+                let n = if subtract { -*amount } else { *amount };
+                let shifted = temporal::shift_datetime(*t, n, unit)?
+                    .ok_or("1292 22007 Incorrect datetime value")?;
+                // In 8.4 a calendar interval promotes TIME to a DATETIME
+                // boundary beyond the duration keys. Newer profiles compare
+                // both sides relative to the session's current date.
+                Ok(
+                    if matches!(self, Self::Time(_)) && !(*calendar && temporal::legacy_calendar())
+                    {
+                        Self::Time(shifted)
+                    } else {
+                        Self::DateTime(shifted)
+                    },
+                )
             }
             _ => Err(BAD_ORDER.into()),
         }

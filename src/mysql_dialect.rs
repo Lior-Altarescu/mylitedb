@@ -65,6 +65,32 @@ impl Dialect for MySqlDialect {
             _ => None,
         };
         if let Token::Word(w) = p.peek_token().token {
+            // sqlparser recognizes only single-field interval units. Limit
+            // the extension to window bounds until scalar functions support them.
+            if w.keyword == Keyword::INTERVAL {
+                if let (Token::Word(unit), Token::Word(bound)) =
+                    (p.peek_nth_token(2).token, p.peek_nth_token(3).token)
+                {
+                    let name = unit.value.to_ascii_uppercase();
+                    if unit.quote_style.is_none()
+                        && matches!(bound.keyword, Keyword::PRECEDING | Keyword::FOLLOWING)
+                        && crate::temporal::compound::scales(&name).is_some()
+                    {
+                        use sqlparser::ast::{DateTimeField, Ident, Interval};
+                        p.next_token();
+                        return Some(p.parse_value().map(|value| {
+                            p.next_token();
+                            Expr::Interval(Interval {
+                                value: Box::new(Expr::Value(value)),
+                                leading_field: Some(DateTimeField::Custom(Ident::new(name))),
+                                leading_precision: None,
+                                last_field: None,
+                                fractional_seconds_precision: None,
+                            })
+                        }));
+                    }
+                }
+            }
             let introduced = w.quote_style.is_none() && w.value.eq_ignore_ascii_case("_binary");
             if introduced || w.value.starts_with("0b") {
                 if let Some(bits) = bit_token(p.peek_nth_token(usize::from(introduced)).token) {

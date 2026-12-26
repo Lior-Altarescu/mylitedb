@@ -300,3 +300,73 @@ fn reject_invalid_grouped_windows_even_with_no_rows() {
         .unwrap_err()
         .starts_with("3594"));
 }
+
+#[test]
+fn time_range_calendar_bounds_depend_on_profile() {
+    let mut db = Database::for_version("8.4").unwrap();
+    db.exec(
+        "CREATE TABLE clocks(id INT PRIMARY KEY,t TIME);
+         INSERT INTO clocks VALUES (1,NULL),(2,NULL),(3,'-24:00:00'),(4,'-00:30:00'),(5,'00:30:00')",
+        false,
+    ).unwrap();
+    let sql = "SELECT id,
+        COUNT(*) OVER(ORDER BY t RANGE INTERVAL 1 DAY PRECEDING) AS days_n,
+        COUNT(*) OVER(ORDER BY t DESC RANGE INTERVAL 0 MONTH PRECEDING) AS rev,
+        COUNT(*) OVER(ORDER BY t RANGE INTERVAL ? HOUR_MINUTE PRECEDING) AS hours_n,
+        COUNT(*) OVER(ORDER BY t RANGE BETWEEN CURRENT ROW AND INTERVAL '0 1' DAY_HOUR FOLLOWING) AS tail_n
+        FROM clocks ORDER BY id";
+    assert_eq!(
+        db.execute(sql, &[json!("24:00")]).unwrap()["rows"],
+        json!([
+            {"id":1,"days_n":2,"rev":2,"hours_n":2,"tail_n":2},
+            {"id":2,"days_n":2,"rev":2,"hours_n":2,"tail_n":2},
+            {"id":3,"days_n":0,"rev":3,"hours_n":1,"tail_n":3},
+            {"id":4,"days_n":0,"rev":2,"hours_n":2,"tail_n":2},
+            {"id":5,"days_n":0,"rev":1,"hours_n":2,"tail_n":1}
+        ])
+    );
+    for profile in ["9.7", "26.7", "26.10"] {
+        let mut modern = Database::for_version(profile).unwrap();
+        modern
+            .exec(
+                "CREATE TABLE clocks(id INT PRIMARY KEY,t TIME);
+            INSERT INTO clocks VALUES (3,'-24:00:00'),(4,'-00:30:00'),(5,'00:30:00')",
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            modern.execute(sql, &[json!("24:00")]).unwrap()["rows"],
+            json!([
+                {"id":3,"days_n":1,"rev":1,"hours_n":1,"tail_n":1},
+                {"id":4,"days_n":2,"rev":1,"hours_n":2,"tail_n":2},
+                {"id":5,"days_n":2,"rev":1,"hours_n":2,"tail_n":1}
+            ])
+        );
+    }
+    assert!(db
+        .execute(sql, &[json!("-1:00")])
+        .unwrap_err()
+        .starts_with("3586 HY000"));
+}
+
+#[test]
+fn fractional_and_month_composite_range_bounds() {
+    let mut db = Database::new();
+    db.exec(
+        "CREATE TABLE stamps(id INT PRIMARY KEY, at_dt DATETIME(6));
+         INSERT INTO stamps VALUES (1,'2024-02-29 00:00:00'),(2,'2024-03-31 00:00:00'),(3,'2024-03-31 00:00:00.100000')",
+        false,
+    ).unwrap();
+    let sql = "SELECT id,
+        COUNT(*) OVER(ORDER BY at_dt RANGE INTERVAL '0-1' YEAR_MONTH PRECEDING) AS months_n,
+        COUNT(*) OVER(ORDER BY at_dt RANGE INTERVAL '0:0.1' MINUTE_MICROSECOND PRECEDING) AS tenths
+        FROM stamps ORDER BY id";
+    assert_eq!(
+        db.execute(sql, &[]).unwrap()["rows"],
+        json!([
+            {"id":1,"months_n":1,"tenths":1},
+            {"id":2,"months_n":2,"tenths":1},
+            {"id":3,"months_n":2,"tenths":2}
+        ])
+    );
+}

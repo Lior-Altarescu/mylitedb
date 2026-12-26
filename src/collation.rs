@@ -75,6 +75,30 @@ impl PartialOrd for Label {
         Some(self.cmp(other))
     }
 }
+// Legacy general_ci assigns a single weight even to combining marks.
+// Keep weights ordered as Unicode scalars so ordinary String ordering works.
+fn general_weight(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_uppercase();
+    }
+    if c as u32 > 0xffff {
+        return char::REPLACEMENT_CHARACTER;
+    }
+    static WEIGHTS: std::sync::LazyLock<Vec<(char, char)>> = std::sync::LazyLock::new(|| {
+        let decode = |hex| char::from_u32(u32::from_str_radix(hex, 16).unwrap()).unwrap();
+        include_str!("collation/general-ci.tsv")
+            .lines()
+            .map(|line| {
+                let (code, weight) = line.split_once('\t').unwrap();
+                (decode(code), decode(weight))
+            })
+            .collect()
+    });
+    WEIGHTS
+        .binary_search_by_key(&c, |pair| pair.0)
+        .map_or(c, |i| WEIGHTS[i].1)
+}
+
 fn fold(s: &str, mode: &str, pad: bool) -> String {
     if let Some(key) = single_byte::key(s, mode, None, pad) {
         return key;
@@ -84,6 +108,9 @@ fn fold(s: &str, mode: &str, pad: bool) -> String {
     } else {
         s
     };
+    if matches!(mode, "utf8mb3_general_ci" | "utf8mb4_general_ci") {
+        return s.chars().map(general_weight).collect();
+    }
     if mode == "utf8mb3_tolower_ci" {
         return s.to_lowercase();
     }
@@ -112,14 +139,6 @@ fn fold(s: &str, mode: &str, pad: bool) -> String {
             .filter(|&c| !is_combining_mark(c))
             .collect::<String>()
             .replace('ς', "σ");
-        if mode == "utf8mb3_general_ci" {
-            // Legacy general_ci compares single-character uppercase weights.
-            // For example, ASCII letters sort before an underscore.
-            return base.replace('ß', "s").to_uppercase();
-        }
-        if mode == "utf8mb4_general_ci" {
-            return base.replace('ß', "s");
-        }
         let base = base.replace('ß', "ss").replace('œ', "oe");
         if !mode.contains("0900") {
             return base;

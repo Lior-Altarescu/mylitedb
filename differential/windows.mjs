@@ -98,6 +98,23 @@ const rangeCases = [
   ]],
   ["range interval parameters",[1,30].map(n=>range("d","RANGE INTERVAL ? DAY PRECEDING",[n]))],
   ["range time", [range("t","RANGE INTERVAL 1 MINUTE PRECEDING")]],
+  ["calendar bounds on time durations", [
+    {sql:"CREATE TABLE clock_ranges(id INT PRIMARY KEY,t TIME)"},
+    {sql:"INSERT INTO clock_ranges VALUES (1,NULL),(2,NULL),(3,'-24:00:00'),(4,'-00:30:00'),(5,'00:30:00')"},
+    {sql:`SELECT id,
+      COUNT(*) OVER (ORDER BY t RANGE INTERVAL 1 DAY PRECEDING) AS days_n,
+      COUNT(*) OVER (ORDER BY t DESC RANGE INTERVAL 0 WEEK PRECEDING) AS rev,
+      COUNT(*) OVER (ORDER BY t RANGE BETWEEN CURRENT ROW AND INTERVAL 1 MONTH FOLLOWING) AS tail_n,
+      COUNT(*) OVER (ORDER BY t RANGE INTERVAL '0 01:00' DAY_MINUTE PRECEDING) AS one_hour
+      FROM clock_ranges ORDER BY id`},
+  ]],
+  ["composite interval bounds", [
+    range("t","RANGE INTERVAL '0:01' HOUR_MINUTE PRECEDING"),
+    range("dt","RANGE INTERVAL '00:00:00.000002' HOUR_MICROSECOND PRECEDING"),
+    range("dt DESC","RANGE BETWEEN CURRENT ROW AND INTERVAL '1 00:00:00' DAY_SECOND FOLLOWING"),
+    range("d","RANGE INTERVAL '0-1' YEAR_MONTH PRECEDING"),
+    range("t","RANGE INTERVAL ? MINUTE_SECOND PRECEDING",["0:30"]),
+  ]],
   ["range inherited ordering", [
     {sql:"SELECT id, SUM(id) OVER (w RANGE 1.25 PRECEDING) AS total FROM range_rows WINDOW w AS (ORDER BY x) ORDER BY id"},
   ]],
@@ -117,6 +134,8 @@ const extraRanges = [
     {sql:`SELECT id,COUNT(*) OVER (ORDER BY n RANGE 1 PRECEDING) AS wide_n,
       COUNT(*) OVER (ORDER BY a RANGE INTERVAL 0.2 SECOND PRECEDING) AS timestamps,
       COUNT(*) OVER (ORDER BY t RANGE INTERVAL 1 HOUR PRECEDING) AS durations,
+      COUNT(*) OVER (ORDER BY t RANGE INTERVAL 1 DAY PRECEDING) AS calendar_days,
+      COUNT(*) OVER (ORDER BY t RANGE INTERVAL '24:00' HOUR_MINUTE PRECEDING) AS elapsed_days,
       COUNT(*) OVER (ORDER BY f RANGE 0.5 PRECEDING) AS floats FROM precise_ranges ORDER BY id`},
   ]],
 ];

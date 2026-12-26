@@ -32,7 +32,14 @@ export async function gtidWaits(connect) {
       const [status] = await owner.query("SHOW GLOBAL STATUS LIKE 'Innodb_row_lock_current_waits'");
       assert.equal(status[0].Value, "0");
       // GTID ownership outlives the InnoDB statement timeout.
-      if (sql === assignment) await sleep(1100);
+      if (sql === assignment) {
+        await sleep(1100);
+        assert.ok((await process()).Time >= 1);
+        const [[thread]] = await owner.execute(
+          "SELECT PROCESSLIST_TIME FROM performance_schema.threads WHERE PROCESSLIST_ID=?",
+          [worker.threadId]);
+        assert.ok(thread.PROCESSLIST_TIME >= 1);
+      }
       await owner.query("KILL QUERY " + worker.threadId);
       assert.deepEqual(await pending, expected);
       // The error packet can arrive before MySQL finishes statement cleanup.

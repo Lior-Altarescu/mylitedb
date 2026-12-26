@@ -19,8 +19,7 @@ pub(super) enum Step {
     HandlerReturn,
     Resignal,
     Diagnostics(area::Read),
-    Signal(Box<Record>),
-    InvalidSignal(String),
+    Signal(conditions::Signal),
     Open(usize),
     Fetch(usize, Vec<usize>),
     Close(usize),
@@ -371,6 +370,9 @@ fn control<'a, T: Local>(
 }
 
 pub(crate) struct RowProgram {
+    // Snapshot of the invoking session for this DML statement. Row programs
+    // are rebuilt for every write, never stored with the trigger definition.
+    session: prepared::Cache,
     steps: Vec<Step>,
     context: Result<admin::Server>,
     access: Vec<Result<()>>,
@@ -380,11 +382,7 @@ pub(crate) struct RowProgram {
     truncate_time: bool,
 }
 impl RowProgram {
-    pub(super) fn compile(
-        trigger: &Trigger,
-        table: &Table,
-        server: &admin::Server,
-    ) -> Result<Self> {
+    pub(super) fn compile(trigger: &Trigger, table: &Table, db: &Database) -> Result<Self> {
         let event = trigger.event.as_str();
         let tokens = &trigger.body;
         let columns = table.scope("NEW");
@@ -479,13 +477,17 @@ impl RowProgram {
                     continue;
                 }
             }
-            if word(&part[0]) == "GET" {
+            if matches!(word(&part[0]).as_str(), "GET" | "SIGNAL") {
                 // Row columns must never be bound as bare diagnostic targets.
                 let names = scope[row_width..]
                     .iter()
                     .map(|(_, n)| n.clone())
                     .collect::<Vec<_>>();
-                steps.push(Step::Diagnostics(area::Read::trigger(&part[1..], &names)?));
+                steps.push(if word(&part[0]) == "GET" {
+                    Step::Diagnostics(area::Read::trigger(&part[1..], &names)?)
+                } else {
+                    Step::Signal(conditions.signal(&part[1..], &names)?)
+                });
                 continue;
             }
             if let [set, name, Token::Eq, expr @ ..] = part {
@@ -498,10 +500,6 @@ impl RowProgram {
                     steps.push(Step::Assign(row_width + slot, bind(expr, &scope)?));
                     continue;
                 }
-            }
-            if word(&part[0]) == "SIGNAL" {
-                steps.push(conditions.signal(&part[1..])?);
-                continue;
             }
             if !trigger.before {
                 steps.push(trigger_write(part, &scope)?);
@@ -521,7 +519,9 @@ impl RowProgram {
         close_declarations(&mut steps, 0);
         // Resolve grants once per statement. An empty UPDATE never fires
         // the trigger, and a skipped branch must not raise an access error.
-        let context = server.trigger_context(trigger.definer.as_ref().unwrap(), &trigger.table);
+        let context = db
+            .server
+            .trigger_context(trigger.definer.as_ref().unwrap(), &trigger.table);
         let mut access = Vec::new();
         if let Ok(actor) = &context {
             for step in &steps {
@@ -553,6 +553,7 @@ impl RowProgram {
             }
         }
         Ok(Self {
+            session: db.cache.clone(),
             steps,
             context,
             access,
@@ -676,9 +677,9 @@ impl RowProgram {
                             pc = *next;
                         }
                     }
-                    Step::InvalidSignal(message) => return Err(message.clone()),
-                    Step::Signal(r) => {
-                        current.push((**r).clone());
+                    Step::Signal(signal) => {
+                        let r = signal.resolve(&row[self.row_width..], &self.session)?;
+                        current.push(r.clone());
                         if !r.state.starts_with("01") {
                             return Err(r.error());
                         }
@@ -928,7 +929,7 @@ pub(super) fn compile(
                 continue;
             }
             [cmd, ..] if word(cmd) == "SIGNAL" => {
-                steps.push(conditions.signal(&part[1..])?);
+                steps.push(Step::Signal(conditions.signal(&part[1..], &names)?));
                 continue;
             }
             [cmd, n, rest @ ..] if matches!(word(cmd).as_str(), "OPEN" | "FETCH" | "CLOSE") => {
@@ -1060,6 +1061,7 @@ impl Program {
                 db.warnings.clear();
                 current.clear();
             }
+            let mut raised = None;
             let outcome = (|| -> Result<()> {
                 match step {
                     Step::Handler { .. }
@@ -1106,11 +1108,13 @@ impl Program {
                         }
                         db.warnings.clone_from(&h.warnings);
                     }
-                    Step::Signal(r) if r.state.starts_with("01") => {
-                        db.warnings.push((r.errno, r.message.clone()))
+                    Step::Signal(signal) => {
+                        let r = raised.insert(signal.resolve(frame, &db.cache)?);
+                        if !r.state.starts_with("01") {
+                            return Err(r.error());
+                        }
+                        db.warnings.push((r.errno, r.message.clone()));
                     }
-                    Step::Signal(r) => return Err(r.error()),
-                    Step::InvalidSignal(e) => return Err(e.clone()),
                     Step::Open(name) => {
                         let Step::Cursor {
                             query: q, bindings, ..
@@ -1252,7 +1256,7 @@ impl Program {
             if outcome.is_err() || !db.warnings.is_empty() {
                 let warning = outcome.is_ok();
                 let signaled = match step {
-                    Step::Signal(r) => Some(r.as_ref()),
+                    Step::Signal(_) => raised.as_ref(),
                     Step::Resignal => active.last().and_then(|h| h.records.last()),
                     _ => None,
                 };

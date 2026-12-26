@@ -208,7 +208,7 @@ impl Rules {
                     fk.delete == Some(Action::SetNull) || fk.update == Some(Action::SetNull);
                 require(
                     !(nullable && t.columns[i].required),
-                    "SET NULL on required column",
+                    "1830 HY000 Column cannot be NOT NULL: needed in a foreign key constraint SET NULL",
                 )?;
                 if [fk.delete, fk.update].contains(&Some(Action::SetDefault))
                     || nullable
@@ -242,6 +242,17 @@ fn key(row: &Row, fields: &[usize]) -> Row {
     fields.iter().map(|&i| row[i].clone()).collect()
 }
 
+// ALTER may renumber fields or rename either end of a relationship. Existing
+// keys precede additions in the rebuilt definition, regardless of column order.
+pub(crate) enum AlterValidation {
+    Rename,
+    Edit {
+        target: String,
+        retained: usize,
+        copy: bool,
+    },
+}
+
 impl Database {
     pub(crate) fn check_drop_schema(&self, db: &str) -> Result<()> {
         if self.foreign_checks_disabled {
@@ -263,15 +274,46 @@ impl Database {
     }
     // Apply referential actions only to keys changed by this statement.
     pub(crate) fn references(&mut self, old: &Self, mutations: bool) -> Result<()> {
+        self.validate_table_references(old, mutations, None)
+    }
+
+    pub(crate) fn validate_table_references(
+        &mut self,
+        old: &Self,
+        mutations: bool,
+        alteration: Option<&AlterValidation>,
+    ) -> Result<()> {
         let mut previous = old.tables.clone();
+        // Key the ancestry by row so independent branches can update the
+        // same table. A single path may not cascade updates back into it.
+        let mut update_paths: BTreeMap<(String, u64), Vec<String>> = BTreeMap::new();
         for depth in 0..=15 {
             let current = self.tables.clone();
             let mut changed = false;
             for (name, t) in current.iter() {
-                for fk in &t.rules.foreign {
+                for (ordinal, fk) in t.rules.foreign.iter().enumerate() {
                     let parent_key = schema::parent(schema::parts(name).0, &fk.parent)?;
+                    // Rebuilding a table checks new constraints. With COPY,
+                    // 9.7+ also checks retained keys. 8.4 checks those only
+                    // when the parent table itself is missing.
+                    let validate_rows = match alteration {
+                        None => true,
+                        Some(AlterValidation::Edit {
+                            target,
+                            retained,
+                            copy,
+                        }) if name == target => {
+                            ordinal >= *retained
+                                || *copy
+                                    && (!matches!(self.version, Version::V84)
+                                        || !self.tables.contains_key(&parent_key))
+                        }
+                        _ => false,
+                    };
                     let prior_parent = old.tables.get(&parent_key);
-                    let prior_child = previous.get(name).filter(|p| p.rules.foreign.contains(fk));
+                    let prior_child = previous
+                        .get(name)
+                        .filter(|p| alteration.is_none() && p.rules.foreign.contains(fk));
                     let unchanged = |id, value: &Row| {
                         prior_child
                             .and_then(|c| c.rows.get(&id))
@@ -285,8 +327,13 @@ impl Database {
                             prior_parent.is_none(),
                             "3730 HY000 Cannot drop table referenced by a foreign key constraint",
                         )?;
+                        if !validate_rows {
+                            continue;
+                        }
                         require(
-                            prior_child.is_some(),
+                            prior_child.is_some()
+                                || matches!(alteration,
+                                Some(AlterValidation::Edit { retained, .. }) if ordinal < *retained),
                             "1824 HY000 Failed to open the referenced table",
                         )?;
                         for (&id, row) in t.rows.iter() {
@@ -354,7 +401,7 @@ impl Database {
                             "3780 HY000 Incompatible columns in foreign key constraint",
                         )?;
                     }
-                    if self.foreign_checks_disabled {
+                    if self.foreign_checks_disabled || !validate_rows {
                         continue;
                     }
                     // Enabling checks never retroactively validates imported orphans.
@@ -385,6 +432,16 @@ impl Database {
                             .ok_or("1452 23000 foreign key violation")?;
                         let replacement = parent.rows.get(&pid);
                         let action = if replacement.is_some() {
+                            let mut path = update_paths
+                                .get(&(parent_key.clone(), pid))
+                                .cloned()
+                                .unwrap_or_default();
+                            path.push(parent_key.clone());
+                            require(
+                                !path.contains(name),
+                                "1451 23000 parent key still referenced",
+                            )?;
+                            update_paths.insert((name.clone(), id), path);
                             fk.update
                         } else {
                             fk.delete
@@ -459,7 +516,7 @@ impl Table {
         mut ops: Vec<AlterTableOperation>,
         changes: &mut syntax::Options,
         check_foreign: bool,
-    ) -> Result<Self> {
+    ) -> Result<(Self, usize)> {
         use AlterTableOperation::*;
         let mut c = self.ddl().clone();
         let mut options = (*self.options).clone();
@@ -745,7 +802,7 @@ impl Table {
                 .collect();
             new.put(id, values)?;
         }
-        Ok(new)
+        Ok((new, retained))
     }
 }
 

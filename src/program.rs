@@ -364,7 +364,7 @@ impl Database {
                     "1359 HY000 trigger already exists",
                 )?;
                 let table = self.table(&t.table)?;
-                RowProgram::compile(&t, table, &self.server)?;
+                RowProgram::compile(&t, table, self)?;
                 let group = self.triggers.clone();
                 let peers = || group.iter().filter(|(_, other)| t.same_group(other));
                 let order = if let Some((anchor, follows)) = placement {
@@ -720,6 +720,8 @@ impl Trigger {
 impl Database {
     pub(crate) fn write_rows(
         &mut self,
+        prior: &Self,
+        mutations: bool,
         n: String,
         event: &str,
         f: impl FnOnce(
@@ -762,7 +764,7 @@ impl Database {
         let mut after = vec![];
         if let Some(old) = &old {
             for tr in matching {
-                let program = RowProgram::compile(tr, old, &self.server)?;
+                let program = RowProgram::compile(tr, old, self)?;
                 if tr.before {
                     before.push(program);
                 } else {
@@ -782,6 +784,9 @@ impl Database {
         if self.shared.is_some() {
             self.touched.extend(ids.iter().map(|id| (n.clone(), *id)));
         }
+        // Cascades bypass child triggers, but parent AFTER triggers must
+        // see their effects and cannot repair a failed constraint.
+        self.references(prior, mutations)?;
         let Some(old) = old else { return Ok(result) };
         if after.is_empty() {
             return Ok(result);

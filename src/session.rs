@@ -372,6 +372,7 @@ impl Database {
                     _
                 )
             );
+        let event = admin::threads::statement_event(&c);
         let preserve = matches!(c, Command::Warnings(_));
         if !preserve {
             self.diag_record = None;
@@ -410,6 +411,9 @@ impl Database {
             self.refresh_thread_settings();
         }
         self.refresh_thread_diagnostics();
+        if let Some((event, _)) = event {
+            self.record_statement(event, &result);
+        }
         result
     }
     fn dispatch_command(

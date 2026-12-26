@@ -321,6 +321,14 @@ impl Table {
         };
         for op in ops {
             match op {
+                // A dropped name stays reserved until this ALTER completes.
+                AlterTableOperation::AddConstraint(TableConstraint::ForeignKey {
+                    name: Some(name),
+                    ..
+                }) => require(
+                    !drop_foreign.contains(&name.value.to_ascii_lowercase()),
+                    "1826 HY000 Duplicate foreign key constraint name",
+                )?,
                 AlterTableOperation::AddConstraint(TableConstraint::Check { name, .. }) => {
                     add(name)?
                 }

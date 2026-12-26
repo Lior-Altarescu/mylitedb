@@ -276,17 +276,23 @@ impl Database {
         let mut params = args.iter();
         // The draft owns only persistent roots until a write. Publish after all validation.
         let mut draft = self.clone();
-        let mutations = matches!(stmt, Statement::Update { .. } | Statement::Delete(_))
-            || matches!(&stmt,Statement::Insert(i) if i.on.is_some()||i.replace_into);
+        // Row writes validate before AFTER triggers. ALTER validates with
+        // its rebuild details, including retained versus new constraints.
         let validate = !matches!(
             stmt,
-            Statement::Query(_) | Statement::Use(_) | Statement::ShowCreate { .. }
+            Statement::Query(_)
+                | Statement::Use(_)
+                | Statement::ShowCreate { .. }
+                | Statement::Insert(_)
+                | Statement::Delete(_)
+                | Statement::Update { .. }
+                | Statement::AlterTable { .. }
         );
         options.relaxed = self.relaxed;
-        let result = draft.apply(stmt, &mut params, arrays, options)?;
+        let result = draft.apply(stmt, &mut params, arrays, options, self)?;
         require(params.next().is_none(), "unused parameters")?;
         if validate {
-            draft.references(self, mutations)?;
+            draft.references(self, false)?;
         }
         *self = draft;
         Ok(result)
@@ -312,6 +318,7 @@ impl Database {
     }
     fn modify(
         &mut self,
+        prior: &Self,
         t: TableWithJoins,
         set: Option<Vec<Assignment>>,
         filter: Option<Expr>,
@@ -333,7 +340,7 @@ impl Database {
         } else {
             None
         };
-        self.write_rows(n, event, |t, ids, before, d, _| {
+        self.write_rows(prior, true, n, event, |t, ids, before, d, _| {
             let scope = view
                 .as_ref()
                 .map_or_else(|| t.scope(&alias), |v| v.scope(&alias));
@@ -347,6 +354,7 @@ impl Database {
         args: &mut Args,
         arrays: bool,
         mut options: syntax::Options,
+        prior: &Self,
     ) -> Result<Value> {
         if self.catalog.is_some()
             && !matches!(stmt, Statement::Use(_))
@@ -815,6 +823,11 @@ impl Database {
                     self.validate_constraint_names(&target, &t)?;
                     self.tables.insert_mut(target.clone(), t);
                     self.rename_references(&n, &target, &[])?;
+                    self.validate_table_references(
+                        prior,
+                        false,
+                        Some(&table::AlterValidation::Rename),
+                    )?;
                     if self.temporary.contains(&n) {
                         self.temporary.remove_mut(&n);
                         self.temporary.insert_mut(target.clone());
@@ -844,7 +857,7 @@ impl Database {
                     })
                     .collect::<Vec<_>>();
                 let current = self.table(&n)?;
-                let mut table =
+                let (mut table, retained) =
                     current.alter(operations, &mut options, !self.foreign_checks_disabled)?;
                 self.validate_constraint_names(&n, &table)?;
                 let copied = if options.copy_algorithm {
@@ -856,6 +869,15 @@ impl Database {
                     table.update_index_statistics(current, &options, schema::parts(&n).1);
                 self.tables.insert_mut(n.clone(), table);
                 self.rename_references(&n, &n, &renamed)?;
+                self.validate_table_references(
+                    prior,
+                    false,
+                    Some(&table::AlterValidation::Edit {
+                        target: n,
+                        retained,
+                        copy: options.copy_algorithm,
+                    }),
+                )?;
                 Ok(json!({"affectedRows":copied}))
             }
             Statement::Drop {
@@ -948,6 +970,8 @@ impl Database {
                     _ => None,
                 };
                 self.write_rows(
+                    prior,
+                    i.on.is_some() || i.replace_into,
                     self.table_key(&i.table_name)?,
                     "INSERT",
                     |t, ids, before, d, db| {
@@ -967,7 +991,7 @@ impl Database {
                 from: None,
                 returning: None,
                 or: None,
-            } => self.modify(table, Some(assignments), selection, args),
+            } => self.modify(prior, table, Some(assignments), selection, args),
             Statement::Delete(d) => {
                 let FromTable::WithFromKeyword(mut tables) = d.from else {
                     return Err("expected DELETE FROM".into());
@@ -981,7 +1005,7 @@ impl Database {
                         && d.returning.is_none(),
                     "unsupported DELETE clause",
                 )?;
-                self.modify(tables.pop().unwrap(), None, d.selection, args)
+                self.modify(prior, tables.pop().unwrap(), None, d.selection, args)
             }
             Statement::Query(q) => {
                 let mut result = self.select(&q, args, arrays, &options.labels)?;

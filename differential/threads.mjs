@@ -13,6 +13,40 @@ export async function threadCases(admin, worker, monitor) {
     await assert.rejects(monitor.query("SELECT * FROM performance_schema."+table), {errno:1142});
     await admin.query("GRANT SELECT ON performance_schema."+table+" TO 'kill_ops'@'localhost'");
   }
+  const byThread = "events_statements_summary_by_thread_by_event_name";
+  const global = "events_statements_summary_global_by_event_name";
+  for (const table of [byThread,global]) {
+    await assert.rejects(monitor.query("SELECT COUNT_STAR FROM performance_schema."+table), {errno:1142});
+    await admin.query("GRANT SELECT ON performance_schema."+table+" TO 'kill_ops'@'localhost'");
+  }
+  const selectStats = async () => {
+    const [[row]] = await monitor.execute(
+      "SELECT COUNT_STAR, SUM_ROWS_SENT, SUM_ERRORS FROM performance_schema."+byThread+
+      " WHERE THREAD_ID=PS_THREAD_ID(?) AND EVENT_NAME='statement/sql/select'",[worker.threadId]);
+    return row;
+  };
+  const base = await selectStats();
+  await worker.query("SELECT 1 UNION ALL SELECT 2");
+  await assert.rejects(worker.query("SELECT * FROM ddl_test.missing_summary_table"), {errno:1146});
+  const current = await selectStats();
+  assert.equal(current.COUNT_STAR - base.COUNT_STAR, 2);
+  assert.equal(current.SUM_ROWS_SENT - base.SUM_ROWS_SENT, 2);
+  assert.equal(current.SUM_ERRORS - base.SUM_ERRORS, 1);
+  const inserts = async () => {
+    const [[row]] = await monitor.query("SELECT COUNT_STAR, SUM_ROWS_AFFECTED FROM performance_schema."+
+      global+" WHERE EVENT_NAME='statement/sql/insert'");
+    return row;
+  };
+  await admin.query("CREATE TABLE ddl_test.summary_rows (id INT PRIMARY KEY)");
+  try {
+    const initial = await inserts();
+    await admin.query("INSERT INTO ddl_test.summary_rows VALUES (1),(2)");
+    const final = await inserts();
+    assert.equal(final.COUNT_STAR - initial.COUNT_STAR, 1);
+    assert.equal(final.SUM_ROWS_AFFECTED - initial.SUM_ROWS_AFFECTED, 2);
+  } finally {
+    await admin.query("DROP TABLE ddl_test.summary_rows");
+  }
   const [[{currentId,lookup,missing}]] = await worker.query(
     "SELECT PS_CURRENT_THREAD_ID() AS currentId, PS_THREAD_ID(CONNECTION_ID()) AS lookup, PS_THREAD_ID(9999999) AS missing");
   assert.equal(lookup,currentId);

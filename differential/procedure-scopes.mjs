@@ -447,3 +447,46 @@ scopeCases.push(
 );
 scopeErrors.push(["signal all condition fields",1644],["procedure resignal to session",1644],
   ["duplicate condition item",1641],["null condition item",1231],["long condition message",1648]);
+
+scopeCases.push(
+  ["signal uses parameter local and session fields",steps(
+    "SET @signal_table='stock'",
+    `CREATE PROCEDURE signal_values(IN code_no INT, IN detail VARCHAR(32)) BEGIN
+       DECLARE col VARCHAR(32) DEFAULT 'qty';
+       DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN
+         GET STACKED DIAGNOSTICS CONDITION 1 @n=MYSQL_ERRNO,@m=MESSAGE_TEXT,
+             @t=TABLE_NAME,@c=COLUMN_NAME;
+       END;
+       SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=code_no,MESSAGE_TEXT=detail,
+           TABLE_NAME=@signal_table,COLUMN_NAME=col;
+     END`,
+    "CALL signal_values(30500,'stock low')","SELECT @n AS n,@m AS m,@t AS t,@c AS c",
+    "SET @signal_table='orders'", "CALL signal_values(30501,'missing')",
+    "SELECT @n AS n,@m AS m,@t AS t,@c AS c","DROP PROCEDURE signal_values")],
+  ["signal invalid dynamic fields reach handlers",steps(
+    `CREATE PROCEDURE invalid_values(IN code_no INT, IN detail VARCHAR(160), OUT caught INT) BEGIN
+       DECLARE EXIT HANDLER FOR SQLEXCEPTION GET STACKED DIAGNOSTICS CONDITION 1 caught=MYSQL_ERRNO;
+       SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=code_no,MESSAGE_TEXT=detail;
+     END`,
+    "CALL invalid_values(70000,'x',@bad_code)", "CALL invalid_values(30500,NULL,@bad_text)",
+    `CALL invalid_values(30500,'${"x".repeat(129)}',@too_long)`,
+    "SELECT @bad_code AS bad_code,@bad_text AS bad_text,@too_long AS too_long",
+    "DROP PROCEDURE invalid_values")],
+  ["signal warning uses session fields",steps(
+    "SET @signal_code='30502'","SET @signal_message='session warning'",
+    "SIGNAL SQLSTATE '01001' SET MESSAGE_TEXT=@signal_message,MYSQL_ERRNO=@signal_code",
+    "GET DIAGNOSTICS CONDITION 1 @n=MYSQL_ERRNO,@m=MESSAGE_TEXT",
+    "SELECT @n AS n,@m AS m")],
+  ["signal trigger local metadata",steps(
+    "CREATE TABLE signal_rows(qty INT)",
+    `CREATE TRIGGER check_signal BEFORE INSERT ON signal_rows FOR EACH ROW BEGIN
+       DECLARE n INT DEFAULT 30504;
+       DECLARE item VARCHAR(32) DEFAULT 'qty';
+       DECLARE msg VARCHAR(32);
+       DECLARE CONTINUE HANDLER FOR 30504 BEGIN
+         GET STACKED DIAGNOSTICS CONDITION 1 msg=COLUMN_NAME;
+         IF msg='qty' THEN SET NEW.qty=42; END IF;
+       END;
+       SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=n,COLUMN_NAME=item;
+     END`, "INSERT INTO signal_rows VALUES (1)", "SELECT qty FROM signal_rows","DROP TABLE signal_rows")]
+);

@@ -452,6 +452,17 @@ The engine supports individual CREATE, ALTER and DROP USER statements, account l
 
 Inspect schema and table grants through information_schema.SCHEMA_PRIVILEGES and TABLE_PRIVILEGES. `performance_schema.data_lock_waits` requires SELECT access and reports one row per blocking session on the first conflicting row. A writer waiting for two shared readers appears twice. Use `PS_CURRENT_THREAD_ID()` to match the thread IDs to sessions.
 
+To inspect completed statements from a separate monitoring connection, grant it SELECT on the summary table. Bind the worker’s connection ID to the placeholder.
+
+```sql
+SELECT EVENT_NAME, COUNT_STAR, SUM_ERRORS, SUM_ROWS_SENT, SUM_ROWS_AFFECTED
+FROM performance_schema.events_statements_summary_by_thread_by_event_name
+WHERE THREAD_ID = PS_THREAD_ID(?) AND COUNT_STAR > 0
+ORDER BY EVENT_NAME;
+```
+
+The simulator counts SELECT, INSERT, UPDATE, DELETE, COMMIT and ROLLBACK. Per-thread rows disappear on disconnect. The matching global counters in `performance_schema.events_statements_summary_global_by_event_name` include disconnected sessions. These summaries omit timing, parse failures and interrupted waits.
+
 ### Binary log inspection
 
 On a native server, use `SHOW BINARY LOGS` to list files and `SHOW BINARY LOG STATUS` to get the active file, position and executed GTIDs. Use `SHOW BINLOG EVENTS IN 'binlog.000001' FROM 4 LIMIT 10` to inspect format, previous GTID, transaction ID and rotation entries. File names refer to an in-memory index. Committed rows move through snapshots. By default the index omits row images and reports simulated transaction positions. Enable capture to export supported changes.

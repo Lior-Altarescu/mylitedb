@@ -33,6 +33,7 @@ pub(crate) mod wire;
 use super::*;
 use Cell::*;
 mod ddl;
+pub(crate) use ddl::AlterValidation;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod snapshot;
 mod storage;

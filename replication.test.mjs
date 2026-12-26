@@ -1522,14 +1522,16 @@ test("recovered schema accepts subsequent live ALTER and account changes",async 
   },opts);
 });
 
-test("reapplying a table filter before recovery excludes the queued CREATE and its rows",async t=>{
-  const opts={executable,clusterDir:await clusterDirectory(t),replicas:1};
+test("reapplying a table filter before recovery excludes queued CREATE, rows, ALTER and DROP",async t=>{
+  const opts={executable,binlog:true,clusterDir:await clusterDirectory(t),replicas:1};
   await withCluster(async ({primary,replicas:[r]})=>{
     await r.query("STOP REPLICA SQL_THREAD");
     await primary.query("CREATE TABLE skip_queue(id INT PRIMARY KEY)");
     await primary.query("CREATE TABLE keep_queue(id INT PRIMARY KEY)");
     await primary.query("INSERT INTO skip_queue VALUES(1)");
     await primary.query("INSERT INTO keep_queue VALUES(2)");
+    await primary.query("ALTER TABLE skip_queue ADD COLUMN label INT DEFAULT 3");
+    await primary.query("DROP TABLE skip_queue");
   },opts);
   await withCluster(async ({replicas:[r]})=>{
     await r.query("CHANGE REPLICATION FILTER REPLICATE_IGNORE_TABLE=(ddl_test.skip_queue)");
@@ -1539,6 +1541,9 @@ test("reapplying a table filter before recovery excludes the queued CREATE and i
     assert.equal(state.Pending_Transactions,0);
     assert.deepEqual(await r.query("SHOW TABLES LIKE 'skip_queue'"),[]);
     assert.deepEqual(await r.query("SELECT * FROM keep_queue"),[{id:2}]);
+    const events=await r.query("SHOW BINLOG EVENTS IN 'binlog.000002'");
+    assert.equal(events.filter(e=>e.Event_type==="Write_rows").length,1);
+    assert.ok(!events.some(e=>e.Info?.includes("skip_queue")));
   },opts);
 });
 

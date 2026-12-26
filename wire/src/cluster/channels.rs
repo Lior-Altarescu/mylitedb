@@ -426,6 +426,43 @@ impl Cluster {
 }
 
 impl filters::Filters {
+    fn query_rewrites(&self, ddl: &mut Option<mylite::LoggedQuery>) -> &[(String, String)] {
+        let mut rewrites = self.rewrites();
+        if let Some(q) = ddl {
+            // Query events change their default database, never the SQL
+            // text. Only unqualified table names move with the default.
+            let pair = rewrites.iter().find(|(from, _)| from == &q.schema);
+            rewrites = &[];
+            if let Some(pair) = pair.filter(|_| q.database_ddl.is_none()) {
+                q.schema = pair.1.clone();
+                if q.unqualified_table {
+                    rewrites = std::slice::from_ref(pair);
+                }
+            }
+        }
+
+        rewrites
+    }
+
+    pub(super) fn excludes_metadata(
+        &self,
+        metadata: &Value,
+        mut ddl: Option<mylite::LoggedQuery>,
+    ) -> Result<bool> {
+        let rules = self.query_rewrites(&mut ddl);
+        let Some(q) = ddl else { return Ok(false) };
+        if !self.accepts_database(q.database_ddl.as_deref().unwrap_or(&q.schema)) {
+            return Ok(true);
+        }
+        Database::excludes_relay_tables(metadata, |db, table| {
+            let mapped = rules
+                .iter()
+                .find(|(from, _)| from == db)
+                .map_or(db, |(_, to)| to.as_str());
+            self.accepts_table(mapped, table)
+        })
+    }
+
     pub(super) fn project(
         &self,
         image: &Database,
@@ -446,20 +483,7 @@ impl filters::Filters {
         // Query events use their selected database. Row events use
         // the database in each table map, even in a mixed transaction.
 
-        let mut rewrites = self.rewrites();
-        if let Some(q) = &mut ddl {
-            // Query events change their default database, never the SQL
-            // text. Only unqualified table names move with the default.
-            let pair = rewrites.iter().find(|(from, _)| from == &q.schema);
-            rewrites = &[];
-            if let Some(pair) = pair.filter(|_| q.database_ddl.is_none()) {
-                q.schema = pair.1.clone();
-                if q.unqualified_table {
-                    rewrites = std::slice::from_ref(pair);
-                }
-            }
-        }
-
+        let rewrites = self.query_rewrites(&mut ddl);
         let (merged, omit_ddl) = if ddl
             .as_ref()
             .is_some_and(|q| !self.accepts_database(q.database_ddl.as_deref().unwrap_or(&q.schema)))

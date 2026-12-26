@@ -56,6 +56,34 @@ impl Database {
         Ok(changes)
     }
 
+    // Only skip a whole table-only event. Mixed changes still need the
+    // normal projection and conflict checks, including multi-table renames.
+    pub fn excludes_relay_tables(
+        changes: &Value,
+        accepts: impl Fn(&str, &str) -> bool,
+    ) -> Result<bool> {
+        let fields = changes.as_object().ok_or(BAD)?;
+        if fields.len() != 1 || !fields.contains_key("tables") {
+            return Ok(false);
+        }
+        let tables = fields["tables"].as_object().ok_or(BAD)?;
+        for name in tables.keys() {
+            let key: String = serde_json::from_str(name).map_err(|_| BAD)?;
+            let (db, table) = schema::parts(&key);
+            if accepts(db, table) {
+                return Ok(false);
+            }
+        }
+        Ok(!tables.is_empty())
+    }
+
+    // Advance the GTID without re-logging rows from the preceding event.
+    pub fn empty_relay_commit(&self) -> Self {
+        let mut out = self.fork();
+        out.row_log = Default::default();
+        out
+    }
+
     pub fn replay_metadata(&self, changes: &Value) -> Result<Self> {
         let mut image = self.data_image()?;
         for (field, patch) in changes.as_object().ok_or(BAD)? {
@@ -87,8 +115,7 @@ impl Database {
             ..Self::new()
         };
         draft.restore_data(&image)?;
-        let mut out = self.fork();
-        out.row_log = Default::default();
+        let mut out = self.empty_relay_commit();
         if changes.get("users").is_some() {
             draft.server.mark_accounts_replayed();
             out.server = draft.server;

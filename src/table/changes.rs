@@ -203,12 +203,36 @@ fn encode(row: &Row, formats: &[Format<'_>]) -> Option<Vec<u8>> {
 #[derive(Clone, Default)]
 pub(crate) struct RowLog {
     pub(crate) validation: rpds::RedBlackTreeSet<u64>,
+    // The transaction's write set includes duplicate before and after keys.
+    // Only the validation statistics collapse these into distinct entries.
+    write_set_entries: usize,
     statements: Tree<(usize, Reverse<usize>), Rc<RowChanges>>,
     bytes: usize,
     unsupported: bool,
 }
 
+pub(crate) const WRITE_SET_LIMIT: &str = "3231 HY000 The size of writeset data for the current transaction exceeds a limit imposed by an external component. If using Group Replication check 'group_replication_transaction_size_limit'.";
+
 impl RowLog {
+    pub(crate) fn retain_full_write_set(&mut self, limit: usize) {
+        self.write_set_entries = self.write_set_entries.max(limit / 8);
+    }
+
+
+    pub(crate) fn group_size(&self, version: Version) -> usize {
+        if self.validation.is_empty() {
+            return 0;
+        }
+        // Estimate framing around the captured table maps and row events.
+        // Transaction context and GTID headers vary by server generation.
+        // Each 64-bit write-set fingerprint takes 12 bytes in base64.
+        let envelope = match version {
+            Version::V84 | Version::V97 => 296,
+            Version::V267 | Version::V2610 => 337,
+        };
+        self.bytes + envelope + 12 * self.write_set_entries
+    }
+
     // Keep only fingerprints of index entries. Sharing the transaction log
     // with savepoints also restores this set on ROLLBACK TO SAVEPOINT.
     pub(crate) fn validation_keys(
@@ -216,12 +240,17 @@ impl RowLog {
         name: &str,
         table: &Table,
         images: &[(Option<Row>, Option<Row>)],
+        size_limit: Option<usize>,
     ) -> Result<()> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         for (index, idx) in table.indexes.iter().filter(|(_, idx)| idx.unique) {
             for row in images.iter().flat_map(|(old, new)| old.iter().chain(new)) {
                 let key = idx.key(row)?;
                 if !key.contains(&Null) {
+                    self.write_set_entries += 1;
+                    if size_limit.is_some_and(|limit| self.write_set_entries > limit / 8) {
+                        return Err(WRITE_SET_LIMIT.into());
+                    }
                     let mut hash = DefaultHasher::new();
                     (name, index, key).hash(&mut hash);
                     self.validation.insert_mut(hash.finish());
@@ -263,10 +292,28 @@ impl RowLog {
         flags: u16,
         images: Vec<(Option<Row>, Option<Row>)>,
     ) {
-        if self.unsupported {
-            return;
-        }
-        let Some(change) = RowChanges::capture(key, table, flags, images) else {
+        let change = if self.unsupported {
+            None
+        } else {
+            RowChanges::capture(key, table, flags, &images)
+        };
+        let Some(change) = change else {
+            // Even after the export buffer fills, keep accounting for
+            // group writes without retaining more encoded row events.
+            if !self.validation.is_empty() {
+                for row in images.iter().flat_map(|(a, b)| a.iter().chain(b)) {
+                    self.bytes += row
+                        .iter()
+                        .map(|v| match v {
+                            Text(s) | Document(s) | Timestamp(s) => s.len(),
+                            Bytes(b) => b.len(),
+                            Collated(label) => label.raw.len(),
+                            Null => 1,
+                            _ => 8,
+                        })
+                        .sum::<usize>();
+                }
+            }
             self.unsupported = true;
             return;
         };
@@ -293,7 +340,7 @@ impl RowChanges {
         key: &str,
         table: &Table,
         flags: u16,
-        images: Vec<(Option<Row>, Option<Row>)>,
+        images: &[(Option<Row>, Option<Row>)],
     ) -> Option<Self> {
         let (schema, name) = schema::parts(key);
         if schema.len() > 255 || name.len() > 255 {
@@ -348,11 +395,11 @@ impl RowChanges {
 
         for (before, after) in images {
             let (ty, bytes) = match (before, after) {
-                (None, Some(row)) => (30, encode(&row, &formats)?),
-                (Some(row), None) => (32, encode(&row, &formats)?),
+                (None, Some(row)) => (30, encode(row, &formats)?),
+                (Some(row), None) => (32, encode(row, &formats)?),
                 (Some(row), Some(next)) => {
-                    let mut pair = encode(&row, &formats)?;
-                    pair.extend(encode(&next, &formats)?);
+                    let mut pair = encode(row, &formats)?;
+                    pair.extend(encode(next, &formats)?);
                     (31, pair)
                 }
                 (None, None) => return None,

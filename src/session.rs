@@ -1193,10 +1193,21 @@ impl Database {
             .table_store
             .as_ref()
             .map(|_| self.routine_grant_change(&c));
-        let result = draft.local_command(c, args, arrays)?;
+        let result = draft.local_command(c, args, arrays);
+        #[cfg(not(target_arch = "wasm32"))]
+        if active && result.as_ref().is_err_and(|e| e == table::changes::WRITE_SET_LIMIT) {
+            // MySQL discards the statement's rows but retains space used by
+            // fingerprints accepted before the limit. A savepoint restores it.
+            if let Some(limit) = self.group_size_limit() {
+                self.row_log.retain_full_write_set(limit);
+            }
+        }
+        let result = result?;
         if let Some(original) = original {
             draft.tables = original;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let group_size = draft.row_log.group_size(draft.version);
         if let Some(s) = &mut draft.shared {
             draft
                 .touched
@@ -1271,6 +1282,15 @@ impl Database {
             }
             if !active && draft.transaction.is_none() || boundary {
                 if s.dirty && !rollback {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if self.group_commit_too_large(group_size) {
+                        // Discard the entire transaction and release the old
+                        // lock owner before returning the observer error.
+                        drop(hub);
+                        self.abort();
+                        self.refresh();
+                        return Err("3100 HY000 Error on observer while running replication hook 'before_commit'.".into());
+                    }
                     let mut next = hub.committed.fork();
                     next.schemas = draft.schemas.clone();
                     next.schema_defaults = draft.schema_defaults.clone();

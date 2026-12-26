@@ -1601,6 +1601,7 @@ impl Database {
                 if matches!(
                     word(k).as_str(),
                     "DEFAULT_WEEK_FORMAT"
+                        | "GROUP_REPLICATION_TRANSACTION_SIZE_LIMIT"
                         | "DEFAULT_PASSWORD_LIFETIME"
                         | "PASSWORD_HISTORY"
                         | "PASSWORD_REUSE_INTERVAL"
@@ -1612,6 +1613,10 @@ impl Database {
         };
         let key = atom(k)?.to_ascii_lowercase();
         if key.starts_with("group_replication_") {
+            if negative {
+                let signed = Token::Number(format!("-{}", atom(v)?), false);
+                return self.group_setting(key, &signed, &scope);
+            }
             return self.group_setting(key, v, &scope);
         }
         let mut raw = atom(v)?.to_ascii_uppercase();

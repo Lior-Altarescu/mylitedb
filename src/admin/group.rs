@@ -7,6 +7,7 @@ const CHANNEL: &str = "group_replication_applier";
 // Numeric plugin options (name, default, upper bound).
 const NUMERIC: &[(&str, i64, i64)] = &[
     ("member_weight", 50, 100),
+    ("transaction_size_limit", 150_000_000, 2_147_483_647),
     ("member_expel_timeout", 5, 3600),
     ("unreachable_majority_timeout", 0, 31536000),
     ("autorejoin_tries", 3, 2016),
@@ -39,6 +40,7 @@ struct Counters {
     executed: History,
     #[cfg(not(target_arch = "wasm32"))]
     validation: Validation,
+    oversized: i64,
     proposed: i64,
     applied: i64,
     last: String,
@@ -75,7 +77,7 @@ impl Counters {
         }
         row[8] = Text(self.last.clone());
         row[10] = Num(self.applied);
-        row[11] = Num(self.proposed);
+        row[11] = Num(self.proposed + self.oversized);
     }
 }
 
@@ -364,6 +366,35 @@ impl Database {
             && db.events.is_empty()
             && db.schemas.is_empty()
             && db.schema_defaults.is_empty()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn group_size_limit(&self) -> Option<usize> {
+        let s = self.server.state.borrow();
+        s.group.as_ref().filter(|g| g.online)?;
+        match s.vars.get("group_replication_transaction_size_limit") {
+            Some(Num(n)) if *n > 0 => Some(*n as usize),
+            _ => None,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn group_commit_too_large(&self, size: usize) -> bool {
+        if size == 0 {
+            return false;
+        }
+        let Some(limit) = self.group_size_limit() else {
+            return false;
+        };
+        if size <= limit {
+            return false;
+        }
+        // A before_commit rejection counts as a proposal only. It never
+        // reaches certification and does not count as a conflict rollback.
+        if let Some(group) = &self.server.state.borrow().group {
+            group.counters.borrow_mut().oversized += 1;
+        }
+        true
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -793,7 +793,8 @@ impl Database {
             let flags = self.check_flags();
             let table = self.tables.get(&n).unwrap();
             if group_write {
-                self.row_log.validation_keys(&n, table, &images)?;
+                self.row_log
+                    .validation_keys(&n, table, &images, self.group_size_limit())?;
             }
             self.row_log.append(&n, table, flags, images);
         }

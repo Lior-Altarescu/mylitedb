@@ -36,6 +36,60 @@ async function groupValidation(query) {
   await count(6);
 }
 
+async function groupSizeLimit(query) {
+  const set = value => query("SET GLOBAL group_replication_transaction_size_limit="+value);
+  const read = () => query("SELECT @@global.group_replication_transaction_size_limit AS v");
+  const counts = () => query("SELECT COUNT_TRANSACTIONS_LOCAL_PROPOSED AS p, COUNT_TRANSACTIONS_CHECKED AS n, COUNT_TRANSACTIONS_LOCAL_ROLLBACK AS r FROM performance_schema.replication_group_member_stats");
+  const history = () => query("SELECT @@gtid_executed AS ids");
+  const rejected = (sql,errno) => assert.rejects(query(sql),{errno,sqlState:"HY000"},sql);
+  assert.deepEqual(await read(),[{v:150000000}]);
+  await set(9999999999);
+  assert.deepEqual(await read(),[{v:2147483647}]);
+  await set(-1);
+  assert.deepEqual(await read(),[{v:0}]);
+  await set(1);
+  await query("CREATE TABLE gr_test.payload(id INT PRIMARY KEY, v TEXT)");
+  const before = await history();
+  const [{p,n,r}] = await counts();
+  await rejected("INSERT INTO gr_test.payload VALUES(1,'x')",3231);
+  await set(8);
+  await rejected("INSERT INTO gr_test.payload VALUES(1,'x'),(2,'y')",3231);
+  assert.deepEqual(await counts(),[{p,n,r}]);
+  await rejected("INSERT INTO gr_test.payload VALUES(1,'x')",3100);
+  await set(1024);
+  await query("START TRANSACTION");
+  await query("INSERT INTO gr_test.payload VALUES(2,'small')");
+  await query("INSERT INTO gr_test.payload VALUES(3,REPEAT('x',2000))");
+  await rejected("COMMIT",3100);
+  assert.deepEqual(await query("SELECT id FROM gr_test.payload"),[]);
+  assert.deepEqual(await history(),before);
+  assert.deepEqual(await counts(),[{p:p+2,n,r}]);
+  await set(8);
+  await query("START TRANSACTION");
+  await query("INSERT INTO gr_test.payload VALUES(4,'kept')");
+  await rejected("INSERT INTO gr_test.payload VALUES(5,'discarded')",3231);
+  await set(0);
+  await query("COMMIT");
+  assert.deepEqual(await query("SELECT id FROM gr_test.payload"),[{id:4}]);
+  // Write-set size counts both images of an update, even with the same key.
+  await set(8);
+  await query("START TRANSACTION");
+  await query("SAVEPOINT room");
+  await rejected("UPDATE gr_test.payload SET v='one' WHERE id=4",3231);
+  await rejected("DELETE FROM gr_test.payload WHERE id=4",3231);
+  await query("ROLLBACK TO SAVEPOINT room");
+  await query("DELETE FROM gr_test.payload WHERE id=4");
+  await rejected("INSERT INTO gr_test.payload VALUES(4,'again')",3231);
+  await query("ROLLBACK");
+  await set(16);
+  await query("START TRANSACTION");
+  await query("UPDATE gr_test.payload SET v='two' WHERE id=4");
+  await rejected("UPDATE gr_test.payload SET v='three' WHERE id=4",3231);
+  await query("ROLLBACK");
+  await set("DEFAULT");
+  assert.deepEqual(await read(),[{v:150000000}]);
+}
+
 async function groupWriteKeys(query) {
   const reject = sql => assert.rejects(query(sql), {errno:3098,sqlState:"HY000"},sql);
   await query("CREATE TABLE gr_test.noid(x INT)");
@@ -147,6 +201,7 @@ export async function groupLifecycle(query, version, xcomPort, checkKeys=true) {
   if (checkKeys) {
     await groupValidation(query);
     await groupWriteKeys(query);
+    await groupSizeLimit(query);
   }
   await query(stop);
   await state("OFFLINE");

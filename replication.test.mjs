@@ -2166,3 +2166,47 @@ test("group write checks follow prepared statements, trigger targets and plugin 
     } finally { await conn.end(); }
   },{version:"8.4",executable});
 });
+
+test("group size rejection releases locks and preserves the durable log",async t=>{
+  const {configureGroup}=await import("./differential/group-replication.mjs");
+  const dataDir=await clusterDirectory(t);
+  const options={version:"8.4",executable,dataDir,persistedGlobalsDir:dataDir,binlog:true};
+  let ids;
+  await withServer(async server=>{
+    await configureGroup([{port:server.port,query:server.query.bind(server)}],"8.4",()=>33061);
+    const q=server.query.bind(server);
+    await q("SET PERSIST group_replication_transaction_size_limit=1024");
+    await q("SET GLOBAL group_replication_bootstrap_group=ON");
+    try { await q("START GROUP_REPLICATION"); }
+    finally { await q("SET GLOBAL group_replication_bootstrap_group=OFF"); }
+    await q("CREATE TABLE sized(id INT PRIMARY KEY, v TEXT)");
+    await q("INSERT INTO sized VALUES(1,'initial')");
+    const log=()=>q("SHOW BINARY LOG STATUS");
+    const before=await log();
+    await q("START TRANSACTION");
+    await q("UPDATE sized SET v=REPEAT('a',2048) WHERE id=1");
+    await assert.rejects(q("CREATE TABLE unreachable(id INT PRIMARY KEY)"),{errno:3100,sqlState:"HY000"});
+    assert.deepEqual(await log(),before);
+    assert.deepEqual(await q("SHOW TABLES LIKE 'unreachable'"),[]);
+    const conn=await server.connect();
+    try {
+      await conn.query("SET SESSION innodb_lock_wait_timeout=1");
+      await conn.execute("UPDATE sized SET v=? WHERE id=1",["released"]);
+      await assert.rejects(conn.execute("UPDATE sized SET v=? WHERE id=1",["b".repeat(2048)]),{errno:3100});
+    } finally {await conn.end();}
+    await q("START TRANSACTION");
+    await q("INSERT INTO sized VALUES(2,'small')");
+    await q("SAVEPOINT small");
+    await q("INSERT INTO sized VALUES(3,REPEAT('x',2048))");
+    await q("ROLLBACK TO SAVEPOINT small");
+    await q("COMMIT");
+    ids=(await log())[0].Executed_Gtid_Set;
+    assert.equal(ids,"b4551d96-03a7-11f1-a56b-0242ac120002:1-4");
+    await q("STOP GROUP_REPLICATION");
+  },options);
+  await withServer(async server=>{
+    assert.deepEqual(await server.query("SELECT @@global.group_replication_transaction_size_limit AS v"),[{v:1024}]);
+    assert.equal((await server.query("SHOW BINARY LOG STATUS"))[0].Executed_Gtid_Set,ids);
+    assert.deepEqual(await server.query("SELECT * FROM sized ORDER BY id"),[{id:1,v:"released"},{id:2,v:"small"}]);
+  },options);
+});

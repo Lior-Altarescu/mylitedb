@@ -16,6 +16,18 @@ fn schema_qualified_discovery_and_show_create_round_trip() {
         listing["rows"],
         json!([{"Tables_in_shop":"items","Table_type":"BASE TABLE"}])
     );
+    let filtered = db
+        .execute("SHOW FULL TABLES FROM shop LIKE 'it_ms'", &[])
+        .unwrap();
+    assert_eq!(
+        filtered["rows"],
+        json!([{"Tables_in_shop (it_ms)":"items","Table_type":"BASE TABLE"}])
+    );
+    assert_eq!(
+        db.execute("SHOW TABLES IN shop LIKE 'other%'", &[])
+            .unwrap()["rows"],
+        json!([])
+    );
     assert!(db.execute("SHOW TABLES IN missing_db", &[]).is_err());
     let ddl = db.execute("SHOW CREATE TABLE shop.items", &[]).unwrap();
     assert_eq!(ddl["columns"], json!(["Table", "Create Table"]));

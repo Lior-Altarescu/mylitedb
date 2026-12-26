@@ -386,6 +386,28 @@ impl Database {
 // An incompatible DDL or conflicting row must stop snapshot replication.
 impl Database {
     pub fn project_commit(&self, base: &Self, target: &Self) -> Result<Self> {
+        self.project_filtered_commit(base, target, |_, _| true, false)
+            .map(|(db, _)| db)
+    }
+
+    // The source cursor advances even for omitted tables. Filter the outbound
+    // row events as well as the committed image so relays see the same data.
+    pub fn project_filtered_commit(
+        &self,
+        base: &Self,
+        target: &Self,
+        accepts: impl Fn(&str, &str) -> bool,
+        ddl: bool,
+    ) -> Result<(Self, bool)> {
+        let mut skipped = false;
+        let mut kept = false;
+        let mut include = |key: &str| {
+            let (schema, table) = schema::parts(key);
+            let yes = accepts(schema, table);
+            skipped |= !yes;
+            kept |= yes;
+            yes
+        };
         const CONFLICT: &str = "Replication conflict after unlogged changes";
         let mut out = target.fork();
         out.row_log = self.row_log.clone();
@@ -422,6 +444,9 @@ impl Database {
             if current.is_some_and(|t| same(t, old) && t.rows.ptr_eq(&old.rows)) {
                 continue;
             }
+            if !include(key) {
+                continue;
+            }
             let dest = target.tables.get(key).ok_or(CONFLICT)?;
             require(same(dest, old), CONFLICT)?;
             if dest.rows.ptr_eq(&old.rows) {
@@ -437,12 +462,23 @@ impl Database {
             }
         }
         for (key, t) in self.tables.iter() {
-            if !base.tables.contains_key(key) {
+            if !base.tables.contains_key(key) && include(key) {
                 require(!target.tables.contains_key(key), CONFLICT)?;
                 out.tables.insert_mut(key.clone(), t.clone());
             }
         }
-        Ok(out)
+        if skipped && ddl {
+            require(!kept, "Replication filter would split a DDL statement")?;
+            out = target.fork();
+            out.row_log = RowLog::default();
+        } else if skipped {
+            for (key, change) in self.row_log.statements.iter() {
+                if !accepts(&change.schema, &change.name) {
+                    out.row_log.statements.remove_mut(key);
+                }
+            }
+        }
+        Ok((out, skipped && ddl))
     }
 }
 

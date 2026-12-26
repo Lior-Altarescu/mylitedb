@@ -745,6 +745,23 @@ Each channel tracks received and applied transactions separately. Use different 
 
 Multi-source replication requires a shared starting history. A new source with transactions missing on the target is rejected. Reset all multi-source channels before promoting a node or resetting binary logs. Clusters using `clusterDir` support one channel per replica.
 
+#### Filtering replicated tables
+
+On an in-memory replica, stop the SQL thread for the affected channel before changing its table filters. The receiver can continue to collect transactions.
+
+```sql
+STOP REPLICA SQL_THREAD FOR CHANNEL 'east';
+CHANGE REPLICATION FILTER REPLICATE_IGNORE_TABLE=(app.audit),
+  REPLICATE_WILD_IGNORE_TABLE=('app.scratch%') FOR CHANNEL 'east';
+SELECT CHANNEL_NAME, FILTER_NAME, FILTER_RULE, CONFIGURED_BY
+  FROM performance_schema.replication_applier_filters;
+START REPLICA SQL_THREAD FOR CHANNEL 'east';
+```
+
+Use `REPLICATE_DO_TABLE` or `REPLICATE_WILD_DO_TABLE` to include selected tables. Exact rules take precedence over wildcard rules. Use `%` for any sequence of characters and `_` for one character. Assign an empty list such as `REPLICATE_IGNORE_TABLE=()` to clear that rule. Omit `FOR CHANNEL` to set a rule across channels after stopping all SQL threads.
+
+Filtering advances GTIDs even when no rows are applied. Clearing a rule does not backfill skipped changes. Use these filters with independent tables. A DDL operation that would split across included and excluded tables stops the applier. Database rewrite rules, durable filter configuration and filtering of stored programs are unsupported.
+
 Read `performance_schema.replication_connection_configuration` for the source host, port, user, retry settings and heartbeat interval. Read `performance_schema.replication_applier_configuration` for the delay. A new channel defaults its heartbeat interval to half of `@@global.replica_net_timeout`. Use `SOURCE_CONNECT_RETRY`, `SOURCE_RETRY_COUNT` and `SOURCE_HEARTBEAT_PERIOD` to change the reported settings. Plain `RESET REPLICA` retains these settings.
 
 The local simulator transfers snapshots in memory. Retry, heartbeat, `SOURCE_SSL` and `GET_SOURCE_PUBLIC_KEY` settings describe the requested configuration. They do not create a network connection, perform key exchange or schedule network retries. In particular, `SSL_ALLOWED` does not establish that a link is encrypted.

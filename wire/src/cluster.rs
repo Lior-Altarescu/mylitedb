@@ -1,4 +1,5 @@
 mod channels;
+mod filters;
 mod group;
 mod purged;
 pub(crate) mod topology;
@@ -36,6 +37,7 @@ struct Projection {
 }
 #[derive(Default)]
 struct Channel {
+    filters: filters::Filters,
     cursor: Option<(usize, Database)>,
     read_coord: Option<binlog::Coordinate>,
     exec_coord: Option<binlog::Coordinate>,
@@ -51,6 +53,7 @@ struct Channel {
     delay: Duration,
 }
 pub struct Node {
+    global_filters: filters::Filters,
     link: Channel,
     extra: Vec<Channel>,
     projection: Option<Box<Projection>>,
@@ -118,8 +121,10 @@ impl Node {
             removed: false,
             listener: None,
             uuid,
+            global_filters: Default::default(),
             extra: vec![],
             link: Channel {
+                filters: Default::default(),
                 cursor: None,
                 source,
                 options: SourceOptions {
@@ -549,6 +554,7 @@ impl Cluster {
                 let i = c.source.unwrap();
                 let source = &self.0[i];
                 ReplicationStatus {
+                    filters: c.filters.rows(),
                     options: c.options.clone(),
                     host: source.host.clone(),
                     port: source.advertised_port,
@@ -681,6 +687,8 @@ impl Cluster {
             n.db.set_replica_role(true);
             n.extra.clear();
             n.link.cursor = None;
+            n.link.filters = Default::default();
+            n.global_filters = Default::default();
             n.link.source = Some(src);
             n.link.options = SourceOptions {
                 auto_position: true,
@@ -874,11 +882,13 @@ impl Cluster {
             self.leave_group(i, true);
             return Ok(Some(json!({"affectedRows":0})));
         }
+        let filter = words.starts_with("CHANGE REPLICATION FILTER ");
         let change = words.starts_with("CHANGE REPLICATION SOURCE TO ");
         let events = words == "SHOW BINLOG EVENTS" || words.starts_with("SHOW BINLOG EVENTS ");
         let purge = words.starts_with("PURGE BINARY LOGS TO ");
         let reset_to = words.starts_with("RESET BINARY LOGS AND GTIDS TO ");
         if !change
+            && !filter
             && !events
             && !purge
             && !reset_to
@@ -904,7 +914,11 @@ impl Cluster {
         {
             return Ok(None);
         }
-        if channel.is_some() && !change && !words.split_whitespace().any(|word| word == "REPLICA") {
+        if channel.is_some()
+            && !change
+            && !filter
+            && !words.split_whitespace().any(|word| word == "REPLICA")
+        {
             return Err("1064 42000 Invalid FOR CHANNEL clause".into());
         }
         session.replication_diagnostics(None);
@@ -923,6 +937,10 @@ impl Cluster {
             return Err("1227 42000 Access denied".into());
         }
         let node = &self.0[i];
+        if filter {
+            self.change_filters(i, channel.as_deref(), &tokens[3..])?;
+            return Ok(Some(json!({"affectedRows":0})));
+        }
         let selected = channel.as_deref().unwrap_or("");
         if session.group_online()
             && (change || words.starts_with("RESET BINARY LOGS") || words == "RESET MASTER")
@@ -1127,11 +1145,15 @@ impl Cluster {
                         c.io_error.unwrap_or_default(),
                         condition,
                         file,
-                        pos
+                        pos,
+                        c.filters.list("REPLICATE_DO_TABLE"),
+                        c.filters.list("REPLICATE_IGNORE_TABLE"),
+                        c.filters.list("REPLICATE_WILD_DO_TABLE"),
+                        c.filters.list("REPLICATE_WILD_IGNORE_TABLE")
                     ]));
                 }
                 return Ok(Some(
-                    json!({"columns":["Source_Host","Source_Port","Source_Server_Id","Replica_IO_Running","Replica_SQL_Running","Source_Log_File","Read_Source_Log_Pos","Exec_Source_Log_Pos","Seconds_Behind_Source","Last_Errno","Last_Error","Executed_Gtid_Set","Retrieved_Gtid_Set","Pending_Transactions","Source_UUID","SQL_Delay","Last_SQL_Error","Last_SQL_Errno","Channel_Name","Source_User","Auto_Position","Connect_Retry","Source_Retry_Count","Relay_Source_Log_File","Last_IO_Errno","Last_IO_Error","Until_Condition","Until_Log_File","Until_Log_Pos"],"rows":rows}),
+                    json!({"columns":["Source_Host","Source_Port","Source_Server_Id","Replica_IO_Running","Replica_SQL_Running","Source_Log_File","Read_Source_Log_Pos","Exec_Source_Log_Pos","Seconds_Behind_Source","Last_Errno","Last_Error","Executed_Gtid_Set","Retrieved_Gtid_Set","Pending_Transactions","Source_UUID","SQL_Delay","Last_SQL_Error","Last_SQL_Errno","Channel_Name","Source_User","Auto_Position","Connect_Retry","Source_Retry_Count","Relay_Source_Log_File","Last_IO_Errno","Last_IO_Error","Until_Condition","Until_Log_File","Until_Log_Pos","Replicate_Do_Table","Replicate_Ignore_Table","Replicate_Wild_Do_Table","Replicate_Wild_Ignore_Table"],"rows":rows}),
                 ));
             }
             cmd if cmd.starts_with("START REPLICA") || cmd.starts_with("STOP REPLICA") => {
@@ -1274,7 +1296,10 @@ impl Cluster {
                 if let Some(name) = user {
                     options.user = name.to_owned();
                 }
-                if node.link.cursor.is_some() || (!configured && node.link.source.is_some()) {
+                if node.link.cursor.is_some()
+                    || node.global_filters.configured()
+                    || (!configured && node.link.source.is_some())
+                {
                     self.configure_channel(i, id, options, delay)?;
                     return Ok(Some(json!({"affectedRows":0})));
                 }

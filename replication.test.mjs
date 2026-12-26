@@ -985,3 +985,51 @@ test("two channels receiving the same GTIDs publish each transaction once", asyn
     assert.deepEqual(await target.query("SELECT * FROM events"), [{id:2}]);
   }, {executable});
 });
+
+test("table filters omit DDL and rows while advancing GTIDs", async () => {
+  await withCluster(async ({primary, replicas:[target]}) => {
+    const filter = "CHANGE REPLICATION FILTER REPLICATE_IGNORE_TABLE=(ddl_test.hidden)";
+    await assert.rejects(target.query(filter), {errno:3085});
+    await target.query("STOP REPLICA SQL_THREAD");
+    await assert.rejects(target.query(filter+" FOR CHANNEL 'missing'"), {errno:1794});
+    await target.query(filter);
+    await target.query("START REPLICA SQL_THREAD");
+    await primary.query("CREATE TABLE hidden(id INT PRIMARY KEY)");
+    await primary.query("CREATE TABLE visible_rows(id INT PRIMARY KEY)");
+    await primary.query("INSERT INTO hidden VALUES (1)");
+    await primary.query("INSERT INTO visible_rows VALUES (2)");
+    assert.deepEqual(await target.query("SHOW TABLES LIKE 'hidden'"), []);
+    assert.deepEqual(await target.query("SELECT * FROM visible_rows"), [{id:2}]);
+    const [state] = await target.query("SHOW REPLICA STATUS");
+    assert.equal(state.Replicate_Ignore_Table, "ddl_test.hidden");
+    assert.equal(state.Executed_Gtid_Set, state.Retrieved_Gtid_Set);
+    assert.equal(state.Last_SQL_Errno, 0);
+    await target.query("STOP REPLICA");
+    await target.query("RESET REPLICA");
+    assert.equal((await target.query("SHOW REPLICA STATUS"))[0].Replicate_Ignore_Table, "ddl_test.hidden");
+  }, {replicas:1, executable, binlog:true});
+});
+
+test("a per-channel filter leaves the other applier and its settings alone", async () => {
+  await withCluster(async ({nodes:[a,b,r]}) => {
+    for (const server of [b,r]) {
+      await server.query("STOP REPLICA");
+      await server.query("RESET REPLICA ALL");
+    }
+    await b.query("SET GLOBAL read_only=0");
+    for (const source of ["first","second"]) {
+      await r.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST=?, SOURCE_AUTO_POSITION=1 FOR CHANNEL ?",[source,source]);
+    }
+    await r.query("START REPLICA FOR CHANNEL 'second'");
+    const filter = "CHANGE REPLICATION FILTER REPLICATE_WILD_IGNORE_TABLE=('ddl_test.hidden%')";
+    await assert.rejects(r.query(filter), {errno:3085});
+    await r.query(filter+" FOR CHANNEL 'first'");
+    await r.query("START REPLICA FOR CHANNEL 'first'");
+    await a.query("CREATE TABLE hidden_first(id INT)");
+    await b.query("CREATE TABLE hidden_second(id INT)");
+    const tables = await r.query("SHOW TABLES LIKE 'hidden%'");
+    assert.deepEqual(tables.map(row=>Object.values(row)[0]), ["hidden_second"]);
+    const rules = await r.query("SELECT CHANNEL_NAME FROM performance_schema.replication_applier_filters");
+    assert.deepEqual(rules, [{CHANNEL_NAME:"first"}]);
+  }, {executable, nodes:[{alias:"first"},{alias:"second"},{alias:"dest"}]});
+});

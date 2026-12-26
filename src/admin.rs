@@ -2625,6 +2625,27 @@ impl Database {
                     })
                     .collect(),
             ),
+            "performance_schema.replication_applier_filters" => (
+                &[
+                    "CHANNEL_NAME",
+                    "FILTER_NAME",
+                    "FILTER_RULE",
+                    "CONFIGURED_BY",
+                ],
+                s.replication
+                    .iter()
+                    .flat_map(|r| {
+                        r.filters.iter().map(|(name, rule, by)| {
+                            vec![
+                                Text(r.options.channel.clone()),
+                                Text(name.clone()),
+                                Text(rule.clone()),
+                                Text(by.clone()),
+                            ]
+                        })
+                    })
+                    .collect(),
+            ),
             "performance_schema.replication_applier_status" => (
                 &["CHANNEL_NAME", "SERVICE_STATE"],
                 s.replication

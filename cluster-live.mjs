@@ -180,6 +180,53 @@ async function run(primary, replica, configureChannel) {
     result.push(await replica("SELECT CHANNEL_NAME, SERVICE_STATE FROM performance_schema." +
       table + " WHERE CHANNEL_NAME='east'"));
   }
+  await primary("CREATE TABLE sample.omitted(id INT PRIMARY KEY)");
+  await primary("CREATE TABLE sample.included(id INT PRIMARY KEY)");
+  await ready();
+  const filter = rules => replica("CHANGE REPLICATION FILTER " + rules + " FOR CHANNEL 'east'");
+  const ignore = "REPLICATE_IGNORE_TABLE=(sample.omitted)";
+  await assert.rejects(filter(ignore), {errno:3085, sqlState:"HY000"});
+  await replica("STOP REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await filter(ignore);
+  const filters = () => replica("SELECT CHANNEL_NAME,FILTER_NAME,FILTER_RULE,CONFIGURED_BY FROM performance_schema.replication_applier_filters ORDER BY FILTER_NAME");
+  result.push(await filters(), (await status()).Replicate_Ignore_Table);
+  await replica("START REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await primary("START TRANSACTION");
+  await primary("INSERT INTO sample.omitted VALUES(1)");
+  await primary("INSERT INTO sample.included VALUES(2)");
+  await primary("COMMIT");
+  await ready();
+  result.push(await replica("SELECT * FROM sample.omitted"), await replica("SELECT * FROM sample.included"));
+  await replica("STOP REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await filter("REPLICATE_IGNORE_TABLE=(), REPLICATE_DO_TABLE=(sample.included)");
+  result.push(await filters(), (await status()).Replicate_Do_Table);
+  await replica("START REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await primary("INSERT INTO sample.omitted VALUES(3)");
+  await primary("INSERT INTO sample.included VALUES(4)");
+  await ready();
+  result.push(await replica("SELECT * FROM sample.omitted"), await replica("SELECT * FROM sample.included ORDER BY id"));
+  await replica("STOP REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await filter("REPLICATE_DO_TABLE=(), REPLICATE_WILD_IGNORE_TABLE=('sample.om_tted')");
+  result.push(await filters(), (await status()).Replicate_Wild_Ignore_Table);
+  await replica("START REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await primary("INSERT INTO sample.omitted VALUES(6)");
+  await primary("INSERT INTO sample.included VALUES(7)");
+  await ready();
+  await replica("STOP REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await filter("REPLICATE_WILD_IGNORE_TABLE=(), REPLICATE_WILD_DO_TABLE=('sample.inc%')");
+  result.push(await filters(), (await status()).Replicate_Wild_Do_Table);
+  await replica("START REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await primary("INSERT INTO sample.omitted VALUES(8)");
+  await primary("INSERT INTO sample.included VALUES(9)");
+  await ready();
+  result.push(await replica("SHOW FULL TABLES FROM sample LIKE 'inc%'"),
+    await replica("SELECT * FROM sample.included ORDER BY id"));
+  await replica("STOP REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await filter("REPLICATE_WILD_DO_TABLE=()");
+  await replica("START REPLICA SQL_THREAD FOR CHANNEL 'east'");
+  await primary("INSERT INTO sample.omitted VALUES(5)");
+  await ready();
+  result.push(await replica("SELECT * FROM sample.omitted ORDER BY id"));
   await replica("STOP REPLICA FOR CHANNEL 'east'");
   // Keep both receivers stopped. MySQL permits separate configurations for
   // the same endpoint, but an unqualified CHANGE is ambiguous.

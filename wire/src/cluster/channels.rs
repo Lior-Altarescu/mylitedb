@@ -124,10 +124,15 @@ impl Channel {
             }
             let image = event.image.as_ref().map_err(Clone::clone)?;
             if !n.ids.covers(&event.origin, event.seq, event.seq) {
-                let merged = image.project_commit(base, &n.published()?)?;
+                let (merged, omit_ddl) = image.project_filtered_commit(
+                    base,
+                    &n.published()?,
+                    |db, table| self.filters.accepts(db, table),
+                    event.ddl.is_some(),
+                )?;
                 n.apply_event(Rc::new(Entry {
                     image: Ok(merged),
-                    ddl: event.ddl.clone(),
+                    ddl: if omit_ddl { None } else { event.ddl.clone() },
                     time: event.time,
                     origin: event.origin.clone(),
                     seq: event.seq,
@@ -147,7 +152,7 @@ impl Node {
             .chain(&self.extra)
             .filter(|c| c.source.is_some())
     }
-    fn channels_mut(&mut self) -> impl Iterator<Item = &mut Channel> {
+    pub(super) fn channels_mut(&mut self) -> impl Iterator<Item = &mut Channel> {
         std::iter::once(&mut self.link)
             .chain(&mut self.extra)
             .filter(|c| c.source.is_some())
@@ -199,6 +204,7 @@ impl Cluster {
             );
         };
         let link = Channel {
+            filters: old.map_or(&n.global_filters, |c| &c.filters).clone(),
             source: Some(id),
             received: cursor.0,
             cursor: Some(cursor),
@@ -206,6 +212,11 @@ impl Cluster {
             delay,
             ..Default::default()
         };
+        if n.link.source.is_none() {
+            self.0[i].link = link;
+            self.drain();
+            return Ok(());
+        }
         if n.link.cursor.is_none() {
             let first = &self.0[n.link.source.unwrap()];
             if !n.prefix(first) || n.position() < first.base {

@@ -189,6 +189,19 @@ fn relation(f: &TableFactor) -> Result<(String, String)> {
     ))
 }
 impl Database {
+    /// Case-sensitive LIKE used by table discovery and replication filters.
+    pub fn identifier_like(name: &str, pattern: &str) -> bool {
+        matches!(
+            collation::like(
+                collation::Label::make(name.into(), "utf8mb4_bin"),
+                Cell::Text(pattern.into()),
+                false,
+                Some('\\')
+            ),
+            Ok(Cell::Num(1))
+        )
+    }
+
     pub fn autocommit(&self) -> bool {
         !self.manual_commit
     }
@@ -643,6 +656,18 @@ impl Database {
                 terse: false,
                 external: false,
             } => {
+                let pattern = match show_options.filter_position.take() {
+                    Some(ShowStatementFilterPosition::Suffix(ShowStatementFilter::Like(p))) => {
+                        Some(p)
+                    }
+                    Some(ShowStatementFilterPosition::Infix(ShowStatementFilter::Like(p)))
+                        if show_options.show_in.is_none() =>
+                    {
+                        Some(p)
+                    }
+                    None => None,
+                    _ => return Err("unsupported SHOW TABLES filter".into()),
+                };
                 let scope = show_options.show_in.take();
                 let database = if let Some(scope) = &scope {
                     require(scope.parent_type.is_none(), "unsupported SHOW TABLES scope")?;
@@ -672,6 +697,11 @@ impl Database {
                     )
                     .collect::<std::collections::BTreeMap<_, _>>()
                     .into_iter()
+                    .filter(|(name, _)| {
+                        pattern
+                            .as_ref()
+                            .is_none_or(|p| Self::identifier_like(name, p))
+                    })
                     .map(|(name, kind)| {
                         if full {
                             vec![json!(name), json!(kind)]
@@ -680,7 +710,10 @@ impl Database {
                         }
                     })
                     .collect();
-                let label = format!("Tables_in_{database}");
+                let mut label = format!("Tables_in_{database}");
+                if let Some(p) = pattern {
+                    label.push_str(&format!(" ({p})"));
+                }
                 let mut names = vec![label.as_str()];
                 if full {
                     names.push("Table_type");

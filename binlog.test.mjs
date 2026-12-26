@@ -2303,3 +2303,28 @@ for (const binlog of [false, true]) {
     }, {replicas:1, executable, binlog});
   });
 }
+
+test("a filtered replica relays only accepted rows from a mixed transaction", async t => {
+  if (!zlib.crc32) return t.skip("Node lacks crc32");
+  const initSql = "CREATE TABLE sent(id INT PRIMARY KEY); CREATE TABLE withheld(id INT PRIMARY KEY)";
+  await withCluster(async ({primary, replicas:[relay]}) => withServer(async sink => {
+    await relay.query("STOP REPLICA SQL_THREAD");
+    await relay.query("CHANGE REPLICATION FILTER REPLICATE_WILD_IGNORE_TABLE=('ddl_test.with%') FOR CHANNEL ''");
+    await relay.query("START REPLICA SQL_THREAD");
+    const [start] = await relay.query("SHOW BINARY LOG STATUS");
+    const writer = await primary.connect();
+    try {
+      await writer.beginTransaction();
+      await writer.query("INSERT INTO withheld VALUES(1)");
+      await writer.query("INSERT INTO sent VALUES(2)");
+      await writer.commit();
+    } finally {
+      await writer.end();
+    }
+    const batch = await sink.pullBinlog(await relay.connect(), {file:start.File, position:start.Position});
+    assert.equal(batch.transactions, 1);
+    assert.equal(batch.changes, 1);
+    assert.deepEqual(await sink.query("SELECT * FROM sent"), [{id:2}]);
+    assert.deepEqual(await sink.query("SELECT * FROM withheld"), []);
+  }, {executable,initSql}), {executable,replicas:1,initSql,binlog:true});
+});

@@ -34,6 +34,7 @@ impl Default for SourceOptions {
 }
 
 pub struct ReplicationStatus {
+    pub filters: Vec<(String, String, String)>,
     pub options: SourceOptions,
     pub host: String,
     pub port: u16,

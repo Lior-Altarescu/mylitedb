@@ -10,6 +10,7 @@ import mysql from "mysql2/promise";
 import { MyLiteDBServer } from "mylitedb/server";
 import { MyLiteDBCluster } from "mylitedb/cluster";
 
+const executable = process.env.MYLITEDB_TEST_BINARY;
 const median = (a) => a.sort((a, b) => a - b)[Math.floor(a.length / 2)];
 const rss = (pid) =>
   process.platform === "linux"
@@ -54,7 +55,7 @@ for (const release of ["8.4.10", "9.7.4", "26.7.0", "26.10.0"]) {
   const out = { version };
   for (let i = 0; i < 5; i++) {
     let t = performance.now();
-    const s = await MyLiteDBServer.start({ version });
+    const s = await MyLiteDBServer.start({ version, executable });
     try {
       const c = await s.connect();
       try {
@@ -92,7 +93,7 @@ for (const release of ["8.4.10", "9.7.4", "26.7.0", "26.10.0"]) {
       await s.stop();
     }
     t = performance.now();
-    const cluster = await MyLiteDBCluster.start({ version, replicas: 1 });
+    const cluster = await MyLiteDBCluster.start({ version, replicas: 1, executable });
     try {
       await Promise.all(cluster.nodes.map((n) => n.query("SELECT 1")));
       pair.push(performance.now() - t);
@@ -105,7 +106,7 @@ for (const release of ["8.4.10", "9.7.4", "26.7.0", "26.10.0"]) {
   if (process.platform === "linux") {
     const tmp = await mkdtemp(resolve(tmpdir(), "mylitedb-bench-"));
     const child = spawn(
-      resolve("bin/mylite-wire"),
+      resolve(executable || "bin/mylite-wire"),
       [resolve(tmp, "private"), version],
       { stdio: ["ignore", "pipe", "inherit"] },
     );

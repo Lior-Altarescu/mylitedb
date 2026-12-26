@@ -1672,7 +1672,7 @@ impl Database {
         ids: &History,
         origin: Option<(&str, u64, Option<&LoggedQuery>)>,
     ) -> Result<()> {
-        self.apply_image(image, ids, origin, None)
+        self.apply_image(image, ids, origin, None, None)
     }
 
     pub fn apply_seed(
@@ -1681,7 +1681,18 @@ impl Database {
         ids: &History,
         archive: Option<serde_json::Value>,
     ) -> Result<()> {
-        self.apply_image(image, ids, None, archive)
+        self.apply_image(image, ids, None, archive, None)
+    }
+
+    pub fn apply_cluster_seed(
+        &mut self,
+        image: &Self,
+        ids: &History,
+        archive: Option<Value>,
+        mut select: impl FnMut(bool) -> Result<()>,
+    ) -> Result<()> {
+        require(self.table_store.is_some(), "Missing cluster node store")?;
+        self.apply_image(image, ids, None, archive, Some(&mut select))
     }
 
     fn apply_image(
@@ -1690,6 +1701,7 @@ impl Database {
         ids: &History,
         origin: Option<(&str, u64, Option<&LoggedQuery>)>,
         archive: Option<serde_json::Value>,
+        select: Option<&mut dyn FnMut(bool) -> Result<()>>,
     ) -> Result<()> {
         let session = self.shared.as_ref().ok_or("server requires a hub")?;
         let mut hub = session.hub.borrow_mut();
@@ -1699,16 +1711,22 @@ impl Database {
             let mut local = image.fork();
             local.server = self.server.fork();
             local.replicate_accounts(image);
-            let prepared = match (&hub.encoder, origin) {
-                (Some(encode), Some((sid, seq, ddl))) => Some(encode(&local, ids, sid, seq, ddl)?),
-                _ => archive.map(|archive| PreparedLog {
-                    archive,
-                    publish: Box::new(|| {}),
-                }),
-            };
             // A full replacement invalidates this target's import cursors.
             let _reset = origin.is_none().then(|| self.stage_reseed());
-            local.save_commit(store, ids, prepared)?;
+            if select.is_some() {
+                local.save_snapshot(store, ids, archive, select)?;
+            } else {
+                let prepared = match (&hub.encoder, origin) {
+                    (Some(encode), Some((sid, seq, ddl))) => {
+                        Some(encode(&local, ids, sid, seq, ddl)?)
+                    }
+                    _ => archive.map(|archive| PreparedLog {
+                        archive,
+                        publish: Box::new(|| {}),
+                    }),
+                };
+                local.save_commit(store, ids, prepared)?;
+            }
         }
         hub.committed.tables = image.tables.clone();
         hub.committed.row_log = image.row_log.clone();

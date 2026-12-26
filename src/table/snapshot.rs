@@ -36,6 +36,7 @@ impl CheckpointDraft {
 
 pub(crate) struct TableStore {
     file: Store,
+    alternate: std::cell::Cell<bool>,
     checkpoints: RefCell<Checkpoints>,
     pending: RefCell<Option<Checkpoints>>,
     archive: std::cell::RefCell<Value>,
@@ -59,6 +60,13 @@ fn new_uuid() -> Result<String> {
 }
 
 const FILE: &str = "mylitedb-tables-v1.json";
+fn snapshot_file(alternate: bool) -> &'static str {
+    if alternate {
+        "mylitedb-tables-alt-v1.json"
+    } else {
+        FILE
+    }
+}
 const LIMIT: usize = 64 * 1024 * 1024;
 const INVALID: &str = "Invalid table snapshot";
 const UNSUPPORTED: &str = "1235 42000 Unsupported object in persistent table mode";
@@ -221,12 +229,27 @@ impl Database {
     }
 
     pub(crate) fn save_tables(&self, store: &TableStore, ids: &History) -> Result<()> {
+        self.save_snapshot(store, ids, None, None)
+    }
+
+    pub(crate) fn save_snapshot(
+        &self,
+        store: &TableStore,
+        ids: &History,
+        seed_archive: Option<Value>,
+        select: Option<&mut dyn FnMut(bool) -> Result<()>>,
+    ) -> Result<()> {
         let mut image = self.data_image()?;
         // When capture is disabled, keep only the next filename once the
         // saved log no longer describes the committed history.
         let executed = ids.text();
         let archive = store.archive.borrow();
-        let saved = if archive.is_null() || archive["executed"] == executed {
+        let saved = if let Some(seed) = seed_archive {
+            seed
+        } else if select.is_some() && !archive.is_null() {
+            // An old archive is invalid after reseed even for equal GTIDs.
+            json!({"next":archive["next"]})
+        } else if archive.is_null() || archive["executed"] == executed {
             archive.clone()
         } else {
             json!({"next":archive["next"]})
@@ -247,10 +270,22 @@ impl Database {
             data.len() <= LIMIT,
             "1114 HY000 Table snapshot exceeds 64 MiB",
         )?;
+        let current = store.alternate.get();
+        let slot = if select.is_some() { !current } else { current };
         store
             .file
-            .replace(FILE, data.as_bytes())
+            .replace(snapshot_file(slot), data.as_bytes())
             .map_err(|_| "1105 HY000 Failed to save table snapshot")?;
+        if let Some(select) = select {
+            // The atomic topology rename publishes the staged image and
+            // source together. A crash on either side leaves a usable slot.
+            if let Err(error) = select(slot) {
+                store.file.discard(snapshot_file(slot));
+                return Err(error);
+            }
+            store.alternate.set(slot);
+            store.file.discard(snapshot_file(current));
+        }
         // Keep the invalidation in memory too. A later reset can otherwise
         // recreate the same GTID interval for different rows.
         drop(archive);
@@ -462,8 +497,15 @@ impl Database {
     }
 
     pub fn open_table_store(&mut self, path: &str) -> io::Result<bool> {
+        self.open_table_slot(path, false)
+    }
+
+    pub fn open_table_slot(&mut self, path: &str, alternate: bool) -> io::Result<bool> {
         let file = Store::open(path, "tables")?;
-        let data = file.read(FILE, LIMIT)?;
+        let data = file.read(snapshot_file(alternate), LIMIT)?;
+        if data.is_none() && file.read(snapshot_file(!alternate), LIMIT)?.is_some() {
+            return Err(io::Error::other("Missing active table snapshot"));
+        }
         let saved = match &data {
             Some(bytes) => self
                 .restore_tables(bytes)
@@ -491,6 +533,7 @@ impl Database {
         };
         self.table_store = Some(Rc::new(TableStore {
             file,
+            alternate: alternate.into(),
             uuid,
             ids: ids.into(),
             archive: archive.into(),

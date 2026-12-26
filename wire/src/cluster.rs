@@ -679,15 +679,37 @@ impl Cluster {
             if self.0.get(id).ok_or("Invalid replica")?.online {
                 return Err("Take the replica offline before replacing its data".into());
             }
-            self.0[id].db.apply_commit_with_history(&image, &ids)?;
-            self.persist_links(|t| {
-                t.links[id].follow(Some(src));
-                t.links[id].first.delay = Duration::ZERO;
-            })?;
-            let n = &mut self.0[id];
-            if n.db.has_table_store() {
-                n.restored = ids.clone();
+            // Downstream relay cursors still refer to the old source log.
+            // Replacing it could orphan transactions and prevent reopening.
+            if self.1.is_some()
+                && self.0.iter().any(|node| {
+                    node.channels().any(|c| {
+                        c.source == Some(id)
+                            && (!c.relay.is_empty() || c.applied(node) < c.received)
+                    })
+                })
+            {
+                return Err(
+                    "Apply or reset pending downstream relay transactions before reseeding".into(),
+                );
             }
+            let n = &mut self.0[id];
+            let mut binlog = n.binlog.borrow().clone();
+            binlog.reset(&image, 1, ids.text(), base + log.len());
+            if let Some(storage) = &mut self.1 {
+                n.db.apply_cluster_seed(&image, &ids, binlog.archive(&ids), |alternate| {
+                    storage.update(|t| {
+                        let link = &mut t.links[id];
+                        link.alternate = alternate;
+                        link.follow(Some(src));
+                        link.first.delay = Duration::ZERO;
+                    })
+                })?;
+                n.restored = ids.clone();
+            } else {
+                n.db.apply_commit_with_history(&image, &ids)?;
+            }
+            *n.binlog.borrow_mut() = binlog;
             n.recovery_group = recovery_group;
             n.projection = source_projection;
             n.checkpoints.clear();
@@ -705,12 +727,8 @@ impl Cluster {
             n.ids = ids;
             n.base = base;
             n.log = log;
-            n.binlog
-                .borrow_mut()
-                .reset(&n.db, 1, n.executed(), n.position());
-            if n.db.has_table_store() {
-                n.binlog.borrow().save(&n.db, &n.ids)?;
-            }
+            n.link.read_coord = None;
+            n.link.exec_coord = None;
             n.link.received = n.position();
             n.link.received_set.clear();
             n.link.delay = Duration::ZERO;

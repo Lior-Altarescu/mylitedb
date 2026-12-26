@@ -77,6 +77,11 @@ impl Store {
         }
         self.replace(FILE, &data)
     }
+    pub(crate) fn discard(&self, name: &str) {
+        // The topology already selects the other snapshot. Cleanup is
+        // optional and a failed unlink must not roll back the commit.
+        let _ = fs::remove_file(self.dir.join(name));
+    }
     pub(crate) fn replace(&self, name: &str, data: &[u8]) -> io::Result<()> {
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce)

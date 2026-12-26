@@ -1541,3 +1541,153 @@ test("reapplying a table filter before recovery excludes the queued CREATE and i
     assert.deepEqual(await r.query("SELECT * FROM keep_queue"),[{id:2}]);
   },opts);
 });
+
+test("failed cluster reseed leaves the previous data, log and source in place", async t => {
+  const {mkdir,readFile,rename,rmdir}=await import("node:fs/promises");
+  const {join}=await import("node:path");
+  const clusterDir=await clusterDirectory(t);
+  const opts={executable,clusterDir,binlog:true,nodes:[{alias:"west"},{alias:"target"}]};
+  const topology=join(clusterDir,"mylitedb-cluster-v1.json");
+  const data=join(clusterDir,"node-1","mylitedb-tables-v1.json");
+  const staged=join(clusterDir,"node-1","mylitedb-tables-alt-v1.json");
+  const read="SELECT id FROM seed_test ORDER BY id";
+  await withCluster(async cluster=>{
+    const [primary,r]=cluster.nodes;
+    await primary.query("CREATE TABLE seed_test(id INT PRIMARY KEY)");
+    await primary.query("INSERT INTO seed_test VALUES(1)");
+    await r.query("STOP REPLICA");
+    await r.query("RESET REPLICA ALL");
+    await r.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST='west', SOURCE_AUTO_POSITION=1 FOR CHANNEL 'original'");
+    await primary.query("INSERT INTO seed_test VALUES(2)");
+    const [before]=await r.query("SHOW BINARY LOG STATUS");
+    await r.crash();
+    const original=await readFile(data);
+    await mkdir(staged);
+    try {
+      await assert.rejects(cluster.reseed(0),/Failed to save table snapshot/);
+    } finally { await rmdir(staged); }
+    await rename(topology,topology+".save");
+    await mkdir(topology);
+    try {
+      await assert.rejects(cluster.reseed(0),/Failed to save cluster topology/);
+    } finally {
+      await rmdir(topology);
+      await rename(topology+".save",topology);
+    }
+    assert.deepEqual(await readFile(data),original);
+    await assert.rejects(readFile(staged),{code:"ENOENT"});
+    await r.restart();
+    assert.deepEqual(await r.query(read),[{id:1}]);
+    assert.deepEqual((await r.query("SHOW BINARY LOG STATUS"))[0],before);
+    assert.equal((await r.query("SHOW REPLICA STATUS"))[0].Channel_Name,"original");
+  },opts);
+  await withCluster(async ({replicas:[r]})=>{
+    assert.deepEqual(await r.query(read),[{id:1}]);
+    const [state]=await r.query("SHOW REPLICA STATUS");
+    assert.equal(state.Channel_Name,"original");
+    assert.equal(state.Replica_IO_Running,"No");
+  },opts);
+});
+
+test("clusterDir uses only the snapshot selected by the reseed topology after a crash",async t=>{
+  const {readFile,writeFile,rename}=await import("node:fs/promises");
+  const {join}=await import("node:path");
+  const clusterDir=await clusterDirectory(t);
+  const opts={executable,clusterDir,binlog:true,replicas:1};
+  const data=join(clusterDir,"node-1","mylitedb-tables-v1.json");
+  const alternate=join(clusterDir,"node-1","mylitedb-tables-alt-v1.json");
+  const read="SELECT id FROM seed_slots ORDER BY id";
+  let previous;
+  await withCluster(async cluster=>{
+    const [primary,r]=cluster.nodes;
+    await primary.query("CREATE TABLE seed_slots(id INT PRIMARY KEY)");
+    await r.query("STOP REPLICA");
+    await primary.query("INSERT INTO seed_slots VALUES(1)");
+    await r.crash();
+    previous=await readFile(data);
+    await cluster.reseed(0);
+    process.kill(primary.pid,"SIGKILL");
+  },opts);
+  // Simulate exiting after switching the topology but before cleanup.
+  await writeFile(data,previous);
+  await withCluster(async cluster=>{
+    const [primary,r]=cluster.nodes;
+    assert.deepEqual(await r.query(read),[{id:1}]);
+    await primary.query("INSERT INTO seed_slots VALUES(2)");
+    assert.deepEqual(await r.query(read),[{id:1},{id:2}]);
+    const [status]=await r.query("SHOW BINARY LOG STATUS");
+    const events=await r.query("SHOW BINLOG EVENTS IN ?",[status.File]);
+    assert.equal(events.filter(e=>e.Event_type==="Write_rows").length,1);
+    await r.crash();
+    await primary.query("INSERT INTO seed_slots VALUES(3)");
+    await cluster.reseed(0);
+  },opts);
+  // Simulate an interrupted third reseed, before switching the topology.
+  await writeFile(alternate,previous);
+  await rename(data,data+".away");
+  await assert.rejects(withCluster(async()=>{},opts),/Missing active table snapshot/);
+  await rename(data+".away",data);
+  await withCluster(async ({primary,replicas:[r]})=>{
+    assert.deepEqual(await r.query(read),[{id:1},{id:2},{id:3}]);
+    await primary.query("INSERT INTO seed_slots VALUES(4)");
+    assert.deepEqual(await r.query(read),await primary.query(read));
+  },opts);
+});
+
+for (const version of ["8.4","9.7","26.7","26.10"]) {
+  test(version+" reseed keeps replica identity and publishes accounts and GTIDs before promotion",async t=>{
+    const opts={executable,clusterDir:await clusterDirectory(t),version,replicas:1,binlog:true,binlogAccounts:true};
+    let uuid;
+    await withCluster(async cluster=>{
+      const [primary,r]=cluster.nodes;
+      uuid=(await r.query("SELECT @@server_uuid AS id"))[0].id;
+      await r.query("STOP REPLICA");
+      await primary.query("CREATE TABLE new_seed(id INT PRIMARY KEY)");
+      await primary.query("INSERT INTO new_seed VALUES(3)");
+      await primary.query("CREATE USER 'seed_reader'@'%' IDENTIFIED BY 'fixture'");
+      await primary.query("GRANT SELECT ON ddl_test.* TO 'seed_reader'@'%'");
+      await r.crash();
+      await cluster.reseed(0);
+    },opts);
+    await withCluster(async cluster=>{
+      const [primary,r]=cluster.nodes;
+      assert.equal((await r.query("SELECT @@server_uuid AS id"))[0].id,uuid);
+      const executed=async node=>(await node.query("SHOW BINARY LOG STATUS"))[0].Executed_Gtid_Set;
+      assert.equal(await executed(r),await executed(primary));
+      const reader=await r.connect({user:"seed_reader",password:"fixture"});
+      try {assert.deepEqual((await reader.query("SELECT * FROM new_seed"))[0],[{id:3}]);}
+      finally {await reader.end();}
+      await cluster.promote(0);
+      await r.query("INSERT INTO new_seed VALUES(4)");
+      assert.deepEqual(await primary.query("SELECT * FROM new_seed ORDER BY id"),[{id:3},{id:4}]);
+    },opts);
+    await withCluster(async cluster=>{
+      assert.equal(cluster.primary,cluster.nodes[1]);
+      assert.deepEqual(await cluster.primary.query("SELECT * FROM new_seed ORDER BY id"),[{id:3},{id:4}]);
+    },opts);
+  });
+}
+
+test("reseed cannot orphan a downstream relay that still needs the old source log",async t=>{
+  const opts={executable,clusterDir:await clusterDirectory(t),
+    nodes:[{alias:"primary"},{alias:"middle"},{alias:"leaf"}]};
+  await withCluster(async cluster=>{
+    const [,middle,leaf]=cluster.nodes;
+    for(const node of [middle,leaf]){
+      await node.query("STOP REPLICA");
+      await node.query("RESET REPLICA ALL");
+    }
+    await middle.query("SET GLOBAL read_only=0");
+    await leaf.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST='middle', SOURCE_AUTO_POSITION=1");
+    await leaf.query("START REPLICA");
+    await middle.query("CREATE TABLE relay_only(id INT PRIMARY KEY)");
+    await leaf.query("STOP REPLICA SQL_THREAD");
+    await middle.query("INSERT INTO relay_only VALUES(1)");
+    await middle.crash();
+    await assert.rejects(cluster.reseed(0),/pending downstream relay/);
+  },opts);
+  await withCluster(async ({nodes:[,,leaf]})=>{
+    await leaf.query("START REPLICA SQL_THREAD");
+    assert.deepEqual(await leaf.query("SELECT * FROM relay_only"),[{id:1}]);
+  },opts);
+});

@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Link {
     pub uuid: String,
+    #[serde(default)]
+    pub alternate: bool,
     pub read_only: bool,
     // Keep the original channel fields at the top level for older snapshots.
     #[serde(flatten)]
@@ -156,7 +158,12 @@ impl Storage {
     }
     pub(crate) fn load_node(&self, index: usize, db: &mut Database) -> io::Result<()> {
         let path = self.store.node_dir(index)?;
-        let exists = db.open_table_store(&path)?;
+        let alternate = self
+            .topology
+            .links
+            .get(index)
+            .is_some_and(|link| link.alternate);
+        let exists = db.open_table_slot(&path, alternate)?;
         if exists != self.restored()
             || exists
                 && db.node_identity().map_err(io::Error::other)?.0
@@ -195,6 +202,7 @@ impl Storage {
                 .enumerate()
                 .map(|(i, n)| Link {
                     uuid: n.uuid.clone(),
+                    alternate: false,
                     first: SavedChannel::capture(&n.link),
                     extra: vec![],
                     read_only: i != 0 && !(dual && i == 1),
@@ -207,16 +215,22 @@ impl Storage {
         Ok(primary)
     }
 }
+impl Storage {
+    pub(super) fn update(&mut self, change: impl FnOnce(&mut Topology)) -> Result<()> {
+        let mut next = self.topology.clone();
+        change(&mut next);
+        self.store
+            .save(&json!(next))
+            .map_err(|_| "1105 HY000 Failed to save cluster topology")?;
+        self.topology = next;
+        Ok(())
+    }
+}
+
 impl Cluster {
     pub(super) fn persist_links(&mut self, change: impl FnOnce(&mut Topology)) -> Result<()> {
         if let Some(storage) = &mut self.1 {
-            let mut next = storage.topology.clone();
-            change(&mut next);
-            storage
-                .store
-                .save(&json!(next))
-                .map_err(|_| "1105 HY000 Failed to save cluster topology")?;
-            storage.topology = next;
+            storage.update(change)?;
         }
         Ok(())
     }

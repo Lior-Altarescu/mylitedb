@@ -691,7 +691,7 @@ impl Database {
         let group = s.group.as_ref().ok_or(CONFIG)?;
         require(!group.online, RUNNING)?;
         require(
-            s.replication.is_none()
+            s.replication.is_empty()
                 && s.vars["group_replication_bootstrap_group"] == Num(1)
                 && matches!(s.vars["group_replication_group_name"], Text(_)),
             CONFIG,

@@ -160,6 +160,21 @@ async function run(primary, replica, configureChannel) {
       table + " WHERE CHANNEL_NAME='east'"));
   }
   await replica("STOP REPLICA FOR CHANNEL 'east'");
+  // Keep both receivers stopped. MySQL permits separate configurations for
+  // the same endpoint, but an unqualified CHANGE is ambiguous.
+  const [{ Source_Port }] = await replica("SHOW REPLICA STATUS FOR CHANNEL 'east'");
+  await replica("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=" +
+    Number(Source_Port) + ", SOURCE_DELAY=7 FOR CHANNEL 'West'");
+  result.push((await replica("SHOW REPLICA STATUS")).map(r => [r.Channel_Name, r.SQL_Delay]).sort());
+  const delays = () => replica("SELECT CHANNEL_NAME, DESIRED_DELAY FROM performance_schema.replication_applier_configuration ORDER BY CHANNEL_NAME");
+  result.push(await delays());
+  await assert.rejects(replica("CHANGE REPLICATION SOURCE TO SOURCE_DELAY=1"), {errno:3079, sqlState:"HY000"});
+  await replica("STOP REPLICA");
+  result.push((await replica("SHOW WARNINGS")).map(row => row.Message).sort());
+  await replica("RESET REPLICA");
+  result.push(await delays());
+  await replica("RESET REPLICA ALL FOR CHANNEL 'west'");
+  result.push(await delays());
   // Purge a transaction while the receiver is offline. A replica that
   // requested automatic positioning must report the missing history.
   await primary("INSERT INTO sample.t VALUES(7)");

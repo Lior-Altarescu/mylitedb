@@ -94,11 +94,11 @@ impl Storage {
     pub(crate) fn install(mut self, cluster: &mut Cluster, dual: bool) -> io::Result<usize> {
         if self.restored() {
             for (node, link) in cluster.0.iter_mut().zip(&self.topology.links) {
-                node.source = link.source;
-                node.options = link.options.clone();
-                node.delay = link.delay;
-                node.receiver = link.receiver;
-                node.running = link.running;
+                node.link.source = link.source;
+                node.link.options = link.options.clone();
+                node.link.delay = link.delay;
+                node.link.receiver = link.receiver;
+                node.link.running = link.running;
                 node.db.set_replica_role(link.read_only);
             }
         } else {
@@ -108,11 +108,11 @@ impl Storage {
                 .enumerate()
                 .map(|(i, n)| Link {
                     uuid: n.uuid.clone(),
-                    source: n.source,
-                    options: n.options.clone(),
-                    delay: n.delay,
-                    receiver: n.receiver,
-                    running: n.running && n.until.is_none(),
+                    source: n.link.source,
+                    options: n.link.options.clone(),
+                    delay: n.link.delay,
+                    receiver: n.link.receiver,
+                    running: n.link.running && n.link.until.is_none(),
                     read_only: i != 0 && !(dual && i == 1),
                 })
                 .collect();

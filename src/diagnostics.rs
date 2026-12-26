@@ -72,7 +72,7 @@ impl Database {
         Ok(())
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn replication_diagnostics(&mut self, note: Option<(u16, String)>) {
+    pub fn replication_diagnostics(&mut self, note: impl IntoIterator<Item = (u16, String)>) {
         self.warnings.clear();
         self.has_error = false;
         self.warnings.extend(note);

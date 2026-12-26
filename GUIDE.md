@@ -728,7 +728,22 @@ try {
 
 For a cluster, pass `nodes: [{ alias: "primary" }, { alias: "replica", advertisedPort: 3307 }]` in primary-first order. Aliases must be unique within the process. The default advertised port for an alias is 3306. Use `getHost()` and `advertisedPort` for replication identity, and `connectionOptions` for the actual loopback socket. Without an alias, use `127.0.0.1` and the mapped port. Only registered nodes can be sources. Inspect `SHOW REPLICAS` and `SHOW REPLICA STATUS` for the resulting topology.
 
-A node can follow one channel at a time. To name a channel on an unconfigured replica, append `FOR CHANNEL 'east'` to `CHANGE REPLICATION SOURCE TO`. Use the same suffix on `START REPLICA`, `STOP REPLICA`, `SHOW REPLICA STATUS` and `RESET REPLICA`. Names are case insensitive for ASCII. The empty name selects the default channel. To replace the default channel on a preconfigured cluster replica, first run `STOP REPLICA` and `RESET REPLICA ALL`. Plain `RESET REPLICA` keeps the source and clears the delay. Neither reset removes replicated tables.
+To name a replication channel, append `FOR CHANNEL 'east'` to `CHANGE REPLICATION SOURCE TO`. Use the same suffix on `START REPLICA`, `STOP REPLICA`, `SHOW REPLICA STATUS` and `RESET REPLICA`. Names are case insensitive for ASCII. The empty name selects the default channel. To replace the default channel on a preconfigured cluster replica, first run `STOP REPLICA` and `RESET REPLICA ALL`. Plain `RESET REPLICA` keeps the source and clears the delay. Neither reset removes replicated tables.
+
+For a fresh in-memory cluster with aliases `east`, `west` and `target`, run `STOP REPLICA` and `RESET REPLICA ALL` on both replicas. Run `SET GLOBAL read_only=0` on `west` so it can accept its own writes. Before creating tables on either source, run the following on `target`.
+
+```sql
+CHANGE REPLICATION SOURCE TO SOURCE_HOST='east', SOURCE_AUTO_POSITION=1 FOR CHANNEL 'east';
+CHANGE REPLICATION SOURCE TO SOURCE_HOST='west', SOURCE_AUTO_POSITION=1 FOR CHANNEL 'west';
+START REPLICA;
+STOP REPLICA SQL_THREAD FOR CHANNEL 'east';
+SHOW REPLICA STATUS;
+START REPLICA SQL_THREAD FOR CHANNEL 'east';
+```
+
+Each channel tracks received and applied transactions separately. Use different tables on the two sources. An incompatible change stops that channel’s applier. A GTID received twice is applied once. Unqualified start, stop and reset commands apply to all channels. Specify a channel when changing a source.
+
+Multi-source replication requires a shared starting history. A new source with transactions missing on the target is rejected. Reset all multi-source channels before promoting a node or resetting binary logs. Clusters using `clusterDir` support one channel per replica.
 
 Read `performance_schema.replication_connection_configuration` for the source host, port, user, retry settings and heartbeat interval. Read `performance_schema.replication_applier_configuration` for the delay. A new channel defaults its heartbeat interval to half of `@@global.replica_net_timeout`. Use `SOURCE_CONNECT_RETRY`, `SOURCE_RETRY_COUNT` and `SOURCE_HEARTBEAT_PERIOD` to change the reported settings. Plain `RESET REPLICA` retains these settings.
 

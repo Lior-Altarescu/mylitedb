@@ -99,7 +99,7 @@ The [definer lifecycle comparison](../differential/definer-lifecycle.mjs) checks
 
 ## Phase 83
 
-[GTID stop conditions](../binlog.test.mjs) support START REPLICA with SQL_BEFORE_GTIDS or SQL_AFTER_GTIDS, including SQL_THREAD and FOR CHANNEL. The applier stops before a matching transaction or after the full requested set has executed. The receiver can continue. A bounded run requires retained transaction history and reopens with its SQL thread stopped in a durable cluster. File-position UNTIL and simultaneous channels remain open.
+[GTID stop conditions](../binlog.test.mjs) support START REPLICA with SQL_BEFORE_GTIDS or SQL_AFTER_GTIDS, including SQL_THREAD and FOR CHANNEL. The applier stops before a matching transaction or after the full requested set has executed. The receiver can continue. A bounded run requires retained transaction history and reopens with its SQL thread stopped in a durable cluster. File-position UNTIL remains open.
 
 A [three-server regression](../replication.test.mjs) compares exact `UUID()` and `UUID_SHORT()` values through two replication hops. It covers initial synchronization, new rows with expression defaults and an update that replaces both identifiers.
 
@@ -109,13 +109,15 @@ The [replication privilege matrix](../differential/replication-privileges.mjs) c
 
 All four releases matched the channel observations in the two-server test, including connection and applier configuration before and after resets, warnings 1703 and 1704 for heartbeat intervals, and removal of both configuration rows. The test separately checks errors 1624 and 1729 for excessive heartbeat and delay values. Each runner checks the reported port against its own source port before comparing rows.
 
-Each replica currently supports one configured source. Adding a second simultaneous channel returns 1235. Multiple independent relay logs, filters, recovery after restart and receiving external streams remain open. The local cluster applies committed images and its positions are simulated.
+[In-memory multi-source replication](../wire/src/cluster/channels.rs) tracks a source image, receiver, applier, delay and GTID stop condition per channel. [Native tests](../replication.test.mjs) cover independent tables, paused receivers and appliers, duplicate GTIDs, conflict isolation and removing one source while another continues. The two-server comparison checks simultaneous named channels, error 3079 for ambiguous changes, per-channel stop notes and reset behavior.
+
+Adding a source requires its history to be present on the target. Independent durable relay logs, replication filters, multi-source restart recovery and receiving external streams via SQL remain open. Durable clusters accept a single source per replica. Local positions are simulated.
 
 ## Phase 84
 
 The [row importer](../binlog-import.mjs) decodes ENUM ordinals and SET masks up to 64 members. Matching member order is required on both ends. The [migration parser](../binlog-ddl.mjs) accepts simple ENUM and SET declarations, grouped column additions, multiple ADD clauses, named prefix indexes and invisible indexes. The importer rejects unrecognized statement forms and requires an explicit DDL schema.
 
-[Binary log comparisons](../differential/binlog.mjs) cover file listing, initial positions, reset numbering, event pagination, rotation, rollback, purging and GTID retention. The two-server test matched 58 observations on each of the four releases, including GTID stop boundaries and receiver error 13114 after a missed transaction is purged. [Native tests](../binlog.test.mjs) distinguish already retrieved transactions from missing history and check separate grants for listing, reading, rotating and purging logs.
+[Binary log comparisons](../differential/binlog.mjs) cover file listing, initial positions, reset numbering, event pagination, rotation, rollback, purging and GTID retention. The two-server test matched 63 observations on each of the four releases, including GTID stop boundaries and receiver error 13114 after a missed transaction is purged. [Native tests](../binlog.test.mjs) distinguish already retrieved transactions from missing history and check separate grants for listing, reading, rotating and purging logs.
 
 The SQL file index stores compact ranges of transaction IDs independently of snapshot reclamation. Format, previous GTID and rotation metadata follow the tested profiles. By default each committed transaction contributes only a GTID entry.
 
@@ -147,7 +149,7 @@ The [GTID wait fixture](../differential/gtid-waits.mjs) checks process state, qu
 
 [Per-thread monitoring](../differential/threads.mjs) compares a worker and a separate monitoring account. The monitor can read `performance_schema.threads`, `variables_by_thread` and `status_by_thread` with the corresponding table grants. Tests on 8.4.10, 9.7.4, 26.7.0 and 26.10.0 check thread lookup, session changes, reset, question counts, TLS status fields and privilege revocation. [Native tests](../connect-attributes.test.mjs) check GTID ownership, rollback and disconnect cleanup. MyLiteDB reuses the connection ID as the foreground thread ID. Use `PS_CURRENT_THREAD_ID()` or `PS_THREAD_ID(connection_id)` for portable lookup. The simulator exposes a subset of session variables and three status fields. Background threads, the remaining counters and general expression support for the lookup functions remain open.
 
-The [replication configuration tables](../src/admin/replication.rs) report the active channel’s source, user, positioning mode, retry settings, heartbeat and delay. The default `SSL_ALLOWED` value is `NO` on 8.4 and `YES` on the three newer profiles. The 26.x profiles include applier version, worker count and event memory limit. Retry, heartbeat and transport options are metadata in the in-process simulator. No networking or worker pool is implied.
+The [replication configuration tables](../src/admin/replication.rs) report each channel’s source, user, positioning mode, retry settings, heartbeat and delay. The default `SSL_ALLOWED` value is `NO` on 8.4 and `YES` on the three newer profiles. The 26.x profiles include applier version, worker count and event memory limit. Retry, heartbeat and transport options are metadata in the in-process simulator. No networking or worker pool is implied.
 
 The server negotiates `CLIENT_CONNECT_ATTRS` and records complete pairs within the first 512 bytes of each connection's attribute block. `performance_schema.session_account_connect_attrs` lists sessions owned by the caller's account. `performance_schema.session_connect_attrs` requires SELECT access and lists all visible sessions on that node. Live comparisons cover account filtering, zero-based positions, names, values and empty values returned as SQL NULL. The buffer size is fixed. The columns catalog reports maximum character and byte lengths for character, text, binary and BLOB types. Additional instrumentation tables and counters remain open.
 

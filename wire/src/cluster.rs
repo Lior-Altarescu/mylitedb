@@ -1,3 +1,4 @@
+mod channels;
 mod group;
 mod purged;
 pub(crate) mod topology;
@@ -15,6 +16,7 @@ use std::{
 };
 
 // Histories share immutable entries. Only the unacknowledged suffix needs images.
+#[derive(Clone)]
 enum Until {
     Before(History),
     After(History),
@@ -31,7 +33,25 @@ struct Projection {
     physical: Database,
     published: Result<Database>,
 }
+#[derive(Default)]
+struct Channel {
+    cursor: Option<(usize, Database)>,
+    read_coord: Option<binlog::Coordinate>,
+    exec_coord: Option<binlog::Coordinate>,
+    source: Option<usize>,
+    options: SourceOptions,
+    running: bool,
+    until: Option<Until>,
+    receiver: bool,
+    received: usize,
+    received_set: String,
+    error: Option<String>,
+    io_error: Option<&'static str>,
+    delay: Duration,
+}
 pub struct Node {
+    link: Channel,
+    extra: Vec<Channel>,
     projection: Option<Box<Projection>>,
     pub db: Database,
     pub port: u16,
@@ -45,8 +65,6 @@ pub struct Node {
     pub binlog: Rc<std::cell::RefCell<binlog::Binlog>>,
     pub checkpoints: HashMap<String, Value>,
     pub registered: BTreeMap<u32, std::rc::Weak<Value>>,
-    read_coord: Option<binlog::Coordinate>,
-    exec_coord: Option<binlog::Coordinate>,
     base: usize,
     ids: History,
     restored: History,
@@ -55,16 +73,6 @@ pub struct Node {
     group_primary: Option<usize>,
     group_resume: Option<usize>,
     group_retry: Option<group::Rejoin>,
-    source: Option<usize>,
-    options: SourceOptions,
-    running: bool,
-    until: Option<Until>,
-    receiver: bool,
-    received: usize,
-    received_set: String,
-    error: Option<String>,
-    io_error: Option<&'static str>,
-    delay: Duration,
     next_event_check: Instant,
     pub online: bool,
     isolated: bool,
@@ -109,29 +117,33 @@ impl Node {
             removed: false,
             listener: None,
             uuid,
-            source,
-            options: SourceOptions {
-                auto_position: source.is_some(),
-                ..Default::default()
+            extra: vec![],
+            link: Channel {
+                cursor: None,
+                source,
+                options: SourceOptions {
+                    auto_position: source.is_some(),
+                    ..Default::default()
+                },
+                running: source.is_some(),
+                until: None,
+                receiver: source.is_some(),
+                received: 4,
+                received_set: String::new(),
+                read_coord: None,
+                exec_coord: None,
+                error: None,
+                io_error: None,
+                delay: Duration::ZERO,
             },
-            running: source.is_some(),
-            until: None,
-            receiver: source.is_some(),
-            received: 4,
-            received_set: String::new(),
             base: 4,
             log: VecDeque::new(),
             registered: BTreeMap::new(),
             checkpoints,
             binlog,
-            read_coord: None,
-            exec_coord: None,
             restored: ids.clone(),
             recovery_group: 0,
             ids,
-            error: None,
-            io_error: None,
-            delay: Duration::ZERO,
             next_event_check: Instant::now(),
             online: true,
             isolated: false,
@@ -231,7 +243,7 @@ impl Node {
         Ok(())
     }
     fn connected(&self, source: &Self) -> bool {
-        self.online && source.online && self.receiver && !self.isolated && !source.isolated
+        self.link.connected(self, source)
     }
 }
 pub struct Cluster(pub Vec<Node>, pub Option<topology::Storage>);
@@ -359,7 +371,11 @@ impl Cluster {
         for _ in 0..self.0.len() {
             let mut progress = false;
             for i in 0..self.0.len() {
-                let Some(src) = self.0[i].source else {
+                if self.0[i].link.cursor.is_some() {
+                    progress |= self.drain_channels(i);
+                    continue;
+                }
+                let Some(src) = self.0[i].link.source else {
                     continue;
                 };
                 if !self.0[i].online {
@@ -369,49 +385,49 @@ impl Cluster {
                     && (self.0[src]
                         .binlog
                         .borrow()
-                        .missing_history(self.0[i].received)
+                        .missing_history(self.0[i].link.received)
                         || !self.0[src].restored.subset(&self.0[i].ids))
                 {
                     // Do not recover purged events from the simulator's snapshots.
                     // Previously received events may still be applied locally.
-                    self.0[i].receiver = false;
-                    self.0[i].io_error = Some("The source has purged binary logs containing GTIDs that the replica requires.");
+                    self.0[i].link.receiver = false;
+                    self.0[i].link.io_error = Some("The source has purged binary logs containing GTIDs that the replica requires.");
                 }
                 if self.0[i].connected(&self.0[src]) {
                     let coord = self.0[src]
                         .binlog
                         .borrow()
                         .coordinate(self.0[src].position());
-                    self.0[i].read_coord = Some(coord);
-                    self.0[i].received = self.0[src].position();
-                    self.0[i].received_set = self.0[src].executed();
+                    self.0[i].link.read_coord = Some(coord);
+                    self.0[i].link.received = self.0[src].position();
+                    self.0[i].link.received_set = self.0[src].executed();
                 }
                 let n = &self.0[i];
-                if !n.running {
+                if !n.link.running {
                     continue;
                 }
-                if matches!(&n.until, Some(Until::After(set)) if set.subset(&n.ids)) {
-                    self.0[i].running = false;
+                if matches!(&n.link.until, Some(Until::After(set)) if set.subset(&n.ids)) {
+                    self.0[i].link.running = false;
                     continue;
                 }
                 let source = &self.0[src];
                 if !n.prefix(source) {
-                    if source.source == Some(i) && source.prefix(n) {
+                    if source.link.source == Some(i) && source.prefix(n) {
                         continue;
                     }
                     let n = &mut self.0[i];
-                    n.running = false;
-                    n.receiver = false;
-                    n.error = Some("Replica history diverged".into());
+                    n.link.running = false;
+                    n.link.receiver = false;
+                    n.link.error = Some("Replica history diverged".into());
                     continue;
                 }
                 // A standalone source may have compacted its history before
                 // this replica existed. Bootstrap it from the committed image.
                 if n.standalone && n.position() < source.base && n.connected(source) {
-                    if n.until.is_some() {
+                    if n.link.until.is_some() {
                         // An image cannot be applied partway through its history.
-                        self.0[i].running = false;
-                        self.0[i].error =
+                        self.0[i].link.running = false;
+                        self.0[i].link.error =
                             Some("UNTIL requires retained transaction history".into());
                         continue;
                     }
@@ -420,8 +436,8 @@ impl Cluster {
                     let position = source.position();
                     let n = &mut self.0[i];
                     if let Err(e) = image.and_then(|img| n.apply_image(&img, &ids, None)) {
-                        n.running = false;
-                        n.error = Some(e);
+                        n.link.running = false;
+                        n.link.error = Some(e);
                         continue;
                     }
                     n.checkpoints.clear();
@@ -433,7 +449,7 @@ impl Cluster {
                     n.log.clear();
                     progress = true;
                 }
-                while self.0[i].position() < self.0[i].received {
+                while self.0[i].position() < self.0[i].link.received {
                     let Some(event) = self.0[src]
                         .log
                         .get(self.0[i].position().saturating_sub(self.0[src].base))
@@ -442,22 +458,22 @@ impl Cluster {
                         break;
                     };
                     let n = &mut self.0[i];
-                    if matches!(&n.until, Some(Until::Before(set)) if set.covers(&event.origin, event.seq, event.seq))
+                    if matches!(&n.link.until, Some(Until::Before(set)) if set.covers(&event.origin, event.seq, event.seq))
                     {
-                        n.running = false;
+                        n.link.running = false;
                         break;
                     }
-                    if event.time.elapsed() < n.delay {
+                    if event.time.elapsed() < n.link.delay {
                         break;
                     }
                     if let Err(e) = n.apply_event(event) {
-                        n.running = false;
-                        n.error = Some(e);
+                        n.link.running = false;
+                        n.link.error = Some(e);
                         break;
                     }
                     progress = true;
-                    if matches!(&n.until, Some(Until::After(set)) if set.subset(&n.ids)) {
-                        n.running = false;
+                    if matches!(&n.link.until, Some(Until::After(set)) if set.subset(&n.ids)) {
+                        n.link.running = false;
                         break;
                     }
                 }
@@ -469,9 +485,13 @@ impl Cluster {
         // Receiver and applier can pause independently across file boundaries.
         for i in 0..self.0.len() {
             let n = &self.0[i];
-            if let Some(src) = n.source.filter(|_| n.running && n.online) {
-                self.0[i].exec_coord = if n.position() == n.received {
-                    n.read_coord
+            if let Some(src) = n
+                .link
+                .source
+                .filter(|_| n.link.cursor.is_none() && n.link.running && n.online)
+            {
+                self.0[i].link.exec_coord = if n.position() == n.link.received {
+                    n.link.read_coord
                 } else {
                     Some(self.0[src].binlog.borrow().coordinate(n.position()))
                 };
@@ -483,8 +503,9 @@ impl Cluster {
             let mut applied: Vec<_> = self.0.iter().map(Node::position).collect();
             let mut resume = BTreeMap::new();
             for n in &self.0 {
-                if let Some(src) = n.source {
-                    applied[src] = applied[src].min(n.position());
+                for c in n.channels() {
+                    let src = c.source.unwrap();
+                    applied[src] = applied[src].min(c.applied(n));
                 }
                 // Leave a bounded replay window for a cleanly stopped member.
                 if let Some(src) = n.group_resume {
@@ -524,19 +545,20 @@ impl Cluster {
             }
         }
         for n in &self.0 {
-            let status = n.source.map(|i| {
+            let status = n.channels().map(|c| {
+                let i = c.source.unwrap();
                 let source = &self.0[i];
                 ReplicationStatus {
-                    options: n.options.clone(),
+                    options: c.options.clone(),
                     host: source.host.clone(),
                     port: source.advertised_port,
                     uuid: source.uuid.clone(),
-                    delay: n.delay.as_secs(),
-                    receiver: n.connected(source),
-                    running: n.running,
-                    error: n.io_error.unwrap_or_default().into(),
-                    io_errno: if n.io_error.is_some() { 13114 } else { 0 },
-                    received: n.received_set.clone(),
+                    delay: c.delay.as_secs(),
+                    receiver: c.connected(n, source),
+                    running: c.running,
+                    error: c.io_error.unwrap_or_default().into(),
+                    io_errno: if c.io_error.is_some() { 13114 } else { 0 },
+                    received: c.received_set.clone(),
                 }
             });
             n.db.replication_status(status, n.executed(), n.binlog.borrow().purged());
@@ -546,7 +568,7 @@ impl Cluster {
         self.0.iter().any(|n| {
             n.online
                 && (n.group_retry.is_some()
-                    || (n.source.is_none() && n.db.event_scheduler_enabled()))
+                    || (n.link.source.is_none() && n.db.event_scheduler_enabled()))
         })
     }
     pub fn tick(&mut self) {
@@ -555,7 +577,7 @@ impl Cluster {
         for id in 0..self.0.len() {
             let node = &mut self.0[id];
             if !node.online
-                || node.source.is_some()
+                || node.link.source.is_some()
                 || node.next_event_check > now
                 || !node.db.event_scheduler_enabled()
             {
@@ -582,7 +604,7 @@ impl Cluster {
         if self
             .0
             .iter()
-            .any(|n| n.online && n.running && n.position() < n.received)
+            .any(|n| n.online && n.channels().any(|c| c.running && c.applied(n) < c.received))
         {
             self.drain()
         }
@@ -613,22 +635,15 @@ impl Cluster {
             n.online = false;
             n.group_resume = None;
             n.removed = true;
-            n.source = None;
+            n.link = Channel::default();
+            n.extra.clear();
             n.log.clear();
             n.ids.clear();
             n.restored.clear();
             n.checkpoints.clear();
             n.db = Database::new();
-            for child in self.0.iter_mut().filter(|n| n.source == Some(id)) {
-                child.running = false;
-                child.receiver = false;
-                child.source = None;
-                child.options = SourceOptions {
-                    auto_position: false,
-                    ..Default::default()
-                };
-                child.io_error = None;
-                child.error = Some("Source stopped".into());
+            for child in &mut self.0 {
+                child.retain_channels(|c| c.source != Some(id));
             }
             self.drain();
             return Ok(());
@@ -664,8 +679,10 @@ impl Cluster {
             n.projection = source_projection;
             n.checkpoints.clear();
             n.db.set_replica_role(true);
-            n.source = Some(src);
-            n.options = SourceOptions {
+            n.extra.clear();
+            n.link.cursor = None;
+            n.link.source = Some(src);
+            n.link.options = SourceOptions {
                 auto_position: true,
                 ..Default::default()
             };
@@ -678,15 +695,15 @@ impl Cluster {
             if n.db.has_table_store() {
                 n.binlog.borrow().save(&n.db, &n.ids)?;
             }
-            n.received = n.position();
-            n.received_set.clear();
-            n.delay = Duration::ZERO;
-            n.until = None;
-            n.running = true;
-            n.receiver = true;
+            n.link.received = n.position();
+            n.link.received_set.clear();
+            n.link.delay = Duration::ZERO;
+            n.link.until = None;
+            n.link.running = true;
+            n.link.receiver = true;
             n.isolated = false;
-            n.io_error = None;
-            n.error = None;
+            n.link.io_error = None;
+            n.link.error = None;
             self.drain();
             return Ok(());
         }
@@ -698,7 +715,7 @@ impl Cluster {
         }
         let n = self.0.get_mut(id).ok_or("Invalid node")?;
         match action {
-            "delay" if value <= 86400000 => n.delay = Duration::from_millis(value),
+            "delay" if value <= 86400000 => n.link.delay = Duration::from_millis(value),
             "isolate" => n.isolated = true,
             "heal" => {
                 if n.isolated {
@@ -719,6 +736,9 @@ impl Cluster {
         Ok(())
     }
     fn promote(&mut self, id: usize) -> Result<()> {
+        if self.0.iter().any(|n| n.link.cursor.is_some()) {
+            return Err("1235 42000 Reset multi-source channels before promotion".into());
+        }
         let target = self.0.get(id).ok_or("Invalid target")?;
         if !target.online || target.isolated {
             return Err("Target unavailable".into());
@@ -734,22 +754,22 @@ impl Cluster {
             }
         })?;
         for (i, n) in self.0.iter_mut().enumerate() {
-            n.source = (i != id).then_some(id);
-            n.options = SourceOptions {
-                auto_position: n.source.is_some(),
+            n.link.source = (i != id).then_some(id);
+            n.link.options = SourceOptions {
+                auto_position: n.link.source.is_some(),
                 ..Default::default()
             };
-            n.received_set.clear();
-            n.until = None;
-            n.running = i != id;
-            n.receiver = i != id;
-            n.received = if n.online && !n.isolated {
+            n.link.received_set.clear();
+            n.link.until = None;
+            n.link.running = i != id;
+            n.link.receiver = i != id;
+            n.link.received = if n.online && !n.isolated {
                 pos
             } else {
                 n.position()
             };
-            n.io_error = None;
-            n.error = None;
+            n.link.io_error = None;
+            n.link.error = None;
             n.db.set_replica_role(i != id);
         }
         self.drain();
@@ -917,7 +937,8 @@ impl Cluster {
         {
             return Err("1235 42000 Unsupported while Group Replication is running".into());
         }
-        let configured = node.source.is_some() && node.options.channel == selected;
+        let chosen = node.channels().find(|c| c.options.channel == selected);
+        let configured = chosen.is_some();
         if change && selected.chars().count() > 64 {
             return Err("3076 HY000 Channel name is invalid or too long".into());
         }
@@ -951,10 +972,11 @@ impl Cluster {
         {
             return Err("3139 HY000 Cannot configure a Group Replication channel".into());
         }
-        if change && node.source.is_some() && !configured {
-            return Err(
-                "1235 42000 Multiple simultaneous replication channels are unsupported".into(),
-            );
+        if change && channel.is_none() && !node.extra.is_empty() {
+            return Err("3079 HY000 Multiple channels exist on the replica. Please provide channel name as an argument.".into());
+        }
+        if change && node.link.source.is_some() && !configured && self.1.is_some() {
+            return Err("1235 42000 Multiple channels require an in-memory topology".into());
         }
         if !change && !selected.is_empty() && !configured {
             return Err(format!(
@@ -1000,12 +1022,14 @@ impl Cluster {
                 } else {
                     1
                 };
-                if node.running
-                    || node.receiver
-                    || self
-                        .0
-                        .iter()
-                        .any(|n| n.source == Some(i) && (n.receiver || n.running))
+                if node
+                    .channels()
+                    .any(|c| c.running || c.receiver || c.cursor.is_some())
+                    || self.0.iter().any(|n| {
+                        n.channels().any(|c| {
+                            c.source == Some(i) && (c.receiver || c.running || c.cursor.is_some())
+                        })
+                    })
                 {
                     return Err("3081 HY000 Stop replication before resetting binary logs".into());
                 }
@@ -1021,10 +1045,10 @@ impl Cluster {
                 n.ids.clear();
                 n.restored.clear();
                 n.log.clear();
-                n.received = 4;
-                n.received_set.clear();
-                n.io_error = None;
-                n.error = None;
+                n.link.received = 4;
+                n.link.received_set.clear();
+                n.link.io_error = None;
+                n.link.error = None;
                 self.drain();
             }
             "SHOW REPLICAS" => {
@@ -1032,7 +1056,10 @@ impl Cluster {
                     .0
                     .iter()
                     .enumerate()
-                    .filter(|(_, n)| n.source == Some(i) && n.connected(node))
+                    .filter(|(_, n)| {
+                        n.channels()
+                            .any(|c| c.source == Some(i) && c.connected(n, node))
+                    })
                     .map(|(j, n)| json!([j + 1, n.host, n.advertised_port, i + 1, n.uuid.clone()]))
                     .chain(
                         node.registered
@@ -1046,29 +1073,33 @@ impl Cluster {
             }
             "SHOW REPLICA STATUS" => {
                 let mut rows = vec![];
-                if let Some(src) = node.source.filter(|_| applies) {
+                for c in node
+                    .channels()
+                    .filter(|c| channel.is_none() || c.options.channel == selected)
+                {
+                    let src = c.source.unwrap();
                     let source = &self.0[src];
-                    let io = if node.connected(source) {
+                    let io = if c.connected(node, source) {
                         "Yes"
-                    } else if node.receiver {
+                    } else if c.receiver {
                         "Connecting"
                     } else {
                         "No"
                     };
-                    let sql = if node.running { "Yes" } else { "No" };
-                    let lag = (node.running && node.connected(source)).then(|| {
+                    let sql = if c.running { "Yes" } else { "No" };
+                    let lag = (c.running && c.connected(node, source)).then(|| {
                         source
                             .log
-                            .get(node.position().saturating_sub(source.base))
+                            .get(c.applied(node).saturating_sub(source.base))
                             .map_or(0, |e| e.time.elapsed().as_secs())
                     });
-                    let read = node
+                    let read = c
                         .read_coord
-                        .unwrap_or_else(|| source.binlog.borrow().coordinate(node.received));
-                    let applied = node
+                        .unwrap_or_else(|| source.binlog.borrow().coordinate(c.received));
+                    let applied = c
                         .exec_coord
-                        .unwrap_or_else(|| source.binlog.borrow().coordinate(node.position()));
-                    let errno = if node.error.is_some() { 1236 } else { 0 };
+                        .unwrap_or_else(|| source.binlog.borrow().coordinate(c.applied(node)));
+                    let errno = if c.error.is_some() { 1236 } else { 0 };
                     rows.push(json!([
                         source.host,
                         source.advertised_port,
@@ -1080,22 +1111,22 @@ impl Cluster {
                         applied.offset,
                         lag,
                         errno,
-                        node.error.as_deref().unwrap_or(""),
+                        c.error.as_deref().unwrap_or(""),
                         node.executed(),
-                        node.received_set,
-                        source.position().saturating_sub(node.position()),
+                        c.received_set,
+                        source.position().saturating_sub(c.applied(node)),
                         source.uuid,
-                        node.delay.as_secs(),
-                        node.error.as_deref().unwrap_or(""),
+                        c.delay.as_secs(),
+                        c.error.as_deref().unwrap_or(""),
                         errno,
-                        node.options.channel,
-                        node.options.user,
-                        u8::from(node.options.auto_position),
-                        node.options.connect_retry,
-                        node.options.retry_count,
+                        c.options.channel,
+                        c.options.user,
+                        u8::from(c.options.auto_position),
+                        c.options.connect_retry,
+                        c.options.retry_count,
                         applied.name(),
-                        if node.io_error.is_some() { 13114 } else { 0 },
-                        node.io_error.unwrap_or_default()
+                        if c.io_error.is_some() { 13114 } else { 0 },
+                        c.io_error.unwrap_or_default()
                     ]));
                 }
                 return Ok(Some(
@@ -1103,62 +1134,25 @@ impl Cluster {
                 ));
             }
             cmd if cmd.starts_with("START REPLICA") || cmd.starts_with("STOP REPLICA") => {
-                let start = cmd.starts_with("START");
-                let io = !cmd.ends_with("SQL_THREAD");
-                let sql = !cmd.ends_with("IO_THREAD");
-                if (!io || (applies && node.receiver) == start)
-                    && (!sql || (applies && node.running) == start)
-                {
-                    let name = channel.as_ref().unwrap_or(&node.options.channel);
-                    // The reference message for ER_REPLICA_CHANNEL_WAS_RUNNING
-                    // uses three consecutive n characters.
-                    let (code, state) = if start {
-                        (3083, "runnning")
-                    } else {
-                        (3084, "stopped")
-                    };
-                    session.replication_diagnostics(Some((
-                        code,
-                        format!("Replication thread(s) for channel '{name}' are already {state}."),
-                    )));
-                    return Ok(Some(json!({"affectedRows":0})));
-                }
-                if !applies || node.source.is_none() {
-                    return Err("1200 HY000 Replica is not configured".into());
-                }
-                self.persist_links(|t| {
-                    if sql {
-                        // A bounded applier must never resume unbounded after restart.
-                        t.links[i].running = start && until.is_none();
-                    }
-                    if io {
-                        t.links[i].receiver = start;
-                    }
-                })?;
-                if sql {
-                    self.0[i].running = start;
-                    self.0[i].until = until;
-                }
-                if io {
-                    if start {
-                        self.0[i].io_error = None;
-                    }
-                    self.0[i].receiver = start;
-                }
-                self.0[i].error = None;
-                self.drain();
+                self.control_channels(i, channel.as_deref(), cmd, until, session)?;
             }
             _ => {
                 if !change && !applies {
                     return Ok(Some(json!({"affectedRows":0})));
                 }
-                if node.running || node.receiver {
+                if !change {
+                    self.reset_channels(i, channel.as_deref(), words == "RESET REPLICA ALL")?;
+                    return Ok(Some(json!({"affectedRows":0})));
+                }
+                let empty = Channel::default();
+                let c = chosen.unwrap_or(&empty);
+                if c.running || c.receiver {
                     return Err("3081 HY000 Stop replica first".into());
                 }
-                let mut delay = node.delay;
-                let mut options = node.options.clone();
+                let mut delay = c.delay;
+                let mut options = c.options.clone();
                 let mut heartbeat = None;
-                if node.source.is_none() {
+                if c.source.is_none() {
                     options.heartbeat_ms = session
                         .replica_net_timeout()
                         .saturating_mul(500)
@@ -1166,164 +1160,138 @@ impl Cluster {
                 }
                 let mut host = None;
                 let mut port: Option<u16> = None;
-                if change {
-                    let (mut user, mut password) = (None, None);
-                    for segment in tokens[4..].split(|t| *t == Token::Comma) {
-                        let [key, Token::Eq, v] = segment else {
-                            return Err("1064 42000 Invalid source option".into());
-                        };
-                        let value = match v {
-                            Token::SingleQuotedString(x)
-                            | Token::DoubleQuotedString(x)
-                            | Token::Number(x, _) => x.as_str(),
-                            _ => return Err("1064 42000 Invalid source option".into()),
-                        };
-                        match key.to_string().to_ascii_uppercase().as_str() {
-                            "SOURCE_HOST" => host = Some(value),
-                            "SOURCE_PORT" => {
-                                port = Some(
-                                    value
-                                        .parse()
-                                        .map_err(|_| "1231 42000 Invalid source port")?,
-                                )
-                            }
-                            "SOURCE_DELAY" => {
-                                let seconds = value
-                                    .parse::<u64>()
-                                    .map_err(|_| "1231 42000 Invalid delay")?;
-                                if seconds > i32::MAX as u64 {
-                                    return Err("1729 HY000 Source delay exceeds maximum".into());
-                                }
-                                delay = Duration::from_secs(seconds);
-                            }
-                            "SOURCE_CONNECT_RETRY" => {
-                                let seconds = value
-                                    .parse::<u32>()
-                                    .map_err(|_| "1231 42000 Invalid connect retry")?;
-                                if seconds != 0 {
-                                    options.connect_retry = seconds;
-                                }
-                            }
-                            "SOURCE_RETRY_COUNT" => {
-                                options.retry_count = value
+                let (mut user, mut password) = (None, None);
+                for segment in tokens[4..].split(|t| *t == Token::Comma) {
+                    let [key, Token::Eq, v] = segment else {
+                        return Err("1064 42000 Invalid source option".into());
+                    };
+                    let value = match v {
+                        Token::SingleQuotedString(x)
+                        | Token::DoubleQuotedString(x)
+                        | Token::Number(x, _) => x.as_str(),
+                        _ => return Err("1064 42000 Invalid source option".into()),
+                    };
+                    match key.to_string().to_ascii_uppercase().as_str() {
+                        "SOURCE_HOST" => host = Some(value),
+                        "SOURCE_PORT" => {
+                            port = Some(
+                                value
                                     .parse()
-                                    .map_err(|_| "1231 42000 Invalid retry count")?;
-                            }
-                            "SOURCE_HEARTBEAT_PERIOD" => {
-                                let seconds = value
-                                    .parse::<f32>()
-                                    .map_err(|_| "1624 HY000 Invalid heartbeat period")?;
-                                if !(0.0..=4294967.0).contains(&seconds) {
-                                    return Err("1624 HY000 Invalid heartbeat period".into());
-                                }
-                                heartbeat = Some(seconds);
-                                options.heartbeat_ms = if seconds < 0.001 {
-                                    0
-                                } else {
-                                    (f64::from(seconds) * 1000.0).round() as u32
-                                };
-                            }
-                            "GET_SOURCE_PUBLIC_KEY" => {
-                                options.get_public_key = value
-                                    .parse::<u64>()
-                                    .map_err(|_| "1231 42000 Invalid public key setting")?
-                                    != 0
-                            }
-                            "SOURCE_SSL" => {
-                                options.ssl = Some(
-                                    value
-                                        .parse::<u64>()
-                                        .map_err(|_| "1231 42000 Invalid SSL setting")?
-                                        != 0,
-                                )
-                            }
-                            "SOURCE_USER" => user = Some(value),
-                            "SOURCE_PASSWORD" => password = Some(value),
-                            "SOURCE_AUTO_POSITION" if matches!(value, "0" | "1") => {
-                                options.auto_position = value == "1"
-                            }
-                            _ => return Err("1235 42000 Unsupported source option".into()),
-                        }
-                    }
-                    // Resolve only registered endpoints. Never perform DNS or
-                    // open a network connection for user-provided hostnames.
-                    let id = self
-                        .0
-                        .iter()
-                        .enumerate()
-                        .find_map(|(idx, n)| {
-                            if idx == i || n.removed {
-                                return None;
-                            }
-                            let matched = match host {
-                                Some(h)
-                                    if !h.eq_ignore_ascii_case("localhost") && h != "127.0.0.1" =>
-                                {
-                                    h.eq_ignore_ascii_case(&n.host)
-                                        && port
-                                            .is_none_or(|p| p == n.advertised_port || p == n.port)
-                                }
-                                _ => port.map_or(node.source == Some(idx), |p| p == n.port),
-                            };
-                            matched.then_some(idx)
-                        })
-                        .ok_or("1200 HY000 Unknown cluster source")?;
-                    match (user, password) {
-                        (Some(name), Some(p)) => self.0[id].db.source_login(name, p)?,
-                        (None, None) if node.standalone && node.source != Some(id) => {
-                            return Err("1045 28000 Replication source credentials required".into())
-                        }
-                        (None, None) => {}
-                        _ => {
-                            return Err(
-                                "1064 42000 Provide both replication user and password".into()
+                                    .map_err(|_| "1231 42000 Invalid source port")?,
                             )
                         }
-                    }
-                    if let Some(seconds) = heartbeat {
-                        session.heartbeat_warning(seconds);
-                    }
-                    options.channel = selected.to_owned();
-                    if let Some(name) = user {
-                        options.user = name.to_owned();
-                    }
-                    self.persist_links(|t| {
-                        let link = &mut t.links[i];
-                        link.source = Some(id);
-                        link.delay = delay;
-                        link.options = options.clone();
-                    })?;
-                    self.0[i].options = options;
-                    self.0[i].delay = delay;
-                    self.0[i].read_coord = None;
-                    self.0[i].exec_coord = None;
-                    self.0[i].received = self.0[i].position();
-                    self.0[i].received_set.clear();
-                    self.0[i].source = Some(id);
-                } else {
-                    self.persist_links(|t| {
-                        let link = &mut t.links[i];
-                        link.delay = Duration::ZERO;
-                        if words == "RESET REPLICA ALL" {
-                            link.source = None;
-                            link.options = SourceOptions::default();
+                        "SOURCE_DELAY" => {
+                            let seconds = value
+                                .parse::<u64>()
+                                .map_err(|_| "1231 42000 Invalid delay")?;
+                            if seconds > i32::MAX as u64 {
+                                return Err("1729 HY000 Source delay exceeds maximum".into());
+                            }
+                            delay = Duration::from_secs(seconds);
                         }
-                    })?;
-                    self.0[i].delay = Duration::ZERO;
-                    self.0[i].read_coord = None;
-                    self.0[i].exec_coord = None;
-                    self.0[i].received = self.0[i].position();
-                    self.0[i].received_set.clear();
-                    if words == "RESET REPLICA ALL" {
-                        self.0[i].source = None;
-                        self.0[i].options = SourceOptions {
-                            auto_position: false,
-                            ..Default::default()
-                        };
+                        "SOURCE_CONNECT_RETRY" => {
+                            let seconds = value
+                                .parse::<u32>()
+                                .map_err(|_| "1231 42000 Invalid connect retry")?;
+                            if seconds != 0 {
+                                options.connect_retry = seconds;
+                            }
+                        }
+                        "SOURCE_RETRY_COUNT" => {
+                            options.retry_count = value
+                                .parse()
+                                .map_err(|_| "1231 42000 Invalid retry count")?;
+                        }
+                        "SOURCE_HEARTBEAT_PERIOD" => {
+                            let seconds = value
+                                .parse::<f32>()
+                                .map_err(|_| "1624 HY000 Invalid heartbeat period")?;
+                            if !(0.0..=4294967.0).contains(&seconds) {
+                                return Err("1624 HY000 Invalid heartbeat period".into());
+                            }
+                            heartbeat = Some(seconds);
+                            options.heartbeat_ms = if seconds < 0.001 {
+                                0
+                            } else {
+                                (f64::from(seconds) * 1000.0).round() as u32
+                            };
+                        }
+                        "GET_SOURCE_PUBLIC_KEY" => {
+                            options.get_public_key = value
+                                .parse::<u64>()
+                                .map_err(|_| "1231 42000 Invalid public key setting")?
+                                != 0
+                        }
+                        "SOURCE_SSL" => {
+                            options.ssl = Some(
+                                value
+                                    .parse::<u64>()
+                                    .map_err(|_| "1231 42000 Invalid SSL setting")?
+                                    != 0,
+                            )
+                        }
+                        "SOURCE_USER" => user = Some(value),
+                        "SOURCE_PASSWORD" => password = Some(value),
+                        "SOURCE_AUTO_POSITION" if matches!(value, "0" | "1") => {
+                            options.auto_position = value == "1"
+                        }
+                        _ => return Err("1235 42000 Unsupported source option".into()),
                     }
                 }
-                self.0[i].io_error = None;
-                self.0[i].error = None;
+                // Resolve only registered endpoints. Never perform DNS or
+                // open a network connection for user-provided hostnames.
+                let id = self
+                    .0
+                    .iter()
+                    .enumerate()
+                    .find_map(|(idx, n)| {
+                        if idx == i || n.removed {
+                            return None;
+                        }
+                        let matched = match host {
+                            Some(h) if !h.eq_ignore_ascii_case("localhost") && h != "127.0.0.1" => {
+                                h.eq_ignore_ascii_case(&n.host)
+                                    && port.is_none_or(|p| p == n.advertised_port || p == n.port)
+                            }
+                            _ => port.map_or(c.source == Some(idx), |p| p == n.port),
+                        };
+                        matched.then_some(idx)
+                    })
+                    .ok_or("1200 HY000 Unknown cluster source")?;
+                match (user, password) {
+                    (Some(name), Some(p)) => self.0[id].db.source_login(name, p)?,
+                    (None, None) if node.standalone && c.source != Some(id) => {
+                        return Err("1045 28000 Replication source credentials required".into())
+                    }
+                    (None, None) => {}
+                    _ => return Err("1064 42000 Provide both replication user and password".into()),
+                }
+                if let Some(seconds) = heartbeat {
+                    session.heartbeat_warning(seconds);
+                }
+                options.channel = selected.to_owned();
+                if let Some(name) = user {
+                    options.user = name.to_owned();
+                }
+                if node.link.cursor.is_some() || (!configured && node.link.source.is_some()) {
+                    self.configure_channel(i, id, options, delay)?;
+                    return Ok(Some(json!({"affectedRows":0})));
+                }
+                self.persist_links(|t| {
+                    let link = &mut t.links[i];
+                    link.source = Some(id);
+                    link.delay = delay;
+                    link.options = options.clone();
+                })?;
+                self.0[i].link.options = options;
+                self.0[i].link.delay = delay;
+                self.0[i].link.read_coord = None;
+                self.0[i].link.exec_coord = None;
+                self.0[i].link.received = self.0[i].position();
+                self.0[i].link.received_set.clear();
+                self.0[i].link.source = Some(id);
+                self.0[i].link.io_error = None;
+                self.0[i].link.error = None;
                 self.drain();
             }
         }

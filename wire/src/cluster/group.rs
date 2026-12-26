@@ -186,7 +186,7 @@ impl Cluster {
         if n.standalone
             && n.online
             && !n.isolated
-            && n.source.is_none()
+            && n.link.source.is_none()
             && n.db.prepare_group_boot()
         {
             // Configuration or donor failures leave the server offline in the
@@ -204,7 +204,7 @@ impl Cluster {
 
     fn recover_group(&mut self, i: usize, resume_only: bool) -> Result<Value> {
         let n = &self.0[i];
-        if !n.standalone || n.source.is_some() || n.isolated {
+        if !n.standalone || n.link.source.is_some() || n.isolated {
             return Err(CONFIG.into());
         }
         let mut donors = self.0.iter().enumerate().filter(|(j, p)| {
@@ -213,7 +213,7 @@ impl Cluster {
                 && p.online
                 && !p.isolated
                 && p.group_primary.is_none()
-                && p.source.is_none()
+                && p.link.source.is_none()
                 && n.db.can_join_group(&p.db)
                 // A seed discovers the group. Multiple reachable seeds in
                 // one group must resolve to the same authenticated primary.

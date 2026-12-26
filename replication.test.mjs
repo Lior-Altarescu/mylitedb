@@ -156,7 +156,12 @@ test("named channels preserve source configuration across RESET and isolate the 
       await assert.rejects(query(change + "'" + "x".repeat(65) + "'"), { errno: 3076 });
       await assert.rejects(query(change + "'group_replication_applier'"), { errno: 3139 });
       await query(change + "'East'");
-      await assert.rejects(query(change + "'West'"), { errno: 1235 });
+      await query(change + "'West'");
+      assert.deepEqual((await query("SHOW REPLICA STATUS")).map(r=>r.Channel_Name).sort(), ["east","west"]);
+      await assert.rejects(query("CHANGE REPLICATION SOURCE TO SOURCE_DELAY=0"), {errno:3079});
+      await query("STOP REPLICA");
+      assert.deepEqual((await query("SHOW WARNINGS")).map(r=>r.Code),[3084,3084]);
+      await query("RESET REPLICA ALL FOR CHANNEL 'west'");
       assert.deepEqual(await query("SHOW REPLICA STATUS FOR CHANNEL ''"), []);
       const status = async () => (await query("SHOW REPLICA STATUS FOR CHANNEL 'EAST'"))[0];
       assert.equal((await status()).Channel_Name, "east");
@@ -269,6 +274,7 @@ test("clusterDir restores a named chain, stopped receiver and promoted primary a
     await leaf.stopReplication();
     await leaf.query("RESET REPLICA ALL");
     await leaf.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST='east', SOURCE_PORT=3306, SOURCE_AUTO_POSITION=1, SOURCE_CONNECT_RETRY=7, SOURCE_RETRY_COUNT=19 FOR CHANNEL 'mirror'");
+    await assert.rejects(leaf.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST='west' FOR CHANNEL 'another'"), {errno:1235});
     await leaf.query("START REPLICA FOR CHANNEL 'mirror'");
     await leaf.query("STOP REPLICA IO_THREAD FOR CHANNEL 'mirror'");
     process.kill(primary.pid,"SIGKILL");
@@ -909,4 +915,68 @@ test("replication preserves UUID defaults and explicit generators through a chai
   assert.equal(new Set(expected.map(row => row.short_id)).size, 4);
   assert.notEqual(expected[0].u, initial[0].u);
   for (const replica of [middle, leaf]) assert.deepEqual(await read(replica), expected);
+});
+
+test("multiple sources merge independent commits and isolate appliers", async () => {
+  await withCluster(async ({ nodes: [east, west, target] }) => {
+    for (const server of [west, target]) {
+      await server.query("STOP REPLICA");
+      await server.query("RESET REPLICA ALL");
+    }
+    await west.query("SET GLOBAL read_only=0");
+    for (const name of ["east", "west"]) {
+      await target.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST=?, SOURCE_AUTO_POSITION=1 FOR CHANNEL ?", [name, name]);
+    }
+    const states = () => target.query("SELECT CHANNEL_NAME, SERVICE_STATE FROM performance_schema.replication_applier_status ORDER BY CHANNEL_NAME");
+    await target.query("START REPLICA");
+    await east.query("CREATE TABLE eastern(id INT PRIMARY KEY)");
+    await west.query("CREATE TABLE western(id INT PRIMARY KEY)");
+    await target.query("STOP REPLICA SQL_THREAD FOR CHANNEL 'EAST'");
+    assert.deepEqual(await states(), [
+      {CHANNEL_NAME:"east", SERVICE_STATE:"OFF"},
+      {CHANNEL_NAME:"west", SERVICE_STATE:"ON"},
+    ]);
+    await east.query("INSERT INTO eastern VALUES(1)");
+    await west.query("INSERT INTO western VALUES(2)");
+    assert.deepEqual(await target.query("SELECT * FROM eastern"), []);
+    assert.deepEqual(await target.query("SELECT * FROM western"), [{id:2}]);
+    await target.query("START REPLICA SQL_THREAD FOR CHANNEL 'east'");
+    assert.deepEqual(await target.query("SELECT * FROM eastern"), [{id:1}]);
+    assert.deepEqual(await target.query("SELECT * FROM western"), [{id:2}]);
+    await west.query("CREATE TABLE eastern(id INT PRIMARY KEY)");
+    const [failed] = await target.query("SHOW REPLICA STATUS FOR CHANNEL 'west'");
+    assert.equal(failed.Replica_SQL_Running, "No");
+    assert.match(failed.Last_SQL_Error, /conflict/i);
+    await east.query("UPDATE eastern SET id=3");
+    assert.deepEqual(await target.query("SELECT * FROM eastern"), [{id:3}]);
+    await target.query("STOP REPLICA");
+    await target.query("RESET REPLICA ALL");
+    assert.deepEqual(await states(), []);
+  }, {executable, nodes:[{alias:"east"},{alias:"west"},{alias:"target"}]});
+});
+
+test("two channels receiving the same GTIDs publish each transaction once", async () => {
+  await withCluster(async ({primary, replicas:[target]}) => {
+    await target.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=?, SOURCE_AUTO_POSITION=1 FOR CHANNEL 'backup'", [primary.port]);
+    await target.query("START REPLICA FOR CHANNEL 'backup'");
+    await target.query("STOP REPLICA IO_THREAD FOR CHANNEL ''");
+    await primary.query("CREATE TABLE events(id INT PRIMARY KEY)");
+    await primary.query("INSERT INTO events VALUES(1)");
+    await target.query("START REPLICA IO_THREAD FOR CHANNEL ''");
+    await primary.query("INSERT INTO events VALUES(2)");
+    assert.deepEqual(await target.query("SELECT * FROM events ORDER BY id"), [{id:1}, {id:2}]);
+    const rows = await target.query("SHOW REPLICA STATUS");
+    assert.equal(rows.length, 2);
+    for (const row of rows) {
+      assert.equal(row.Last_SQL_Errno, 0);
+      assert.equal(row.Pending_Transactions, 0);
+      assert.equal(row.Retrieved_Gtid_Set, row.Executed_Gtid_Set);
+    }
+    await target.query("STOP REPLICA FOR CHANNEL ''");
+    await assert.rejects(target.query("RESET REPLICA ALL"), {errno:3081});
+    assert.equal((await target.query("SHOW REPLICA STATUS")).length, 2);
+    await target.query("RESET REPLICA ALL FOR CHANNEL ''");
+    await primary.query("DELETE FROM events WHERE id=1");
+    assert.deepEqual(await target.query("SELECT * FROM events"), [{id:2}]);
+  }, {executable});
 });

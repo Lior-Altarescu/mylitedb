@@ -32,6 +32,7 @@ enum RoutineGrants {
     None,
 }
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
 pub struct LoggedQuery {
     pub schema: String,
     pub sql: String,

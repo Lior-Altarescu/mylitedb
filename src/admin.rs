@@ -226,7 +226,7 @@ struct State {
     questions: i64,
     commands: BTreeMap<&'static str, u64>,
     group: Option<group::Group>,
-    replication: Option<ReplicationStatus>,
+    replication: Vec<ReplicationStatus>,
 }
 #[derive(Clone)]
 pub(super) struct Server {
@@ -1709,8 +1709,8 @@ impl Database {
         }
         if key == "replica_net_timeout"
             && s.replication
-                .as_ref()
-                .is_some_and(|r| i64::from(r.options.heartbeat_ms) > value * 1000)
+                .iter()
+                .any(|r| i64::from(r.options.heartbeat_ms) > value * 1000)
         {
             self.warnings
                 .push((1704, replication::HEARTBEAT_TIMEOUT.into()));
@@ -2985,12 +2985,12 @@ impl Database {
     }
     pub fn replication_status(
         &self,
-        status: Option<ReplicationStatus>,
+        status: impl IntoIterator<Item = ReplicationStatus>,
         executed: String,
         purged: &str,
     ) {
         let mut state = self.server.state.borrow_mut();
-        state.replication = status;
+        state.replication = status.into_iter().collect();
         state.vars.insert("gtid_purged".into(), Text(purged.into()));
         state.vars.insert("gtid_mode".into(), Text("ON".into()));
         state.vars.insert("gtid_executed".into(), Text(executed));

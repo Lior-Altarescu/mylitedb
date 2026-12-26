@@ -799,7 +799,9 @@ impl Database {
                 })
                 .is_break();
             }
-            if matches!(stmt,Query(q) if q.locks.iter().any(|l|l.lock_type==LockType::Update)) {
+            if matches!(stmt,Query(q) if q.locks.iter().any(|l|l.lock_type==LockType::Update))
+                && !self.private_rows_only(stmt)
+            {
                 self.require_writable_transaction()?;
             }
             access = matches!(
@@ -968,7 +970,8 @@ impl Database {
                 *temporary |= private_count == names.len();
             }
         }
-        let private_ddl = matches!(&c, Command::Sql(CreateTable(t), _) if t.temporary)
+        let private_ddl = matches!(&c, Command::Sql(stmt, _) if draft.temporary_change(stmt))
+            || matches!(&c, Command::Sql(CreateTable(t), _) if t.temporary)
             || matches!(
                 &c,
                 Command::Sql(
@@ -1034,20 +1037,6 @@ impl Database {
             if ddl && !draft.temporary.is_empty() {
                 if let Command::Sql(stmt, _) = &c {
                     use std::ops::ControlFlow;
-                    let targets_private = match stmt {
-                        AlterTable { name, .. } => draft
-                            .table_key(name)
-                            .is_ok_and(|k| draft.temporary.contains(&k)),
-                        CreateIndex(i) => draft
-                            .table_key(&i.table_name)
-                            .is_ok_and(|k| draft.temporary.contains(&k)),
-                        Truncate { table_names, .. } => table_names.iter().any(|t| {
-                            draft
-                                .table_key(&t.name)
-                                .is_ok_and(|k| draft.temporary.contains(&k))
-                        }),
-                        _ => false,
-                    };
                     let private = visit_relations(stmt, |name| {
                         if draft
                             .table_key(name)
@@ -1059,7 +1048,7 @@ impl Database {
                         }
                     });
                     require(
-                        !targets_private && private.is_continue(),
+                        private.is_continue(),
                         "1235 42000 Persistent DDL referencing a temporary table is unsupported",
                     )?;
                 }

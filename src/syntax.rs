@@ -23,6 +23,7 @@ pub(crate) struct Options {
     pub drop_indexes: Vec<String>,
     pub rename_indexes: Vec<(String, Ident)>,
     pub copy_algorithm: bool,
+    pub rename_statement: bool,
     pub visibility: Vec<(String, bool)>,
     pub hidden_indexes: BTreeSet<String>,
     pub auto_indexes: BTreeSet<String>,
@@ -299,14 +300,16 @@ fn extended(tokens: &[Token]) -> Result<(Statement, Options)> {
     }
     if let [rename, table, n, to, target] = tokens {
         if word(rename) == "RENAME" && word(table) == "TABLE" && word(to) == "TO" {
-            return extended(&[
+            let (stmt, mut opts) = extended(&[
                 Token::make_keyword("ALTER"),
                 table.clone(),
                 n.clone(),
                 rename.clone(),
                 to.clone(),
                 target.clone(),
-            ]);
+            ])?;
+            opts.rename_statement = true;
+            return Ok((stmt, opts));
         }
     }
     // sqlparser accepts the standard SET SESSION CHARACTERISTICS form.

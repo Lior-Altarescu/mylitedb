@@ -248,7 +248,16 @@ impl Database {
         if matches!(
             stmt,
             Statement::Insert(_) | Statement::Update { .. } | Statement::Delete(_)
-        ) {
+        ) && !self.private_rows_only(&stmt)
+            || matches!(&stmt, Statement::CreateTable(t) if t.temporary)
+            || matches!(
+                &stmt,
+                Statement::Drop {
+                    temporary: true,
+                    ..
+                }
+            )
+        {
             self.require_writable_transaction()?;
         }
         // MySQL commits pending work before non-temporary DDL, even if execution fails.
@@ -269,6 +278,17 @@ impl Database {
             require(args.is_empty(), "unexpected DDL parameters")?;
             self.transaction = None;
             self.require_writable_ddl()?;
+        }
+        if self.temporary_change(&stmt) {
+            require(
+                !options.rename_statement,
+                "1146 42S02 RENAME TABLE requires a permanent table",
+            )?;
+            require(
+                !options.no_copy,
+                "1845 0A000 Temporary tables require ALGORITHM=COPY",
+            )?;
+            options.copy_algorithm = true;
         }
         if let Statement::Call(f) = stmt {
             return self.call_procedure(f, &mut args.iter(), arrays);
@@ -810,7 +830,13 @@ impl Database {
             } => {
                 let n = self.table_key(&name)?;
                 if let [AlterTableOperation::RenameTable { table_name }] = operations.as_slice() {
-                    let target = self.table_key(table_name)?;
+                    let mut target = self.table_key(table_name)?;
+                    if self.temporary.contains(&n)
+                        && n.starts_with(schema::PRIVATE)
+                        && !target.starts_with(schema::PRIVATE)
+                    {
+                        target.insert_str(0, schema::PRIVATE);
+                    }
                     require(
                         !self.tables.contains_key(&target) && !self.views.contains_key(&target),
                         "1050 42S01 table exists",
@@ -822,6 +848,13 @@ impl Database {
                     )?;
                     let t = self.table(&n)?.renamed(table_name.clone())?;
                     self.tables.remove_mut(&n);
+                    if self.temporary.contains(&n) {
+                        let copied = t.rows.size();
+                        self.temporary.remove_mut(&n);
+                        self.temporary.insert_mut(target.clone());
+                        self.tables.insert_mut(target, t);
+                        return Ok(json!({"affectedRows":copied}));
+                    }
                     self.validate_constraint_names(&target, &t)?;
                     self.tables.insert_mut(target.clone(), t);
                     self.rename_references(&n, &target, &[])?;
@@ -830,10 +863,6 @@ impl Database {
                         false,
                         Some(&table::AlterValidation::Rename),
                     )?;
-                    if self.temporary.contains(&n) {
-                        self.temporary.remove_mut(&n);
-                        self.temporary.insert_mut(target.clone());
-                    }
                     for (key, tr) in self.triggers.clone().iter() {
                         if tr.table == n {
                             let mut next = tr.clone();
@@ -939,7 +968,8 @@ impl Database {
                     if options.hidden_indexes.contains(&key) {
                         t.hide_index(&key)?;
                     }
-                    Ok(json!({"affectedRows":0}))
+                    let copied = if t.ddl().temporary { t.rows.size() } else { 0 };
+                    Ok(json!({"affectedRows":copied}))
                 })
             }
             Statement::Insert(mut i) => {

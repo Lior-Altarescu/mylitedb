@@ -79,3 +79,23 @@ try {
   peer.close();
   owner.close();
 }
+
+const tempOwner = new MyLiteDB();
+const observer = tempOwner.session();
+try {
+  observer.exec('CREATE TABLE inventory(id INT); INSERT INTO inventory VALUES(8)');
+  tempOwner.exec('CREATE TEMPORARY TABLE staging(id INT PRIMARY KEY AUTO_INCREMENT, qty INT); BEGIN; INSERT INTO inventory VALUES(9); INSERT INTO staging(qty) VALUES(2)');
+  assert.equal(tempOwner.query('ALTER TABLE staging ADD price INT DEFAULT 4').affectedRows, 1);
+  tempOwner.query('ROLLBACK');
+  assert.deepEqual(observer.query('SELECT * FROM inventory ORDER BY id').rows, [{id:8},{id:9}]);
+  tempOwner.query('ALTER TABLE staging RENAME TO inventory');
+  assert.deepEqual(tempOwner.query('SELECT * FROM inventory').rows, [{id:1,qty:2,price:4}]);
+  tempOwner.query('TRUNCATE TABLE inventory');
+  tempOwner.query('INSERT INTO inventory(qty) VALUES(3)');
+  assert.deepEqual(tempOwner.query('SELECT * FROM inventory').rows, [{id:1,qty:3,price:4}]);
+  tempOwner.query('DROP TEMPORARY TABLE inventory');
+  assert.deepEqual(tempOwner.query('SELECT * FROM inventory ORDER BY id').rows, [{id:8},{id:9}]);
+} finally {
+  observer.close();
+  tempOwner.close();
+}

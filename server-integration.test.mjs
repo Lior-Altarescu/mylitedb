@@ -3304,7 +3304,7 @@ test("recursive CTE preparation describes the seed without executing the step", 
     }
   }));
 
-import { temporaryTables } from "./differential/temporary.mjs";
+import { temporaryTables, temporaryChanges } from "./differential/temporary.mjs";
 
 test("temporary tables are private across savepoints, rebases and dirty reads", () =>
   withServer(async server => {
@@ -3332,7 +3332,11 @@ test("temporary tables use a database privilege and never grant persistent acces
       await c.query("UPDATE durable_only SET id=id+1");
       await c.execute("INSERT INTO durable_only VALUES(?) AS proposed ON DUPLICATE KEY UPDATE id=proposed.id", [4]);
       assert.deepEqual((await c.query("SELECT * FROM durable_only"))[0], [{id:4}]);
+      await c.query("ALTER TABLE durable_only ADD qty INT DEFAULT 1");
+      await c.query("TRUNCATE TABLE durable_only");
       await c.query("DROP TEMPORARY TABLE durable_only");
+      await assert.rejects(c.query("ALTER TABLE durable_only ADD qty INT"), {errno:1142});
+      await assert.rejects(c.query("TRUNCATE TABLE durable_only"), {errno:1142});
       await assert.rejects(c.query("SELECT * FROM durable_only"), {errno:1142});
     } finally {
       await c.end();
@@ -3403,3 +3407,42 @@ test("temporary tables stay out of durable row and account commits", async () =>
     await rm(dataDir, { recursive:true, force:true });
   }
 });
+
+test("temporary table DDL commits prior writes and preserves session scope", () =>
+  withServer(async server => {
+    const original = [{id:1, n:2, flag:7}, {id:2, n:3, flag:7}];
+    const visible = [{id:1}, {id:2}];
+    assert.deepEqual(await temporaryChanges(() => server.connect()), {
+      copied:2, afterAlter:[{id:1}], rows:original,
+      errors: [[1845,"0A000"], [1845,"0A000"], [1845,"0A000"], [1845,"0A000"], [1146,"42S02"],
+        [1792,"25006"], [1792,"25006"], [1792,"25006"]],
+      indexed:2, dropped:2,
+      locked:[{id:1, n:9, flag:7}, {id:3, n:4, flag:7}],
+      restored:original, afterTruncate:visible, first:1, renamed:1,
+      hidden:[{id:1, n:5, flag:7}], visible,
+    });
+  }));
+
+test("temporary schema changes do not publish DDL or advance GTIDs", () =>
+  withCluster(async ({primary, replicas:[replica]}) => {
+    const c = await primary.connect();
+    try {
+      const ids = async () => (await c.query("SELECT @@global.gtid_executed AS ids"))[0][0].ids;
+      await c.query("CREATE TABLE unchanged(id INT PRIMARY KEY)");
+      await c.query("INSERT INTO unchanged VALUES(9)");
+      const before = await ids();
+      await c.query("CREATE TEMPORARY TABLE work_items(id INT PRIMARY KEY)");
+      await c.query("INSERT INTO work_items VALUES(1)");
+      await c.query("ALTER TABLE work_items RENAME TO unchanged");
+      await c.query("ALTER TABLE unchanged ADD qty INT DEFAULT 2");
+      await c.query("CREATE INDEX by_qty ON unchanged(qty)");
+      await c.query("TRUNCATE TABLE unchanged");
+      assert.equal(await ids(), before);
+      assert.deepEqual((await c.query("SELECT * FROM unchanged"))[0], []);
+      for (const server of [primary, replica]) {
+        assert.deepEqual(await server.query("SELECT * FROM unchanged"), [{id:9}]);
+      }
+    } finally {
+      await c.end();
+    }
+  }, {binlog:true, replicas:1}));

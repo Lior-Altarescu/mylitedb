@@ -1014,7 +1014,9 @@ SELECT * FROM staged;
 DROP TEMPORARY TABLE staged;
 ```
 
-The SELECT returns no rows. The table survives rollback until it is dropped, the connection is reset or closed, or the user changes. A temporary table hides a permanent table with the same name in that session. Private rows stay out of durable storage and replication. Use separate DROP statements for permanent and temporary tables. ALTER and TRUNCATE of shared-session temporary tables are unsupported.
+The SELECT returns no rows. The table survives rollback until it is dropped, the connection is reset or closed, or the user changes. A temporary table hides a permanent table with the same name in that session. Private rows stay out of durable storage and replication. Use separate DROP statements for permanent and temporary tables. Use `ALTER TABLE ... RENAME TO` to rename a temporary table. The separate `RENAME TABLE` statement requires a permanent table.
+
+`ALTER TABLE`, `CREATE INDEX`, `DROP INDEX` and `TRUNCATE TABLE` commit pending work even when they target a temporary table. The table stays private. Altering it uses the copy algorithm, and truncating it resets its auto-increment counter. A read-only transaction can change rows in an existing temporary table but cannot create or drop one with the TEMPORARY keyword.
 
 ### Column permissions
 

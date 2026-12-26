@@ -3,7 +3,7 @@ use super::*;
 use crate::syntax::{closing, ident, word, Options};
 use sqlparser::tokenizer::Token;
 
-fn control(part: &[Token]) -> Result<()> {
+fn control(part: &[Token], opts: &mut Options) -> Result<()> {
     let value = match part {
         [_, v] | [_, Token::Eq, v] => word(v),
         _ => return Err("invalid DDL control".into()),
@@ -13,7 +13,14 @@ fn control(part: &[Token]) -> Result<()> {
         "LOCK" => matches!(value.as_str(), "DEFAULT" | "SHARED" | "EXCLUSIVE" | "NONE"),
         _ => false,
     };
-    require(ok, "unsupported online DDL control")
+    require(ok, "unsupported online DDL control")?;
+    if word(&part[0]) == "ALGORITHM" {
+        opts.copy_algorithm = value == "COPY";
+        opts.no_copy = matches!(value.as_str(), "INSTANT" | "INPLACE");
+    } else {
+        opts.lock_none = value == "NONE";
+    }
+    Ok(())
 }
 
 fn identifier(t: &Token) -> Result<Ident> {
@@ -173,14 +180,7 @@ pub(crate) fn normalize(tokens: &mut Vec<Token>, opts: &mut Options) -> Result<O
                 let kind = word(&part[0]);
                 match kind.as_str() {
                     "ALGORITHM" | "LOCK" => {
-                        control(part)?;
-                        if kind == "ALGORITHM" {
-                            let algorithm = word(part.last().unwrap());
-                            opts.copy_algorithm = algorithm == "COPY";
-                            opts.no_copy = matches!(algorithm.as_str(), "INSTANT" | "INPLACE");
-                        } else {
-                            opts.lock_none = word(part.last().unwrap()) == "NONE";
-                        }
+                        control(part, opts)?;
                     }
                     "DROP"
                         if part.len() == 3
@@ -342,7 +342,7 @@ pub(crate) fn normalize(tokens: &mut Vec<Token>, opts: &mut Options) -> Result<O
                 tokens.remove(end + 1);
             }
         }
-        trim_controls(tokens, end + 1)?;
+        trim_controls(tokens, end + 1, opts)?;
         // A prefix in CREATE INDEX looks like a function call to sqlparser.
         // Reuse the ALTER ADD INDEX path for normalization and validation.
         let name = 2 + usize::from(word(&tokens[1]) == "UNIQUE");
@@ -371,7 +371,7 @@ pub(crate) fn normalize(tokens: &mut Vec<Token>, opts: &mut Options) -> Result<O
             5
         };
         require(tokens.len() >= end, "missing table")?;
-        trim_controls(tokens, end)?;
+        trim_controls(tokens, end, opts)?;
         opts.drop_indexes.push(ident(&tokens[2])?);
         return empty_alter(&tokens[4..end]).map(Some);
     }
@@ -387,7 +387,7 @@ pub(crate) fn normalize(tokens: &mut Vec<Token>, opts: &mut Options) -> Result<O
     }
     Ok(None)
 }
-fn trim_controls(tokens: &mut Vec<Token>, start: usize) -> Result<()> {
+fn trim_controls(tokens: &mut Vec<Token>, start: usize, opts: &mut Options) -> Result<()> {
     let mut i = start;
     while i < tokens.len() {
         let end = i + if tokens.get(i + 1) == Some(&Token::Eq) {
@@ -396,7 +396,7 @@ fn trim_controls(tokens: &mut Vec<Token>, start: usize) -> Result<()> {
             2
         };
         require(end <= tokens.len(), "missing DDL control value")?;
-        control(&tokens[i..end])?;
+        control(&tokens[i..end], opts)?;
         i = end;
     }
     tokens.truncate(start);

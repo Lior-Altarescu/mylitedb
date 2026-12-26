@@ -858,6 +858,9 @@ impl Database {
         use Statement::*;
         let s = &self.server;
         let admin = s.privileged();
+        if self.temporary_change(stmt) {
+            return Ok(());
+        }
         let action = match stmt {
             Call(f) => {
                 let mut name = f.name.clone();
@@ -962,7 +965,7 @@ impl Database {
                 return self.check_write();
             }
         };
-        if action != "SELECT" {
+        if action != "SELECT" && !self.private_rows_only(stmt) {
             self.check_write()?
         }
         if !admin {

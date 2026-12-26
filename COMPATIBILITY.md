@@ -85,7 +85,7 @@ The [ORM suite](integration/orm.mjs) uses disposable databases. It runs Prisma m
 
 ### Remaining gaps in rc.5
 
-- The default application schema is reserved. Shared sessions support private temporary tables. ALTER and TRUNCATE on those tables, stored object dependencies and permission checks remain incomplete.
+- The default application schema is reserved. Shared sessions support private temporary tables, including ALTER, index changes and TRUNCATE. Mixed permanent and temporary drops, stored object dependencies and permission checks remain incomplete.
 - FOR SHARE supports single-table reads. Predicate locks approximate InnoDB range boundaries. Contended GET_LOCK returns immediately even for a positive timeout. Embedded calls run synchronously.
 - Cursor results are materialized at OPEN. Local values and output variables are integer-oriented. Nested handlers, additional diagnostics fields, multiple result sets and error recovery remain incomplete.
 - Named time zones, full Unicode collation weights, numeric coercion and SQL modes still have gaps. Unsigned subtraction support covers unsigned casts and large unsigned values.

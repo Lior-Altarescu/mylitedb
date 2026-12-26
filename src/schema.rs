@@ -120,6 +120,52 @@ impl Database {
         }
         Ok(key)
     }
+    // Resolve only the actual DDL target. A private table mentioned by a
+    // permanent view or a CREATE ... LIKE is not itself the target.
+    pub(super) fn temporary_change(&self, stmt: &Statement) -> bool {
+        if self.temporary.is_empty() {
+            return false;
+        }
+        let name = match stmt {
+            Statement::AlterTable { name, .. } => name,
+            Statement::CreateIndex(i) => &i.table_name,
+            Statement::Truncate { table_names, .. } if table_names.len() == 1 => {
+                &table_names[0].name
+            }
+            _ => return false,
+        };
+        self.table_key(name)
+            .is_ok_and(|k| self.temporary.contains(&k))
+    }
+
+    pub(super) fn private_rows_only(&self, stmt: &Statement) -> bool {
+        use std::ops::ControlFlow;
+        if self.temporary.is_empty()
+            || !matches!(
+                stmt,
+                Statement::Insert(_)
+                    | Statement::Update { .. }
+                    | Statement::Delete(_)
+                    | Statement::Query(_)
+            )
+        {
+            return false;
+        }
+        let mut seen = false;
+        let result = visit_relations(stmt, |name| {
+            seen = true;
+            if self
+                .table_key(name)
+                .is_ok_and(|k| self.temporary.contains(&k))
+            {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        });
+        seen && result.is_continue()
+    }
+
     pub(super) fn resolve_table(&self, f: &TableFactor) -> Result<(String, String)> {
         let (_, alias) = relation(f)?;
         let TableFactor::Table { name, .. } = f else {

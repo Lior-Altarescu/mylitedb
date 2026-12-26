@@ -1,4 +1,4 @@
-import { temporaryTables } from "./temporary.mjs";
+import { temporaryTables, temporaryChanges } from "./temporary.mjs";
 import {describeAccess} from "./describe-access.mjs";
 import {grantReports} from "./grant-reports.mjs";
 import { createHash } from "node:crypto";
@@ -60,6 +60,11 @@ try {
     name: "temporary tables across concurrent sessions and rollback",
     expected: await temporaryTables(() => mysql.createConnection({socketPath, user: "root", database: "ddl_test"})),
     actual: await temporaryTables(() => server.connect()),
+  });
+  results.push({
+    name: "temporary DDL, implicit commits and read-only transactions",
+    expected: await temporaryChanges(() => mysql.createConnection({socketPath, user: "root", database: "ddl_test"})),
+    actual: await temporaryChanges(() => server.connect()),
   });
   const largeRepeat = async connection => {
     const [[{ v }], [field]] = await connection.query("SELECT REPEAT('a',67108864) AS v");

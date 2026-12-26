@@ -483,10 +483,16 @@ for (const release of selectedReleases()) {
       await replayRows(reopened.query, stops, () => mysql.createConnection({...login,socketPath:reopened.socketPath}));
       const opts = { version, binlog:true, binlogAccounts:true, replicas:1, executable:process.env.MYLITEDB_TEST_BINARY,
         clusterDir:await mkdtemp(join(temp,"cluster-")) };
-      const local = await withCluster(({primary,replicas:[r]}) =>
-        queueRows((sql,args) => primary.query(sql,args),sql => r.query(sql),login.password),opts);
+      const local = await withCluster(async ({primary,replicas:[r]}) => {
+        const client = await primary.connect();
+        try {
+          return await queueRows(async (sql,args) => (await client.query(sql,args))[0],sql => r.query(sql),login.password);
+        } finally {
+          await client.end();
+        }
+      },opts);
       await withCluster(({replicas:[r]}) => replayRows(sql => r.query(sql),local,() => r.connect(login)),opts);
-      console.log(release,"relay restart, source positions, schema migration and account privileges matched");
+      console.log(release,"relay restart, source positions, schema migration, database rewrites and account privileges matched");
       continue;
     }
     const sourceSql = "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1',SOURCE_PORT=?,SOURCE_USER='sync',SOURCE_PASSWORD=?,SOURCE_AUTO_POSITION=1,SOURCE_DELAY=3,GET_SOURCE_PUBLIC_KEY=1";

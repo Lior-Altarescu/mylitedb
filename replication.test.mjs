@@ -1785,3 +1785,81 @@ test("clusterDir recovers before the first node write and rejects a missing node
   await unlink(node(2));
   await assert.rejects(withCluster(async()=>{},opts),/Missing or mismatched cluster node snapshot/);
 });
+
+for (const binlog of [false,true]) {
+  test(`clusterDir rewrites queued and live table DDL after restart with binlog=${binlog}`, async t=>{
+    const opts={executable,clusterDir:await clusterDirectory(t),replicas:1,binlog};
+    const rewrite="CHANGE REPLICATION FILTER REPLICATE_REWRITE_DB=((ddl_test,mirror))";
+    const read="SELECT * FROM mirror.orders ORDER BY id";
+    await withCluster(async ({primary,replicas:[r]})=>{
+      await primary.query("CREATE DATABASE mirror");
+      await r.query("STOP REPLICA SQL_THREAD");
+      await primary.query("CREATE TABLE orders(id INT PRIMARY KEY)");
+      await primary.query("INSERT INTO orders VALUES(1)");
+      await primary.query("ALTER TABLE orders ADD COLUMN qty INT DEFAULT 7");
+      await primary.query("INSERT INTO orders VALUES(2,9)");
+      await primary.query("CREATE TABLE ddl_test.explicit_name(id INT)");
+    },opts);
+    await withCluster(async ({primary,replicas:[r]})=>{
+      const start=binlog && (await r.query("SHOW BINARY LOG STATUS"))[0];
+      await r.query(rewrite);
+      await r.query("START REPLICA SQL_THREAD");
+      const [state]=await r.query("SHOW REPLICA STATUS");
+      assert.equal(state.Last_SQL_Error,"");
+      assert.equal(state.Pending_Transactions,0);
+      assert.deepEqual(await r.query(read),[{id:1,qty:7},{id:2,qty:9}]);
+      assert.deepEqual(await r.query("SHOW TABLES LIKE 'orders'"),[]);
+      assert.deepEqual(await r.query("SELECT * FROM ddl_test.explicit_name"),[]);
+      if (binlog && (await import("node:zlib")).crc32) {
+        await withServer(async sink=>{
+          let cursor={file:start.File,position:start.Position};
+          for (const changes of [0,1,0,1]) {
+            const batch=await sink.pullBinlog(await r.connect(),cursor,{ddlSchema:"mirror"});
+            assert.equal(batch.changes,changes);
+            cursor=batch.cursor;
+          }
+          assert.deepEqual(await sink.query(read),await r.query(read));
+        },{executable,initSql:"CREATE DATABASE mirror"});
+      }
+      await primary.query("ALTER TABLE orders ADD COLUMN active INT DEFAULT 1");
+      await primary.query("INSERT INTO orders VALUES(3,5,0)");
+      assert.equal((await r.query("SHOW REPLICA STATUS"))[0].Last_SQL_Error,"");
+      assert.deepEqual((await r.query(read))[2],{id:3,qty:5,active:0});
+      await r.query("STOP REPLICA SQL_THREAD");
+      await primary.query("DROP TABLE orders");
+    },opts);
+    await withCluster(async ({replicas:[r]})=>{
+      assert.equal((await r.query(read)).length,3);
+      await r.query(rewrite);
+      await r.query("START REPLICA SQL_THREAD");
+      assert.equal((await r.query("SHOW REPLICA STATUS"))[0].Last_SQL_Error,"");
+      assert.deepEqual(await r.query("SHOW TABLES FROM mirror LIKE 'orders'"),[]);
+    },opts);
+  });
+}
+
+test("rewritten relay ALTER preserves destination rows on conflict", async t=>{
+  const opts={executable,clusterDir:await clusterDirectory(t),replicas:1};
+  const rewrite="CHANGE REPLICATION FILTER REPLICATE_REWRITE_DB=((ddl_test,mirror))";
+  await withCluster(async ({primary,replicas:[r]})=>{
+    await primary.query("CREATE DATABASE mirror");
+    await r.query("STOP REPLICA SQL_THREAD");
+    await r.query(rewrite);
+    await r.query("START REPLICA SQL_THREAD");
+    await primary.query("CREATE TABLE inventory(id INT PRIMARY KEY)");
+    await primary.query("INSERT INTO inventory VALUES(1)");
+    assert.deepEqual(await r.query("SELECT * FROM mirror.inventory"),[{id:1}]);
+    await r.query("STOP REPLICA SQL_THREAD");
+    await primary.query("ALTER TABLE inventory ADD COLUMN qty INT DEFAULT 7");
+  },opts);
+  await withCluster(async ({replicas:[r]})=>{
+    await r.query("SET GLOBAL read_only=0");
+    await r.query("INSERT INTO mirror.inventory VALUES(42)");
+    await r.query(rewrite);
+    await r.query("START REPLICA SQL_THREAD");
+    const [state]=await r.query("SHOW REPLICA STATUS");
+    assert.match(state.Last_SQL_Error,/metadata conflicts/);
+    assert.equal(state.Replica_SQL_Running,"No");
+    assert.deepEqual(await r.query("SELECT * FROM mirror.inventory ORDER BY id"),[{id:1},{id:42}]);
+  },opts);
+});

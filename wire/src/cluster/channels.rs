@@ -444,23 +444,25 @@ impl filters::Filters {
         rewrites
     }
 
-    pub(super) fn excludes_metadata(
+    pub(super) fn replay_metadata(
         &self,
+        target: &Database,
         metadata: &Value,
         mut ddl: Option<mylite::LoggedQuery>,
-    ) -> Result<bool> {
+    ) -> Result<(Database, Option<mylite::LoggedQuery>)> {
         let rules = self.query_rewrites(&mut ddl);
-        let Some(q) = ddl else { return Ok(false) };
-        if !self.accepts_database(q.database_ddl.as_deref().unwrap_or(&q.schema)) {
-            return Ok(true);
+        if ddl
+            .as_ref()
+            .is_some_and(|q| !self.accepts_database(q.database_ddl.as_deref().unwrap_or(&q.schema)))
+        {
+            return Ok((target.empty_relay_commit(), None));
         }
-        Database::excludes_relay_tables(metadata, |db, table| {
-            let mapped = rules
-                .iter()
-                .find(|(from, _)| from == db)
-                .map_or(db, |(_, to)| to.as_str());
-            self.accepts_table(mapped, table)
-        })
+        let (image, skipped) = target.replay_channel_metadata(
+            metadata,
+            |db, table| self.accepts_table(db, table),
+            rules,
+        )?;
+        Ok((image, if skipped { None } else { ddl }))
     }
 
     pub(super) fn project(
@@ -474,11 +476,8 @@ impl filters::Filters {
         // After recovery the same definitions can have independent allocation
         // identities. Compare changed objects against the source before-image
         // instead of relying on shared pointers for subsequent live DDL.
-        if durable
-            && !self.configured()
-            && (ddl.is_some() || image.account_revision() != base.account_revision())
-        {
-            return Ok((target.replay_metadata(&image.relay_metadata(base)?)?, ddl));
+        if durable && (ddl.is_some() || image.account_revision() != base.account_revision()) {
+            return self.replay_metadata(&target, &image.relay_metadata(base)?, ddl);
         }
         // Query events use their selected database. Row events use
         // the database in each table map, even in a mixed transaction.

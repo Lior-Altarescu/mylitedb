@@ -384,7 +384,7 @@ impl Database {
 }
 
 // Rewrite once, in declaration order, even when the target is also a source.
-fn mapped_schema<'a>(db: &'a str, rules: &'a [(String, String)]) -> &'a str {
+pub(super) fn mapped_schema<'a>(db: &'a str, rules: &'a [(String, String)]) -> &'a str {
     rules
         .iter()
         .find(|(from, _)| from == db)

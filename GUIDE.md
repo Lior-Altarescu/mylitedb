@@ -781,6 +781,8 @@ START REPLICA SQL_THREAD FOR CHANNEL 'east';
 
 Rewrites apply once, before database and table filters. Under `USE sales`, an unqualified `CREATE TABLE orders (...)` creates `reporting.orders` on the replica. An explicit `CREATE TABLE sales.orders (...)` retains its qualifier. Row events for `sales.orders` go to `reporting.orders` regardless of the selected database. For existing destination tables use matching definitions. The applier stops on incompatible definitions or a missing destination. Set `REPLICATE_REWRITE_DB=()` to clear the mapping.
 
+For a stopped `clusterDir` replica, restore the rewrite rule before starting the SQL thread. Queued unqualified table changes and subsequent live changes use the destination database. If local rows or the table definition differ from the expected state before an ALTER or DROP, the SQL thread stops and leaves the destination intact.
+
 Filtering advances GTIDs even when no rows are applied. Clearing a rule does not backfill skipped changes. Use these filters with independent tables. A DDL operation that would split across included and excluded tables stops the applier. Rewriting stored programs, views and cross-database dependencies remains unsupported.
 
 SQL filter rules expire on restart. A `clusterDir` replica keeps its channel settings and the rows it actually applied. If the replica has executed all of the source’s GTIDs, new row changes resume without copying skipped rows. If the replica missed source history, reseed it before continuing. To keep excluding writes, stop the SQL thread before shutdown and reapply the filters after restart before starting that thread.

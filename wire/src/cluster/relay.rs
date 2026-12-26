@@ -78,28 +78,8 @@ impl Channel {
                 }
                 let base = n.published()?;
                 let (image, ddl) = if let Some(metadata) = event.rows.get("metadata") {
-                    // Filter before matching the previous table definition.
-                    // An excluded CREATE left no local object to match.
-                    if self.filters.configured()
-                        && self
-                            .filters
-                            .excludes_metadata(metadata, event.ddl.clone())?
-                    {
-                        (base.empty_relay_commit(), None)
-                    } else {
-                        let image = base.replay_metadata(metadata)?;
-                        if self.filters.configured() {
-                            self.filters.project(
-                                &image,
-                                &base,
-                                base.fork(),
-                                event.ddl.clone(),
-                                true,
-                            )?
-                        } else {
-                            (image, event.ddl.clone())
-                        }
-                    }
+                    self.filters
+                        .replay_metadata(&base, metadata, event.ddl.clone())?
                 } else {
                     // Check filters before opening a table. The applier may
                     // have already skipped the corresponding CREATE event.

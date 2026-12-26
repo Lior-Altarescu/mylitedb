@@ -37,6 +37,14 @@ export async function queueRows(primary, replica, password) {
     await primary("INSERT INTO pending_app.items VALUES(2,'new')");
     await primary("CREATE USER 'relay_reader'@'%' IDENTIFIED BY ?", [password]);
     await primary("GRANT SELECT ON pending_app.* TO 'relay_reader'@'%'");
+    await primary("CREATE DATABASE mirror");
+    stops.push(await position());
+    await primary("USE pending_app");
+    await primary("CREATE TABLE orders(id INT PRIMARY KEY)");
+    await primary("INSERT INTO orders VALUES(1)");
+    await primary("ALTER TABLE orders ADD COLUMN qty INT DEFAULT 7");
+    await primary("INSERT INTO orders VALUES(2,9)");
+    await primary("CREATE TABLE pending_app.explicit_name(id INT)");
     stops.push(await position());
   }
   const end = stops.at(-1);
@@ -50,6 +58,9 @@ export async function replayRows(replica, stops, connect) {
   const data = () => replica("SELECT id FROM relay_test.t ORDER BY id");
   assert.deepEqual(await data(), []);
   for (const [i, {File, Position}] of stops.entries()) {
+    if (i === 4) {
+      await replica("CHANGE REPLICATION FILTER REPLICATE_REWRITE_DB=((pending_app,mirror))");
+    }
     await replica(`START REPLICA SQL_THREAD UNTIL SOURCE_LOG_FILE='${File}', SOURCE_LOG_POS=${Position}`);
     const state = await waitFor(replica, s => s.Replica_SQL_Running === "No");
     assert.equal(state.Replica_IO_Running, "No");
@@ -59,6 +70,9 @@ export async function replayRows(replica, stops, connect) {
     assert.deepEqual(await data(), Array.from({length:Math.min(3,i+1)}, (_, j) => ({id:j+1})));
   }
   if (connect) {
+    assert.deepEqual(await replica("SELECT * FROM mirror.orders ORDER BY id"),[{id:1,qty:7},{id:2,qty:9}]);
+    assert.deepEqual(await replica("SHOW TABLES FROM pending_app LIKE 'orders'"),[]);
+    assert.deepEqual(await replica("SELECT * FROM pending_app.explicit_name"),[]);
     // The native cluster defaults to read_only, unlike the reference pair.
     // Test the grant on writable replicas so the engine checks DELETE.
     await replica("SET GLOBAL read_only=0");

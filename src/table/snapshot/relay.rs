@@ -56,27 +56,6 @@ impl Database {
         Ok(changes)
     }
 
-    // Only skip a whole table-only event. Mixed changes still need the
-    // normal projection and conflict checks, including multi-table renames.
-    pub fn excludes_relay_tables(
-        changes: &Value,
-        accepts: impl Fn(&str, &str) -> bool,
-    ) -> Result<bool> {
-        let fields = changes.as_object().ok_or(BAD)?;
-        if fields.len() != 1 || !fields.contains_key("tables") {
-            return Ok(false);
-        }
-        let tables = fields["tables"].as_object().ok_or(BAD)?;
-        for name in tables.keys() {
-            let key: String = serde_json::from_str(name).map_err(|_| BAD)?;
-            let (db, table) = schema::parts(&key);
-            if accepts(db, table) {
-                return Ok(false);
-            }
-        }
-        Ok(!tables.is_empty())
-    }
-
     // Advance the GTID without re-logging rows from the preceding event.
     pub fn empty_relay_commit(&self) -> Self {
         let mut out = self.fork();
@@ -84,19 +63,69 @@ impl Database {
         out
     }
 
-    pub fn replay_metadata(&self, changes: &Value) -> Result<Self> {
+    pub fn replay_channel_metadata(
+        &self,
+        changes: &Value,
+        accepts: impl Fn(&str, &str) -> bool,
+        rewrites: &[(String, String)],
+    ) -> Result<(Self, bool)> {
+        let mut destinations = BTreeMap::new();
+        if let Some(tables) = changes.get("tables") {
+            let tables = tables.as_object().ok_or(BAD)?;
+            let mut unique = BTreeSet::new();
+            for name in tables.keys() {
+                let source: String = serde_json::from_str(name).map_err(|_| BAD)?;
+                let (db, table) = schema::parts(&source);
+                let mapped = super::super::changes::mapped_schema(db, rewrites);
+                if !accepts(mapped, table) {
+                    continue;
+                }
+                if mapped != db {
+                    require(
+                        mapped == schema::DEFAULT || self.schemas.contains(mapped),
+                        "Replication rewrite destination database is missing",
+                    )?;
+                }
+                let target = schema::key(mapped, table);
+                require(
+                    unique.insert(target.clone()),
+                    "Replication rewrite would merge multiple tables",
+                )?;
+                destinations.insert(name, target);
+            }
+            if destinations.len() != tables.len() {
+                require(
+                    destinations.is_empty(),
+                    "Replication filter would split a DDL statement",
+                )?;
+                return Ok((self.empty_relay_commit(), true));
+            }
+        }
         let mut image = self.data_image()?;
         for (field, patch) in changes.as_object().ok_or(BAD)? {
             require(FIELDS.contains(&field.as_str()), BAD)?;
             let mut current = objects(&image, field)?;
             for (name, pair) in patch.as_object().ok_or(BAD)? {
                 require(pair.as_array().is_some_and(|p| p.len() == 2), BAD)?;
-                require(fingerprint(current.get(name)) == pair[0], CONFLICT)?;
-                if pair[1].is_null() {
-                    current.remove(name);
-                } else {
+                let mapped = destinations.get(name).filter(|_| field == "tables");
+                let destination = mapped.map_or_else(|| name.clone(), |n| json!(n).to_string());
+                // The source fingerprint includes the original table key.
+                // Normalize only that key, retaining local rows and DDL for
+                // conflict detection even after an earlier database rewrite.
+                let mut previous = current.remove(&destination);
+                if destination != *name {
+                    if let Some(item) = &mut previous {
+                        item["key"] = serde_json::from_str(name).map_err(|_| BAD)?;
+                    }
+                }
+                require(fingerprint(previous.as_ref()) == pair[0], CONFLICT)?;
+                if !pair[1].is_null() {
                     require(key(field, &pair[1]) == *name, BAD)?;
-                    current.insert(name.clone(), pair[1].clone());
+                    let mut replacement = pair[1].clone();
+                    if let Some(target) = mapped {
+                        replacement["key"] = json!(target);
+                    }
+                    current.insert(destination, replacement);
                 }
             }
             let items = Value::Array(current.into_values().collect());
@@ -137,16 +166,13 @@ impl Database {
             out.procedures = draft.procedures;
             out.triggers = draft.triggers;
         }
-        if let Some(tables) = changes["tables"].as_object() {
-            for name in tables.keys() {
-                let name: String = serde_json::from_str(name).map_err(|_| BAD)?;
-                if let Some(table) = draft.tables.get(&name) {
-                    out.tables.insert_mut(name, table.clone());
-                } else {
-                    out.tables.remove_mut(&name);
-                }
+        for name in destinations.into_values() {
+            if let Some(table) = draft.tables.get(&name) {
+                out.tables.insert_mut(name, table.clone());
+            } else {
+                out.tables.remove_mut(&name);
             }
         }
-        Ok(out)
+        Ok((out, false))
     }
 }

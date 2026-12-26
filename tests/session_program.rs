@@ -613,3 +613,45 @@ fn compound_event_replacement_preserves_statement_boundaries() {
         *ddl
     );
 }
+
+#[test]
+fn temporary_definitions_survive_rollback_but_rows_do_not() {
+    let mut db = Database::new();
+    db.exec(
+        "CREATE TABLE permanent(id INT); BEGIN; INSERT INTO permanent VALUES(9);
+        SAVEPOINT before_create; CREATE TEMPORARY TABLE tmp LIKE permanent;
+        INSERT INTO tmp VALUES(1); ROLLBACK TO before_create",
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        db.execute("SELECT * FROM tmp", &[]).unwrap()["rows"],
+        json!([])
+    );
+    db.exec("INSERT INTO tmp VALUES(2); ROLLBACK", false)
+        .unwrap();
+    for sql in ["SELECT * FROM permanent", "SELECT * FROM tmp"] {
+        assert_eq!(db.execute(sql, &[]).unwrap()["rows"], json!([]));
+    }
+    db.exec("BEGIN; INSERT INTO tmp VALUES(3); COMMIT", false)
+        .unwrap();
+    assert_eq!(
+        db.execute("SELECT * FROM tmp", &[]).unwrap()["rows"],
+        json!([{"id":3}])
+    );
+    db.exec(
+        "BEGIN; SAVEPOINT old_table; DROP TEMPORARY TABLE tmp;
+        CREATE TEMPORARY TABLE tmp(new_col INT); INSERT INTO tmp VALUES(4);
+        ROLLBACK TO old_table",
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        db.execute("SELECT new_col FROM tmp", &[]).unwrap()["rows"],
+        json!([])
+    );
+    db.exec("DROP TEMPORARY TABLE tmp; ROLLBACK", false)
+        .unwrap();
+    assert!(db.execute("SELECT * FROM tmp", &[]).is_err());
+    db.session().unwrap();
+}

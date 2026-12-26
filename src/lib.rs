@@ -782,13 +782,7 @@ impl Database {
                 if self.tables.contains_key(&n) {
                     require(c.if_not_exists, "1050 42S01 table exists")?;
                 } else {
-                    if c.temporary {
-                        require(
-                            self.transaction.is_none(),
-                            "temporary DDL during transaction unsupported",
-                        )?;
-                        self.temporary.insert_mut(n.clone());
-                    }
+                    let temporary = c.temporary;
                     let t = if let Some(source) = &c.like {
                         self.table(&self.table_key(source)?)?.empty_copy(
                             c.name.clone(),
@@ -799,6 +793,12 @@ impl Database {
                         Table::create(c, options)?
                     };
                     self.validate_constraint_names(&n, &t)?;
+                    if temporary {
+                        self.temporary.insert_mut(n.clone());
+                        if let Some(tx) = &mut self.transaction {
+                            tx.temporary_ddl(&n, Some(&t));
+                        }
+                    }
                     self.tables.insert_mut(n, t);
                 }
                 Ok(json!({"affectedRows":0}))
@@ -893,10 +893,11 @@ impl Database {
                         require(if_exists, "unknown table")?;
                         continue;
                     }
-                    require(
-                        !temporary || self.transaction.is_none(),
-                        "temporary DDL during transaction unsupported",
-                    )?;
+                    if temporary {
+                        if let Some(tx) = &mut self.transaction {
+                            tx.temporary_ddl(n, None);
+                        }
+                    }
                     for (key, t) in self.triggers.clone().iter() {
                         if t.table == *n {
                             self.triggers.remove_mut(key);

@@ -927,6 +927,8 @@ Each handle has one transaction. The following rules apply to isolated handles. 
 
 fork() captures the current visible rows, including uncommitted edits, in a separate branch with no inherited transaction or savepoints. reset() rolls back active work, discards temporary tables and restores the default database. USE information_schema supports session selection only.
 
+In a standalone embedded transaction, `CREATE TEMPORARY TABLE` and `DROP TEMPORARY TABLE` survive rollback. Inserts, updates and deletes on temporary tables roll back like other row changes.
+
 Use query(sql, params, { rowMode: 'array' }) to retain duplicate labels. exec(sql, { rowMode: 'array' }) parses a whole script up front and executes it statement by statement, returning one result per statement. It stops on execution errors. Earlier successful statements remain effective unless explicitly rolled back. Use query for bound parameters.
 
 See [sql-ddl-kit integration and reproduction notes](KIT.md) for the native client and the optional mysql-wasm catalog adapter.

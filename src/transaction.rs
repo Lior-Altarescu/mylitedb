@@ -309,6 +309,25 @@ impl Database {
 }
 
 impl Transaction {
+    // Temporary DDL survives rollback. Install the empty definition in every
+    // older snapshot so rows written afterwards are still transactional.
+    pub(super) fn temporary_ddl(&mut self, name: &String, table: Option<&Table>) {
+        for snapshot in std::iter::once(&mut self.start)
+            .chain(self.view.iter_mut())
+            .chain(
+                Rc::make_mut(&mut self.points)
+                    .iter_mut()
+                    .map(|p| &mut p.tables),
+            )
+        {
+            if let Some(table) = table {
+                snapshot.insert_mut(name.clone(), table.clone());
+            } else {
+                snapshot.remove_mut(name);
+            }
+        }
+    }
+
     pub(super) fn consistent(&mut self, local: &Snapshot, dirty: bool) -> Result<Snapshot> {
         let Some(view) = &self.view else {
             self.view = Some(self.start.clone());

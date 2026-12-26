@@ -8,6 +8,34 @@ const start = "START GROUP_REPLICATION";
 const stop = "STOP GROUP_REPLICATION";
 const group = "b4551d96-03a7-11f1-a56b-0242ac120002";
 
+async function groupValidation(query) {
+  const count = async n => assert.deepEqual(await query(
+    "SELECT COUNT_TRANSACTIONS_ROWS_VALIDATING AS n FROM performance_schema.replication_group_member_stats"
+  ),[{n}]);
+  // The existing items row contributes one key. NULL unique values do not
+  // identify rows, and old keys survive deletes until certification cleanup.
+  await count(1);
+  await query("CREATE TABLE gr_test.v(id INT PRIMARY KEY, x INT UNIQUE, y INT)");
+  await query("INSERT INTO gr_test.v VALUES(1,1,1),(2,NULL,2)");
+  await count(4);
+  await query("UPDATE gr_test.v SET y=y+1");
+  await count(4);
+  await query("UPDATE gr_test.v SET x=2 WHERE id=1");
+  await count(5);
+  await query("UPDATE gr_test.v SET id=4 WHERE id=1");
+  await count(6);
+  await query("DELETE FROM gr_test.v");
+  await count(6);
+  await query("START TRANSACTION");
+  await query("INSERT INTO gr_test.v VALUES(9,9,9)");
+  await count(6);
+  await query("ROLLBACK");
+  await query("INSERT INTO gr_test.v VALUES(1,1,1)");
+  await count(6);
+  await query("DROP TABLE gr_test.v");
+  await count(6);
+}
+
 async function groupWriteKeys(query) {
   const reject = sql => assert.rejects(query(sql), {errno:3098,sqlState:"HY000"},sql);
   await query("CREATE TABLE gr_test.noid(x INT)");
@@ -116,7 +144,10 @@ export async function groupLifecycle(query, version, xcomPort, checkKeys=true) {
   const history = await query("SELECT GTID_SUBSET(?,@@global.gtid_executed) AS applied", [group + ":1-3"]);
   assert.equal(history[0].applied,1);
   result.push(history);
-  if (checkKeys) await groupWriteKeys(query);
+  if (checkKeys) {
+    await groupValidation(query);
+    await groupWriteKeys(query);
+  }
   await query(stop);
   await state("OFFLINE");
   await failure(uninstall,1290);

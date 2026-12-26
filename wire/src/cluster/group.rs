@@ -448,7 +448,12 @@ impl Cluster {
                     self.leave_group(i, false);
                     break;
                 }
-                self.0[i].db.group_committed(&event.origin, event.seq, true);
+                self.0[i].db.group_committed(
+                    &event.origin,
+                    event.seq,
+                    true,
+                    event.image.as_ref().ok(),
+                );
             }
         }
     }

@@ -202,12 +202,35 @@ fn encode(row: &Row, formats: &[Format<'_>]) -> Option<Vec<u8>> {
 
 #[derive(Clone, Default)]
 pub(crate) struct RowLog {
+    pub(crate) validation: rpds::RedBlackTreeSet<u64>,
     statements: Tree<(usize, Reverse<usize>), Rc<RowChanges>>,
     bytes: usize,
     unsupported: bool,
 }
 
 impl RowLog {
+    // Keep only fingerprints of index entries. Sharing the transaction log
+    // with savepoints also restores this set on ROLLBACK TO SAVEPOINT.
+    pub(crate) fn validation_keys(
+        &mut self,
+        name: &str,
+        table: &Table,
+        images: &[(Option<Row>, Option<Row>)],
+    ) -> Result<()> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        for (index, idx) in table.indexes.iter().filter(|(_, idx)| idx.unique) {
+            for row in images.iter().flat_map(|(old, new)| old.iter().chain(new)) {
+                let key = idx.key(row)?;
+                if !key.contains(&Null) {
+                    let mut hash = DefaultHasher::new();
+                    (name, index, key).hash(&mut hash);
+                    self.validation.insert_mut(hash.finish());
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn append(
         &mut self,
         key: &str,

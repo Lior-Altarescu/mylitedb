@@ -1433,6 +1433,13 @@ impl Advisory {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Database {
+    pub(crate) fn committed_validation_keys(&self) -> rpds::RedBlackTreeSet<u64> {
+        match &self.shared {
+            Some(s) => s.hub.borrow().committed.row_log.validation.clone(),
+            None => self.row_log.validation.clone(),
+        }
+    }
+
     pub(super) fn copy_committed_log(&mut self) {
         if let Some(s) = &self.shared {
             self.row_log = s.hub.borrow().committed.row_log.clone();

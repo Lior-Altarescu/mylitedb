@@ -2,7 +2,7 @@ use super::*;
 use rust_decimal::{Decimal, RoundingStrategy};
 use BinaryOperator as Op;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Cell {
     Null,
     Num(i64),

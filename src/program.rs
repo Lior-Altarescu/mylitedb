@@ -742,7 +742,9 @@ impl Database {
         // Group Replication checks the target even for a zero-row update.
         // Validate before firing triggers or allocating an auto-increment ID.
         #[cfg(not(target_arch = "wasm32"))]
-        if self.group_online() && self.sql_log_bin() && !self.temporary.contains(&n) {
+        let group_write = self.group_online() && self.sql_log_bin() && !self.temporary.contains(&n);
+        #[cfg(not(target_arch = "wasm32"))]
+        if group_write {
             require(
                 self.table(&n)?.supports_group_writes(),
                 "3098 HY000 The table does not comply with the requirements by an external plugin.",
@@ -789,8 +791,11 @@ impl Database {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(images) = writes.images.filter(|v| !v.is_empty()) {
             let flags = self.check_flags();
-            self.row_log
-                .append(&n, self.tables.get(&n).unwrap(), flags, images);
+            let table = self.tables.get(&n).unwrap();
+            if group_write {
+                self.row_log.validation_keys(&n, table, &images)?;
+            }
+            self.row_log.append(&n, table, flags, images);
         }
         let ids = writes.ids;
         if self.shared.is_some() {

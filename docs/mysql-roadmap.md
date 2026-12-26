@@ -493,4 +493,6 @@ The `--group-accounts` comparison creates a user, grants a default reader role w
 
 Native tests cover independent file-position and GTID imports across archived catch-up, live changes and restart. They verify that the next row imports once and that a fresh seed clears old checkpoints.
 
-Open work includes network failure detection and expulsion timing, longer recovery windows, network recovery and transaction certification. The validation set and conflict and queue counters remain unmodeled. A simulated restart discards runtime-only settings and keeps the recovery verifier.
+`COUNT_TRANSACTIONS_ROWS_VALIDATING` tracks distinct fingerprints of non-NULL primary and unique keys in committed before and after images. The single-member comparison matched MySQL 8.4.10, 9.7.4, 26.7.0 and 26.10.0 for repeated updates, key changes, deletes, rollback and key reuse. The simulator shares this state on group joins and approximates certification cleanup with one-minute intervals, based on a single-member MySQL 8.4.10 observation. Native regressions cover rollback to a savepoint, peer reports, recovery and cleanup. This metric does not perform conflict detection or model the distributed garbage collection protocol.
+
+Open work includes network failure detection and expulsion timing, longer recovery windows, network recovery and transaction certification. Conflict and queue counters remain unmodeled. A simulated restart discards runtime-only settings and keeps the recovery verifier.

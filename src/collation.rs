@@ -65,6 +65,11 @@ impl PartialEq for Label {
     }
 }
 impl Eq for Label {}
+impl std::hash::Hash for Label {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.key, state);
+    }
+}
 impl Ord for Label {
     fn cmp(&self, other: &Self) -> Ordering {
         self.key.cmp(&other.key)

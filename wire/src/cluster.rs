@@ -362,7 +362,7 @@ impl Cluster {
             (sid, seq)
         };
         n.ids.insert(sid.clone(), seq);
-        n.db.group_committed(&sid, seq, false);
+        n.db.group_committed(&sid, seq, false, image.as_ref());
         let published = if let Some(p) = &mut n.projection {
             let physical = image.unwrap_or_else(|| n.db.fork());
             p.published = p

@@ -37,14 +37,42 @@ pub struct GroupMember {
 struct Counters {
     #[cfg(not(target_arch = "wasm32"))]
     executed: History,
+    #[cfg(not(target_arch = "wasm32"))]
+    validation: Validation,
     proposed: i64,
     applied: i64,
     last: String,
 }
 
+// Synchronous local groups have applied the entire previous interval by
+// the next stable-set refresh. Clean lazily on either a read or a commit.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Default)]
+struct Validation {
+    since: Option<std::time::Instant>,
+    keys: rpds::RedBlackTreeSet<u64>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Validation {
+    fn refresh(&mut self, now: std::time::Instant) {
+        let start = self.since.get_or_insert(now);
+        let periods = now.duration_since(*start).as_secs() / 60;
+        if periods > 0 {
+            *start += std::time::Duration::from_secs(periods * 60);
+            self.keys = Default::default();
+        }
+    }
+}
+
 impl Counters {
-    fn populate(&self, row: &mut Row) {
+    fn populate(&mut self, row: &mut Row) {
         row[4] = Num(self.proposed + self.applied);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.validation.refresh(std::time::Instant::now());
+            row[6] = Num(self.validation.keys.size() as i64);
+        }
         row[8] = Text(self.last.clone());
         row[10] = Num(self.applied);
         row[11] = Num(self.proposed);
@@ -210,7 +238,7 @@ impl State {
                     .map(|(index, GroupMember { id, port, counters })| {
                         if stats {
                             row[2] = Text(id.clone());
-                            counters.borrow().populate(&mut row);
+                            counters.borrow_mut().populate(&mut row);
                         } else {
                             row[1] = Text(id.clone());
                             row[3] = Num((*port).into());
@@ -233,7 +261,7 @@ impl State {
                     .collect();
             }
             if stats && group.online {
-                group.counters.borrow().populate(&mut row);
+                group.counters.borrow_mut().populate(&mut row);
             }
             vec![row]
         };
@@ -514,7 +542,7 @@ impl Database {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn group_committed(&self, sid: &str, seq: u64, remote: bool) {
+    pub fn group_committed(&self, sid: &str, seq: u64, remote: bool, image: Option<&Self>) {
         let s = self.server.state.borrow();
         let Some(group) = s.group.as_ref().filter(|g| g.online) else {
             return;
@@ -524,6 +552,11 @@ impl Database {
             counters.applied += 1;
         } else {
             counters.proposed += 1;
+        }
+        let keys = image.unwrap_or(self).committed_validation_keys();
+        counters.validation.refresh(std::time::Instant::now());
+        for &key in keys.iter() {
+            counters.validation.keys.insert_mut(key);
         }
         counters.executed.insert(sid.into(), seq);
         counters.last = format!("{sid}:{seq}");
@@ -541,7 +574,13 @@ impl Database {
         group.quorum_loss = None;
         group.members = members.to_vec();
         group.online = !members.is_empty();
-        if members.is_empty() {
+        if let Some(donor) = members.first() {
+            // New members inherit the certification history, not the
+            // donor's transaction counters. Persistent sets share storage.
+            if !Rc::ptr_eq(&group.counters, &donor.counters) {
+                group.counters.borrow_mut().validation = donor.counters.borrow().validation.clone();
+            }
+        } else {
             group.counters = Default::default();
         }
         group.view = view;
@@ -732,6 +771,8 @@ impl Database {
         group.quorum_loss = None;
         group.members.clear();
         group.online = true;
+        #[cfg(not(target_arch = "wasm32"))]
+        group.counters.borrow_mut().validation.refresh(std::time::Instant::now());
         group.view += 1;
         s.set_runtime("read_only".into(), Num(0));
         Ok(())
@@ -777,4 +818,22 @@ impl Database {
         }
         Ok(json!({"affectedRows":0}))
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn validation_refresh_tracks_group_intervals_across_idle_periods() {
+    use std::time::{Duration, Instant};
+    let mut validation = Validation::default();
+    let start = Instant::now();
+    validation.refresh(start);
+    validation.keys.insert_mut(1);
+    validation.refresh(start + Duration::from_secs(59));
+    assert_eq!(validation.keys.size(), 1);
+    validation.refresh(start + Duration::from_secs(60));
+    assert!(validation.keys.is_empty());
+    validation.refresh(start + Duration::from_secs(239));
+    validation.keys.insert_mut(2);
+    validation.refresh(start + Duration::from_secs(240));
+    assert!(validation.keys.is_empty());
 }

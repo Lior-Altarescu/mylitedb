@@ -77,6 +77,8 @@ struct Hub {
     capture_accounts: bool,
     #[cfg(not(target_arch = "wasm32"))]
     ddl: Option<(Option<LoggedQuery>, Option<Box<Database>>)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    applied_revision: u64,
     revision: u64,
     ranges: Vec<(String, Term, Weak<u32>)>,
     locks: BTreeMap<Key, Weak<u32>>,
@@ -160,6 +162,8 @@ impl Database {
                 capture_accounts: false,
                 #[cfg(not(target_arch = "wasm32"))]
                 ddl: None,
+                #[cfg(not(target_arch = "wasm32"))]
+                applied_revision: 0,
                 revision: 0,
                 ranges: vec![],
                 locks: Default::default(),
@@ -974,7 +978,23 @@ impl Database {
                     let tx = draft.transaction.as_mut().unwrap();
                     let latest =
                         with_private_tables(&hub.committed.tables, &tx.start, &draft.temporary);
-                    tx.rebase(&mut draft.tables, &latest)?;
+                    if let Err(error) = tx.rebase(&mut draft.tables, &latest) {
+                        // An incoming group commit may win a key while our
+                        // transaction still holds its local locks.
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if finishing
+                            && session.dirty
+                            && session.revision < hub.applied_revision
+                            && self.group_online()
+                            && (error.starts_with("1062 ") || error.starts_with("1213 "))
+                        {
+                            drop(hub);
+                            self.abort();
+                            self.refresh();
+                            return Err("1180 HY000 Got error 149 - 'Lock deadlock; Retry transaction' during COMMIT".into());
+                        }
+                        return Err(error);
+                    }
                     draft.views = hub.committed.views.clone();
                     draft.triggers = hub.committed.triggers.clone();
                     draft.events = hub.committed.events.clone();
@@ -1791,6 +1811,7 @@ impl Database {
         hub.committed.procedures = image.procedures.clone();
         hub.committed.routines = image.routines.clone();
         hub.revision += 1;
+        hub.applied_revision = hub.revision;
         self.replicate_accounts(image);
         Ok(())
     }

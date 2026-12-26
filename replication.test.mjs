@@ -2222,9 +2222,9 @@ test("a durable secondary publishes to the primary and earlier peers without los
   })));
   const read="SELECT id FROM writer_rows ORDER BY id";
   const history="SELECT @@gtid_executed AS ids";
-  const expected=[{id:1},{id:2},{id:3}];
+  const expected=[1,2,3,5,6].map(id=>({id}));
   const group="b4551d96-03a7-11f1-a56b-0242ac120002";
-  const ids=group+":1-2:1000002:2000002";
+  const ids=group+":1-2:1000002-1000003:2000002-2000003";
   await withServer(a=>withServer(b=>withServer(async c=>{
     const members=[a,b,c];
     let port=33060;
@@ -2242,6 +2242,15 @@ test("a durable secondary publishes to the primary and earlier peers without los
     assert.deepEqual(await b.query(read),[{id:1}]);
     await a.query("INSERT INTO writer_rows VALUES(2)");
     await b.query("INSERT INTO writer_rows VALUES(3)");
+    // Commit on the secondary first. Rebase the primary's savepoint too.
+    await a.query("START TRANSACTION");
+    await a.query("INSERT INTO writer_rows VALUES(5)");
+    await a.query("SAVEPOINT keep");
+    await a.query("INSERT INTO writer_rows VALUES(7)");
+    await b.query("INSERT INTO writer_rows VALUES(6)");
+    await a.query("INSERT INTO writer_rows VALUES(8)");
+    await a.query("ROLLBACK TO SAVEPOINT keep");
+    await a.query("COMMIT");
     for (const s of members) {
       assert.deepEqual(await s.query(read),expected);
       assert.deepEqual(await s.query(history),[{ids}]);

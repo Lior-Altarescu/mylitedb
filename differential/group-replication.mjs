@@ -281,6 +281,23 @@ export async function groupWriters(nodes,version,freePort) {
     assert.deepEqual(await q(roles),expected);
     assert.deepEqual(await q("SELECT id FROM gr_test.items ORDER BY id"),[1,9,10,11,12].map(id=>({id})));
   }
+  for (const [x,y,suffix] of [[21,22,"1-6:1000004-1000006"],[23,23,"1-6:1000004-1000007"]]) {
+    for (const q of [a,b]) await q("START TRANSACTION");
+    await a(write,[x]);
+    if (x===y) await b(write,[24]); // Must also roll back on the conflicting commit.
+    await b(write,[y]);
+    await a("COMMIT");
+    if (x===y) await assert.rejects(b("COMMIT"),{errno:1180,sqlState:"HY000"});
+    else await b("COMMIT");
+    const ids=group+":"+suffix;
+    for (const q of [a,b]) {
+      assert.deepEqual(await q("SELECT WAIT_FOR_EXECUTED_GTID_SET(?,10) AS pending",[ids]),[{pending:0}]);
+      assert.deepEqual(await q("SELECT @@gtid_executed AS ids"),[{ids}]);
+      const keys=[1,9,10,11,12,21,22];
+      if (x===y) keys.push(23);
+      assert.deepEqual(await q("SELECT id FROM gr_test.items ORDER BY id"),keys.map(id=>({id})));
+    }
+  }
   await b("SET GLOBAL super_read_only=ON");
   await assert.rejects(b(write,[13]),{errno:1290});
   await b(stop);

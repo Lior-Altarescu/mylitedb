@@ -1512,11 +1512,17 @@ impl Table {
         }
         for (id, row) in self.rows.iter() {
             if changed(Some(row), base.rows.get(id)) {
-                require(
-                    base.rows.contains_key(id) || !latest.rows.contains_key(id),
-                    STALE,
-                )?;
-                merged.put(*id, row.clone())?;
+                // A peer may have committed an insert using the same private
+                // row number. Keep both slots and let the unique indexes
+                // decide whether the SQL keys actually conflict.
+                let slot = if !base.rows.contains_key(id) && latest.rows.contains_key(id) {
+                    require(check_conflicts, STALE)?;
+                    merged.serial = merged.serial.max(self.serial).checked_add(1).ok_or(STALE)?;
+                    merged.serial
+                } else {
+                    *id
+                };
+                merged.put(slot, row.clone())?;
             }
         }
         merged.next = merged.next.max(self.next);

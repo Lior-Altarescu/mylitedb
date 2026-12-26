@@ -907,8 +907,8 @@ fn add_nodes(
             "Cluster storage requires a dedicated cluster",
         ));
     }
-    let storage = cluster::topology::Storage::open(config)?;
-    let reopening = storage.as_ref().is_some_and(|s| s.restored());
+    let mut storage = cluster::topology::Storage::open(config)?;
+    let reopening = storage.as_ref().is_some_and(|s| s.reopening());
     if durable && !standalone {
         return Err(io::Error::other(
             "Table storage requires a standalone server",
@@ -947,6 +947,11 @@ fn add_nodes(
     if durable && !restored {
         seed.save_initial_tables()?;
     }
+    let mut stored_nodes = storage
+        .as_mut()
+        .map(|s| s.prepare(&seed))
+        .transpose()?
+        .map(Vec::into_iter);
     let mut ports = vec![];
     for local in 0..=replicas as usize {
         let i = start + local;
@@ -972,15 +977,18 @@ fn add_nodes(
         let listener = TcpListener::bind(("127.0.0.1", port))?;
         let port = listener.local_addr()?.port();
         ports.push(port);
-        let mut db = if persisted || durable {
+        let mut db = if let Some(nodes) = &mut stored_nodes {
+            nodes
+                .next()
+                .ok_or_else(|| io::Error::other("Missing cluster node"))?
+        } else if persisted || durable {
             seed.clone()
         } else {
             seed.fork()
         };
         let mut recovery_group = 0;
-        if let Some(state) = &storage {
-            state.load_node(local, &mut db)?;
-            if state.restored() {
+        if storage.is_some() {
+            if reopening {
                 recovery_group = local;
                 for other in &cluster.0 {
                     if db

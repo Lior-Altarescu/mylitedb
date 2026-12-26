@@ -107,7 +107,15 @@ impl Link {
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
+struct Initialization {
+    uuids: Vec<String>,
+    image: Value,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Topology {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    initializing: Option<Initialization>,
     shape: Value,
     pub primary: usize,
     pub links: Vec<Link>,
@@ -134,7 +142,21 @@ impl Storage {
                 .map_err(|_| io::Error::other("Invalid cluster topology"))?;
             if saved.shape != shape
                 || saved.primary >= count
-                || saved.links.len() != count
+                || match &saved.initializing {
+                    Some(init) => {
+                        !saved.links.is_empty()
+                            || saved.primary != 0
+                            || init.uuids.len() != count
+                            || !init.image.is_object()
+                            || init
+                                .uuids
+                                .iter()
+                                .collect::<std::collections::HashSet<_>>()
+                                .len()
+                                != count
+                    }
+                    None => saved.links.len() != count,
+                }
                 || saved
                     .links
                     .iter()
@@ -149,37 +171,66 @@ impl Storage {
                 shape,
                 primary: 0,
                 links: vec![],
+                initializing: None,
             }
         };
         Ok(Some(Self { store, topology }))
     }
-    pub(crate) fn restored(&self) -> bool {
-        !self.topology.links.is_empty()
+    pub(crate) fn reopening(&self) -> bool {
+        !self.topology.links.is_empty() || self.topology.initializing.is_some()
     }
-    pub(crate) fn load_node(&self, index: usize, db: &mut Database) -> io::Result<()> {
-        let path = self.store.node_dir(index)?;
-        let alternate = self
-            .topology
-            .links
-            .get(index)
-            .is_some_and(|link| link.alternate);
-        let exists = db.open_table_slot(&path, alternate)?;
-        if exists != self.restored()
-            || exists
-                && db.node_identity().map_err(io::Error::other)?.0
-                    != self.topology.links[index].uuid
-        {
-            return Err(io::Error::other(
-                "Missing or mismatched cluster node snapshot",
-            ));
+
+    pub(crate) fn prepare(&mut self, seed: &Database) -> io::Result<Vec<Database>> {
+        let mut nodes = vec![];
+        let mut missing = vec![];
+        let count = self.topology.shape["nodes"]
+            .as_array()
+            .ok_or_else(|| io::Error::other("Expected cluster node identities"))?
+            .len();
+        for index in 0..count {
+            let mut db = seed.fork();
+            let path = self.store.node_dir(index)?;
+            if let Some(link) = self.topology.links.get(index) {
+                if !db.open_table_slot(&path, link.alternate)?
+                    || db.node_identity().map_err(io::Error::other)?.0 != link.uuid
+                {
+                    return Err(io::Error::other(
+                        "Missing or mismatched cluster node snapshot",
+                    ));
+                }
+            } else {
+                let resume = self
+                    .topology
+                    .initializing
+                    .as_ref()
+                    .map(|init| (init.uuids[index].as_str(), &init.image));
+                if !db.prepare_cluster_node(&path, resume)? {
+                    missing.push(index);
+                }
+            }
+            nodes.push(db);
         }
-        if !exists {
-            db.save_initial_tables()?;
+        if !self.reopening() {
+            // Publish the evaluated seed, never initSql or the launcher password.
+            // All destinations have been locked and checked before this write.
+            let uuids = nodes
+                .iter()
+                .map(|db| db.node_identity().map(|(id, _)| id))
+                .collect::<Result<_>>()
+                .map_err(io::Error::other)?;
+            self.topology.initializing = Some(Initialization {
+                uuids,
+                image: seed.cluster_seed_image().map_err(io::Error::other)?,
+            });
+            self.store.save(&json!(self.topology))?;
         }
-        Ok(())
+        for i in missing {
+            nodes[i].save_initial_tables()?;
+        }
+        Ok(nodes)
     }
     pub(crate) fn install(mut self, cluster: &mut Cluster, dual: bool) -> io::Result<usize> {
-        if self.restored() {
+        if self.topology.initializing.take().is_none() {
             for (i, link) in self.topology.links.iter_mut().enumerate() {
                 // Recovered queues use source cursors even after replay. The
                 // local log positions restart independently on each node.

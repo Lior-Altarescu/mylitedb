@@ -59,6 +59,12 @@ fn new_uuid() -> Result<String> {
     ))
 }
 
+enum OpenMode {
+    Standalone,
+    Cluster,
+    NewCluster,
+}
+
 const FILE: &str = "mylitedb-tables-v1.json";
 fn snapshot_file(alternate: bool) -> &'static str {
     if alternate {
@@ -497,12 +503,64 @@ impl Database {
     }
 
     pub fn open_table_store(&mut self, path: &str) -> io::Result<bool> {
-        self.open_table_slot(path, false)
+        self.open_slot(path, false, OpenMode::Standalone)
     }
 
     pub fn open_table_slot(&mut self, path: &str, alternate: bool) -> io::Result<bool> {
+        self.open_slot(path, alternate, OpenMode::Cluster)
+    }
+
+    pub fn cluster_seed_image(&self) -> Result<Value> {
+        self.data_image()
+    }
+
+    // Hold the table lock from preflight through publication of the topology.
+    // A missing topology alone never authorizes adopting existing snapshots.
+    pub fn prepare_cluster_node(
+        &mut self,
+        path: &str,
+        resume: Option<(&str, &Value)>,
+    ) -> io::Result<bool> {
+        let mode = if resume.is_some() {
+            OpenMode::Cluster
+        } else {
+            OpenMode::NewCluster
+        };
+        let exists = self.open_slot(path, false, mode)?;
+        if let Some((uuid, image)) = resume {
+            let invalid = || io::Error::other("Mismatched initializing cluster node");
+            if uuid.len() != 36
+                || !History::parse(&format!("{uuid}:1")).is_ok_and(|h| h.covers(uuid, 1, 1))
+            {
+                return Err(invalid());
+            }
+            if exists {
+                let (actual, ids) = self.node_identity().map_err(io::Error::other)?;
+                if actual != uuid
+                    || !ids.text().is_empty()
+                    || &self.data_image().map_err(io::Error::other)? != image
+                {
+                    return Err(invalid());
+                }
+            } else {
+                self.restore_data(image).map_err(io::Error::other)?;
+                let store = self
+                    .table_store
+                    .as_mut()
+                    .and_then(Rc::get_mut)
+                    .ok_or_else(invalid)?;
+                store.uuid = uuid.to_owned();
+            }
+        }
+        Ok(exists)
+    }
+
+    fn open_slot(&mut self, path: &str, alternate: bool, mode: OpenMode) -> io::Result<bool> {
         let file = Store::open(path, "tables")?;
         let data = file.read(snapshot_file(alternate), LIMIT)?;
+        if matches!(mode, OpenMode::NewCluster) && data.is_some() {
+            return Err(io::Error::other("Cluster snapshot without topology"));
+        }
         if data.is_none() && file.read(snapshot_file(!alternate), LIMIT)?.is_some() {
             return Err(io::Error::other("Missing active table snapshot"));
         }
@@ -522,6 +580,11 @@ impl Database {
             }
         }
         let upgrade = data.is_some() && saved.is_none();
+        // Only a standalone store may assign a new identity to a legacy
+        // file. Cluster snapshots must already match the topology UUID.
+        if upgrade && !matches!(mode, OpenMode::Standalone) {
+            return Err(io::Error::other("Cluster snapshot has no identity"));
+        }
         let (uuid, ids, archive, checkpoints) = match saved {
             Some(v) => v,
             None => (

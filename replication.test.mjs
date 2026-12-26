@@ -1691,3 +1691,92 @@ test("reseed cannot orphan a downstream relay that still needs the old source lo
     assert.deepEqual(await leaf.query("SELECT * FROM relay_only"),[{id:1}]);
   },opts);
 });
+
+async function unfinishedCluster(t, options={}) {
+  const {createServer}=await import("node:net");
+  const {once}=await import("node:events");
+  const {readFile}=await import("node:fs/promises");
+  const {join}=await import("node:path");
+  const clusterDir=await clusterDirectory(t);
+  const opts={executable,clusterDir,replicas:2,binlog:true,...options};
+  // Binding fails after the initial images are saved and before the final
+  // topology is published. No runtime fault injection hook is required.
+  const busy=createServer().listen(0,"127.0.0.1");
+  await once(busy,"listening");
+  try {
+    await assert.rejects(withCluster(async()=>{}, {...opts,port:busy.address().port}),
+      /in use|permitted|AddrInUse/i);
+  } finally { busy.close(); }
+  const file=join(clusterDir,"mylitedb-cluster-v1.json");
+  const node=i=>join(clusterDir,"node-"+i,"mylitedb-tables-v1.json");
+  const text=await readFile(file,"utf8");
+  const {initializing}=JSON.parse(text.slice(text.indexOf("\n")+1));
+  assert.equal(initializing.uuids.length,3);
+  return {opts,file,node,text,uuids:initializing.uuids};
+}
+
+for (const version of ["8.4","9.7","26.7","26.10"]) {
+  test(version+" clusterDir resumes interrupted initialization from the original seed",async t=>{
+    const {readFile,unlink}=await import("node:fs/promises");
+    const initSql="CREATE TABLE boot_rows(id INT PRIMARY KEY); INSERT INTO boot_rows VALUES(7); "+
+      "CREATE USER 'boot_reader'@'%' IDENTIFIED BY 'private-boot-fixture'; GRANT SELECT ON boot_db.* TO 'boot_reader'@'%'";
+    const {opts,file,node,text,uuids}=await unfinishedCluster(t,{
+      version,database:"boot_db",password:"private-launch-fixture",initSql,
+    });
+    assert.equal(text.includes("private-launch-fixture"),false);
+    assert.equal(text.includes("private-boot-fixture"),false);
+    // Model an interruption after saving only the first node.
+    await unlink(node(1));
+    await unlink(node(2));
+    const retry={...opts,password:"fresh-launch-fixture",initSql:"INVALID INIT MUST NOT RUN"};
+    await withCluster(async cluster=>{
+      for(const [i,n] of cluster.nodes.entries()){
+        assert.equal((await n.query("SELECT @@server_uuid AS id"))[0].id,uuids[i]);
+        const reader=await n.connect({user:"boot_reader",password:"private-boot-fixture",database:"boot_db"});
+        try { assert.deepEqual((await reader.query("SELECT * FROM boot_rows"))[0],[{id:7}]); }
+        finally {await reader.end();}
+      }
+      await cluster.primary.query("INSERT INTO boot_rows VALUES(8)");
+      await cluster.waitForReplication();
+    },retry);
+    assert.equal((await readFile(file,"utf8")).includes('"initializing"'),false);
+    await withCluster(async ({nodes})=>{
+      for (const n of nodes)
+        assert.deepEqual(await n.query("SELECT * FROM boot_rows ORDER BY id"),[{id:7},{id:8}]);
+    },retry);
+  });
+}
+
+test("clusterDir refuses unrelated snapshots and changed identities during initialization",async t=>{
+  const {copyFile,readFile,unlink}=await import("node:fs/promises");
+  const {opts,file,node,text}=await unfinishedCluster(t);
+  await assert.rejects(withCluster(async()=>{}, {...opts,replicas:1}), /Incompatible cluster topology/);
+  await copyFile(node(0),node(1));
+  await assert.rejects(withCluster(async()=>{},opts), /Mismatched initializing cluster node/);
+  assert.equal(await readFile(file,"utf8"),text);
+  const original=await readFile(node(1));
+  await unlink(file);
+  await unlink(node(0));
+  await assert.rejects(withCluster(async()=>{},opts), /Cluster snapshot without topology/);
+  await assert.rejects(readFile(node(0)),{code:"ENOENT"});
+  await assert.rejects(readFile(file),{code:"ENOENT"});
+  assert.deepEqual(await readFile(node(1)),original);
+});
+
+test("clusterDir recovers before the first node write and rejects a missing node after publication", async t=>{
+  const {unlink}=await import("node:fs/promises");
+  const {opts,node,uuids}=await unfinishedCluster(t,{
+    binlog:false, coPrimary:true, initSql:"CREATE TABLE seeded(id INT); INSERT INTO seeded VALUES(5)",
+  });
+  for(const i of [0,1,2]) await unlink(node(i));
+  await withCluster(async ({nodes})=>{
+    for(const [i,n] of nodes.entries()){
+      assert.equal((await n.query("SELECT @@server_uuid AS id"))[0].id,uuids[i]);
+      assert.deepEqual(await n.query("SELECT * FROM seeded"),[{id:5}]);
+    }
+    await nodes[1].query("INSERT INTO seeded VALUES(6)");
+    assert.deepEqual(await nodes[0].query("SELECT * FROM seeded ORDER BY id"),[{id:5},{id:6}]);
+  },{...opts,initSql:undefined});
+  await unlink(node(2));
+  await assert.rejects(withCluster(async()=>{},opts),/Missing or mismatched cluster node snapshot/);
+});

@@ -506,7 +506,7 @@ test("single-member GTIDs survive reopening a durable binlog", async t => {
   const {groupLifecycle} = await import("./differential/group-replication.mjs");
   const group = "b4551d96-03a7-11f1-a56b-0242ac120002";
   await withServer(async server => {
-    await groupLifecycle(server.query.bind(server),"8.4",33061);
+    await groupLifecycle(server.query.bind(server),"8.4",33061,false);
     const [status] = await server.query("SHOW BINARY LOG STATUS");
     assert.ok(status.Executed_Gtid_Set.includes(group + ":1-3"));
   }, options);
@@ -2127,4 +2127,35 @@ test("a fresh group seed clears the secondary's previous import checkpoint",asyn
     assert.equal(await read(b),null);
   },opts),{...opts,dataDir:await clusterDirectory(t),persistedGlobalsDir:await clusterDirectory(t)});
   await withServer(async b=>assert.equal(await read(b),null),{...opts,persistedGlobalsDir:undefined});
+});
+
+test("group write checks follow prepared statements, trigger targets and plugin state",async ()=>{
+  const {configureGroup}=await import("./differential/group-replication.mjs");
+  await withServer(async server=>{
+    await configureGroup([{port:server.port,query:server.query.bind(server)}],"8.4",()=>33061);
+    await server.query("CREATE TABLE audit_rows(id INT NOT NULL)");
+    await server.query("CREATE TABLE items(id INT PRIMARY KEY)");
+    await server.query("CREATE TRIGGER audit_insert AFTER INSERT ON items FOR EACH ROW INSERT INTO audit_rows VALUES(NEW.id)");
+    const conn=await server.connect();
+    try {
+      const insert=id=>conn.execute("INSERT INTO audit_rows VALUES(?)",[id]);
+      await insert(1);
+      await server.query("SET GLOBAL group_replication_bootstrap_group=ON");
+      try { await server.query("START GROUP_REPLICATION"); }
+      finally { await server.query("SET GLOBAL group_replication_bootstrap_group=OFF"); }
+      const invalid={errno:3098,sqlState:"HY000"};
+      await assert.rejects(insert(2),invalid);
+      await assert.rejects(server.query("INSERT INTO items VALUES(3)"),invalid);
+      assert.deepEqual(await server.query("SELECT id FROM items"),[]);
+      assert.deepEqual(await server.query("SELECT id FROM audit_rows"),[{id:1}]);
+      await server.query("ALTER TABLE audit_rows ADD UNIQUE KEY uq(id)");
+      await insert(4);
+      await server.query("INSERT INTO items VALUES(5)");
+      await server.query("STOP GROUP_REPLICATION");
+      await server.query("SET GLOBAL read_only=OFF");
+      await server.query("CREATE TABLE after_stop(id INT)");
+      await server.query("INSERT INTO after_stop SELECT id FROM audit_rows");
+      assert.deepEqual(await server.query("SELECT id FROM after_stop ORDER BY id"),[{id:1},{id:4},{id:5}]);
+    } finally { await conn.end(); }
+  },{version:"8.4",executable});
 });

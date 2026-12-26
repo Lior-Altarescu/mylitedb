@@ -739,6 +739,15 @@ impl Database {
             !self.firing.contains(&n),
             "1442 HY000 trigger cannot modify invoking table",
         )?;
+        // Group Replication checks the target even for a zero-row update.
+        // Validate before firing triggers or allocating an auto-increment ID.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.group_online() && self.sql_log_bin() && !self.temporary.contains(&n) {
+            require(
+                self.table(&n)?.supports_group_writes(),
+                "3098 HY000 The table does not comply with the requirements by an external plugin.",
+            )?;
+        }
         let mut writes = table::Writes::default();
         #[cfg(not(target_arch = "wasm32"))]
         if self.capture_rows() && !self.temporary.contains(&n) {

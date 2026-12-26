@@ -339,6 +339,19 @@ impl Table {
             }
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn supports_group_writes(&self) -> bool {
+        self.engine() == "INNODB"
+            && (self.indexes.contains_key("primary")
+                || self.indexes.values().any(|idx| {
+                    idx.unique
+                        && idx.expression.is_none()
+                        && !idx.fields.is_empty()
+                        && idx.prefixes.iter().all(Option::is_none)
+                        && idx.fields.iter().all(|&i| self.columns[i].required)
+                }))
+    }
+
     pub(crate) fn group_key(&self, known: &[bool], nonnull: &[bool]) -> bool {
         self.indexes.values().any(|idx| {
             idx.unique

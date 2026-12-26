@@ -417,6 +417,8 @@ SELECT * FROM performance_schema.replication_group_members;
 STOP GROUP_REPLICATION;
 ```
 
+While the group is online, logged inserts, updates and deletes require an InnoDB table with a primary key or a unique index covering complete, non-nullable columns. MySQL error 3098 can occur even when an update matches no rows. You can still read a keyless table and use `ALTER TABLE` to add a qualifying key. Temporary tables and sessions with `sql_log_bin=OFF` are exempt.
+
 Stopping the online member enables both read-only flags. On a disposable test instance, use `SET GLOBAL read_only=OFF` before `UNINSTALL PLUGIN group_replication`. The 26.x profiles use the local server port and require a recovery account configured on the `group_replication_recovery` channel. See [the lifecycle test](differential/group-replication.mjs) for the setup.
 
 For restart tests, use `SET PERSIST` for a runtime change that should survive restart or `SET PERSIST_ONLY` to defer it. The simulator keeps the plugin installed through `server.restart()`. To reopen a standalone server in a separate process, supply both `dataDir` for plugin installation and `persistedGlobalsDir` for the settings. Both may point to the same private directory.

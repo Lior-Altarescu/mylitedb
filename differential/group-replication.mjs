@@ -8,7 +8,46 @@ const start = "START GROUP_REPLICATION";
 const stop = "STOP GROUP_REPLICATION";
 const group = "b4551d96-03a7-11f1-a56b-0242ac120002";
 
-export async function groupLifecycle(query, version, xcomPort) {
+async function groupWriteKeys(query) {
+  const reject = sql => assert.rejects(query(sql), {errno:3098,sqlState:"HY000"},sql);
+  await query("CREATE TABLE gr_test.noid(x INT)");
+  const before = await query("SELECT @@gtid_executed AS ids");
+  for (const sql of [
+    "INSERT INTO gr_test.noid VALUES(1)",
+    "INSERT IGNORE INTO gr_test.noid VALUES(1)",
+    "REPLACE INTO gr_test.noid VALUES(1)",
+    "UPDATE gr_test.noid SET x=3 WHERE x=42",
+    "DELETE FROM gr_test.noid",
+  ]) await reject(sql);
+  assert.deepEqual(await query("SELECT * FROM gr_test.noid FOR UPDATE"),[]);
+  assert.deepEqual(await query("SELECT @@gtid_executed AS ids"),before);
+  await query("SET SESSION sql_log_bin=OFF");
+  try { await query("INSERT INTO gr_test.noid VALUES(3)"); }
+  finally { await query("SET SESSION sql_log_bin=ON"); }
+  await query("CREATE TEMPORARY TABLE gr_test.scratch(x INT)");
+  await query("INSERT INTO gr_test.scratch VALUES(1)");
+  await query("START TRANSACTION");
+  await query("INSERT INTO gr_test.items VALUES(2)");
+  await reject("INSERT INTO gr_test.noid VALUES(4)");
+  await query("COMMIT");
+  assert.deepEqual(await query("SELECT id FROM gr_test.items ORDER BY id"),[{id:1},{id:2}]);
+  assert.deepEqual(await query("SELECT x FROM gr_test.noid"),[{x:3}]);
+  await query("TRUNCATE TABLE gr_test.noid");
+  await query("ALTER TABLE gr_test.noid ADD PRIMARY KEY(x)");
+  await query("INSERT INTO gr_test.noid VALUES(5)");
+  await query("CREATE TABLE gr_test.nullable_key(x INT NOT NULL,y INT, UNIQUE(x,y))");
+  await reject("INSERT INTO gr_test.nullable_key VALUES(1,1)");
+  await query("CREATE TABLE gr_test.full_key(x INT NOT NULL,y INT NOT NULL, UNIQUE(x,y))");
+  await query("INSERT INTO gr_test.full_key VALUES(1,1)");
+  await query("CREATE TABLE gr_test.short_key(x VARCHAR(20) NOT NULL, UNIQUE(x(4)))");
+  await reject("INSERT INTO gr_test.short_key VALUES('text')");
+  for (const engine of ["MEMORY","MYISAM"]) {
+    await query("CREATE TABLE gr_test.t_"+engine+"(id INT PRIMARY KEY) ENGINE="+engine);
+    await reject("INSERT INTO gr_test.t_"+engine+" VALUES(1)");
+  }
+}
+
+export async function groupLifecycle(query, version, xcomPort, checkKeys=true) {
   const result = [];
   const [{uuid, port}] = await query("SELECT @@server_uuid AS uuid, @@port AS port");
   const mysqlStack = version.startsWith("26.");
@@ -77,6 +116,7 @@ export async function groupLifecycle(query, version, xcomPort) {
   const history = await query("SELECT GTID_SUBSET(?,@@global.gtid_executed) AS applied", [group + ":1-3"]);
   assert.equal(history[0].applied,1);
   result.push(history);
+  if (checkKeys) await groupWriteKeys(query);
   await query(stop);
   await state("OFFLINE");
   await failure(uninstall,1290);

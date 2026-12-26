@@ -83,6 +83,20 @@ impl Conditions {
                 "1646 HY000 SIGNAL/RESIGNAL can only use a CONDITION defined with SQLSTATE".into(),
             );
         };
+        Signal::parse(Some(code), tail, names)
+    }
+
+    pub(super) fn resignal(&self, tokens: &[Token], names: &[String]) -> Result<Signal> {
+        if tokens.first().is_none_or(|t| word(t) == "SET") {
+            Signal::parse(None, tokens, names)
+        } else {
+            self.signal(tokens, names)
+        }
+    }
+}
+
+impl Signal {
+    fn parse(code: Option<String>, tail: &[Token], names: &[String]) -> Result<Self> {
         let mut assignments = vec![];
         if let [set, items @ ..] = tail {
             require(word(set) == "SET", UNBALANCED)?;
@@ -122,7 +136,7 @@ impl Conditions {
 
 #[derive(Clone)]
 pub(in crate::program) struct Signal {
-    code: String,
+    code: Option<String>,
     assignments: Vec<(String, Source)>,
 }
 
@@ -138,7 +152,13 @@ impl Signal {
     // Capture values at execution, including changes made since an earlier
     // invocation. Conversion errors are ordinary conditions visible to handlers.
     pub(super) fn resolve(&self, frame: &[Cell], session: &prepared::Cache) -> Result<Record> {
-        let code = &self.code;
+        let code = self.code.as_ref().ok_or(UNBALANCED)?;
+        let mut record = Self::defaults(code);
+        self.assign(&mut record, frame, session)?;
+        Ok(record)
+    }
+
+    fn defaults(code: &str) -> Record {
         let (default_errno, default_message) = if code.starts_with("01") {
             (1642, "Unhandled user-defined warning condition")
         } else if code.starts_with("02") {
@@ -146,12 +166,65 @@ impl Signal {
         } else {
             (1644, "Unhandled user-defined exception condition")
         };
-        let mut record = Record {
+        Record {
+            is_error: !code.starts_with("01"),
             errno: default_errno,
-            state: code.clone(),
+            state: code.to_owned(),
             message: default_message.to_owned(),
             fields: Some(Default::default()),
+        }
+    }
+
+    pub(super) fn rethrow(
+        &self,
+        active: &[HandlerFrame],
+        frame: &[Cell],
+        session: &prepared::Cache,
+        current: &mut Vec<Record>,
+        warnings: &mut Vec<(u16, String)>,
+    ) -> Result<()> {
+        let h = active
+            .last()
+            .ok_or("1645 0K000 RESIGNAL when handler not active")?;
+        current.clone_from(&h.records);
+        let original = current.last().ok_or(UNBALANCED)?;
+        // A replacement SQLSTATE appends a fresh condition, inheriting only
+        // the message. SET alone edits the handled condition in place.
+        let mut record = if let Some(code) = &self.code {
+            let mut r = Self::defaults(code);
+            r.message.clone_from(&original.message);
+            r
+        } else {
+            original.clone()
         };
+        if let Err(e) = self.assign(&mut record, frame, session) {
+            let mut parts = e.splitn(3, ' ');
+            if let (Some(errno), Some(state), Some(msg)) = (
+                parts.next().and_then(|n| n.parse().ok()),
+                parts.next(),
+                parts.next(),
+            ) {
+                current.push(Record::generated(errno, state, msg));
+            } else {
+                current.clear();
+            }
+            return Err(e);
+        }
+        let warning = if self.code.is_some() {
+            record.state.starts_with("01")
+        } else {
+            current.pop();
+            h.warning
+        };
+        current.push(record);
+        if !warning {
+            return Err(current.last().unwrap().error());
+        }
+        warnings.extend(current.iter().map(|r| (r.errno, r.message.clone())));
+        Ok(())
+    }
+
+    fn assign(&self, record: &mut Record, frame: &[Cell], session: &prepared::Cache) -> Result<()> {
         for (key, source) in &self.assignments {
             let invalid = |value: &str| {
                 format!("1231 42000 Variable '{key}' can't be set to the value of '{value}'")
@@ -192,11 +265,21 @@ impl Signal {
                 if key == "MESSAGE_TEXT" {
                     record.message = value;
                 } else {
-                    record.fields.as_mut().unwrap().insert(key.clone(), value);
+                    record
+                        .fields
+                        .get_or_insert_with(|| {
+                            [
+                                ("CLASS_ORIGIN".to_owned(), "ISO 9075".to_owned()),
+                                ("SUBCLASS_ORIGIN".to_owned(), "ISO 9075".to_owned()),
+                            ]
+                            .into_iter()
+                            .collect()
+                        })
+                        .insert(key.clone(), value);
                 }
             }
         }
-        Ok(record)
+        Ok(())
     }
 }
 

@@ -81,13 +81,17 @@ impl Database {
         self.warnings.len().min(u16::MAX as usize) as u16
     }
     pub(crate) fn show_warnings(&self, arrays: bool, request: Report) -> Value {
-        let error = |(code, msg): &(u16, String)| {
+        let error = |(i, (code, msg)): (usize, &(u16, String))| {
+            if let Some(r) = self.diag_records.get(i) {
+                return r.is_error;
+            }
             self.has_error || (*code == 1758 && msg == "Invalid condition number")
         };
         let visible = self
             .warnings
             .iter()
-            .filter(|row| !request.errors_only || error(row));
+            .enumerate()
+            .filter(|row| !request.errors_only || error(*row));
         if request.count {
             let n = visible.count().min(u16::MAX as usize) as u16;
             let column = if request.errors_only {
@@ -111,7 +115,7 @@ impl Database {
         let rows: Vec<_> = visible
             .skip(request.offset)
             .take(request.limit)
-            .map(|row @ (code, msg)| {
+            .map(|row @ (_, (code, msg))| {
                 let level = if error(row) {
                     "Error"
                 } else if !self.has_error

@@ -916,7 +916,9 @@ impl Database {
                 }
                 return Ok(());
             }
-            ShowCreate { .. } | ShowTables { .. } | ShowColumns { .. } | ShowVariable { .. } => {
+            // These reports check the relation and filter each field at execution.
+            ExplainTable { .. } | ShowColumns { .. } => return Ok(()),
+            ShowCreate { .. } | ShowTables { .. } | ShowVariable { .. } => {
                 return require(admin, DENIED)
             }
             _ => {

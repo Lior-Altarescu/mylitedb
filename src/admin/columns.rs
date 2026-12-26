@@ -170,6 +170,47 @@ impl Database {
         !self.server.column_grants(db, name).is_empty()
     }
 
+    // A table-level DELETE or SHOW VIEW grant allows the report but exposes
+    // no fields on its own. Check access before resolving the table or view.
+    pub(crate) fn describe_privileges(&self, key: &str) -> Result<impl Fn(&str) -> String> {
+        let (db, name) = schema::parts(key);
+        let grants = self.server.column_grants(db, name);
+        let table = ACTIONS.map(|p| self.server.permits(p, db, name));
+        require(
+            table.contains(&true)
+                || !grants.is_empty()
+                || [
+                    "DELETE",
+                    "CREATE",
+                    "DROP",
+                    "ALTER",
+                    "INDEX",
+                    "CREATE VIEW",
+                    "SHOW VIEW",
+                    "TRIGGER",
+                ]
+                .iter()
+                .any(|p| self.server.permits(p, db, name)),
+            TABLE_DENIED,
+        )?;
+        Ok(move |column: &str| {
+            ACTIONS
+                .iter()
+                .zip(table)
+                .filter_map(|(action, all)| {
+                    let allowed = all
+                        || grants.get(*action).is_some_and(|fields| {
+                            fields
+                                .iter()
+                                .any(|field| field.eq_ignore_ascii_case(column))
+                        });
+                    allowed.then(|| action.to_ascii_lowercase())
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+    }
+
     // None denotes a relation-wide privilege. An empty set hides all columns.
     pub(crate) fn visible_columns(&self, db: &str, name: &str) -> Option<BTreeSet<String>> {
         if ACTIONS.iter().any(|p| self.server.permits(p, db, name)) {

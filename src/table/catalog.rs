@@ -248,6 +248,50 @@ impl Table {
             .push(constraint);
         Ok(())
     }
+    fn apply_view_alias(&mut self, alias: &TableAlias) -> Option<()> {
+        if !alias.columns.is_empty() {
+            if alias.columns.len() != self.columns.len() {
+                return None;
+            }
+            for (c, n) in self.columns.iter_mut().zip(&alias.columns) {
+                c.name.clone_from(&n.name.value);
+            }
+        }
+        Some(())
+    }
+
+    fn merge_view_columns(&self, rhs: &Self, op: SetOperator) -> Option<Table> {
+        if self.columns.len() != rhs.columns.len() {
+            return None;
+        }
+        let mut result = Table::default();
+        for (a, b) in self.columns.iter().zip(&rhs.columns) {
+            let required = match op {
+                SetOperator::Union => a.required && b.required,
+                SetOperator::Except => a.required,
+                SetOperator::Intersect => a.required || b.required,
+            };
+            let (kind, collation) = if a.kind == b.kind && a.collation == b.collation {
+                (a.kind.clone(), a.collation.clone())
+            } else if matches!(a.kind, DataType::Varbinary(Some(0))) {
+                (b.kind.clone(), b.collation.clone())
+            } else if matches!(b.kind, DataType::Varbinary(Some(0))) {
+                (a.kind.clone(), a.collation.clone())
+            } else {
+                sets::union::merged_declaration((self, &a.name), (rhs, &b.name))?
+            };
+            let default = projected_default(&kind, required)?;
+            result.columns.push(Column {
+                name: a.name.clone(),
+                required,
+                kind,
+                collation,
+                default,
+            });
+        }
+        Some(result)
+    }
+
     pub(crate) fn virtual_table(names: &[&str], rows: Vec<Row>) -> Self {
         let mut table = Self::default();
         for name in names {
@@ -266,7 +310,42 @@ impl Table {
     }
 }
 
+// MySQL reports a type default for non-nullable expression and set outputs.
+// A direct field projection instead preserves its declared default.
+fn projected_default(kind: &DataType, required: bool) -> Option<Cell> {
+    if !required {
+        return Some(Null);
+    }
+    use DataType::*;
+    Some(match kind {
+        Varchar(_) | Char(_) => Cell::Text("".into()),
+        Decimal(spec) => {
+            let (_, scale) = precision(*spec).ok()?;
+            Cell::Text(format!("{:.*}", scale as usize, 0.0))
+        }
+        TinyInt(_) | UnsignedTinyInt(_) | SmallInt(_) | UnsignedSmallInt(_) | MediumInt(_)
+        | UnsignedMediumInt(_) | Int(_) | Integer(_) | BigInt(_) | UnsignedInt(_)
+        | UnsignedInteger(_) | UnsignedBigInt(_) => Num(0),
+        _ => Null,
+    })
+}
+
 impl Database {
+    pub(crate) fn describe_relation(
+        &self,
+        name: &ObjectName,
+        arrays: bool,
+        full: bool,
+    ) -> Result<Value> {
+        let key = self.table_key(name)?;
+        let privileges = self.describe_privileges(&key)?;
+        if self.views.contains_key(&key) && !self.temporary.contains(&key) {
+            let view = self.view_columns(&key).ok_or(admin::views::INVALID_VIEW)?;
+            return Ok(view.describe(arrays, full, privileges));
+        }
+        Ok(self.table(&key)?.describe(arrays, full, privileges))
+    }
+
     // Resolve declarations without evaluating view bodies or stored functions.
     pub(crate) fn view_columns(&self, key: &str) -> Option<Table> {
         self.project_view(key, &mut std::collections::BTreeMap::new(), 0)
@@ -282,13 +361,87 @@ impl Database {
             return entry.clone();
         }
         let view = self.views.get(key)?;
-        if depth >= 64 || view.query.with.is_some() {
+        if depth >= 64 {
             return None;
         }
         // Mark in-progress entries to break cycles and reuse completed subviews.
         cache.insert(key.to_owned(), None);
-        let SetExpr::Select(select) = view.query.body.as_ref() else {
+        let output =
+            self.project_view_query(&view.query, schema::parts(key).0, Tree::new(), cache, depth)?;
+        cache.insert(key.to_owned(), Some(output.clone()));
+        Some(output)
+    }
+
+    fn project_view_query(
+        &self,
+        query: &Query,
+        db: &str,
+        mut ctes: Tree<String, Table>,
+        cache: &mut std::collections::BTreeMap<String, Option<Table>>,
+        depth: usize,
+    ) -> Option<Table> {
+        if depth >= 64 {
             return None;
+        }
+        if let Some(with) = &query.with {
+            for cte in &with.cte_tables {
+                // Recursive CTEs take nullable types from the anchor only.
+                let anchor = match cte.query.body.as_ref() {
+                    SetExpr::SetOperation {
+                        op: SetOperator::Union,
+                        left,
+                        right,
+                        ..
+                    } if with.recursive
+                        && matches!(right.as_ref(), SetExpr::Select(step)
+                            if step.from.iter().any(|s| matches!(&s.relation,TableFactor::Table {name,..}
+                            if name.0.len() == 1 && name.0[0].value == cte.alias.name.value))) =>
+                    {
+                        Some(left)
+                    }
+                    _ => None,
+                };
+                let mut table = if let Some(anchor) = anchor {
+                    let mut table = self.project_view_body(anchor, db, &ctes, cache, depth + 1)?;
+                    for c in &mut table.columns {
+                        c.required = false;
+                        c.default = Null;
+                    }
+                    table
+                } else {
+                    self.project_view_query(&cte.query, db, ctes.clone(), cache, depth + 1)?
+                };
+                table.apply_view_alias(&cte.alias)?;
+                ctes.insert_mut(cte.alias.name.value.clone(), table);
+            }
+        }
+        self.project_view_body(&query.body, db, &ctes, cache, depth)
+    }
+
+    fn project_view_body(
+        &self,
+        body: &SetExpr,
+        db: &str,
+        ctes: &Tree<String, Table>,
+        cache: &mut std::collections::BTreeMap<String, Option<Table>>,
+        depth: usize,
+    ) -> Option<Table> {
+        if depth >= 64 {
+            return None;
+        }
+        let select = match body {
+            SetExpr::Select(s) => s,
+            SetExpr::Query(q) => {
+                return self.project_view_query(q, db, ctes.clone(), cache, depth + 1)
+            }
+            SetExpr::SetOperation {
+                op, left, right, ..
+            } => {
+                let left = self.project_view_body(left, db, ctes, cache, depth + 1)?;
+                let right = self.project_view_body(right, db, ctes, cache, depth + 1)?;
+                return left.merge_view_columns(&right, *op);
+            }
+            _ => return None,
         };
         let mut scope = expr::Scope::new();
         let mut fields = vec![];
@@ -301,30 +454,42 @@ impl Database {
                     .map(|j| (&j.relation, Some(&j.join_operator))),
             )
         }) {
-            let TableFactor::Table { name, alias, .. } = factor else {
-                return None;
-            };
-            let (db, table) = match name.0.as_slice() {
-                [t] => (schema::parts(key).0, t),
-                [d, t] => (d.value.as_str(), t),
+            let nested;
+            let (base, owner) = match factor {
+                TableFactor::Derived {
+                    lateral: false,
+                    subquery,
+                    alias: Some(alias),
+                } => {
+                    let mut inner =
+                        self.project_view_query(subquery, db, ctes.clone(), cache, depth + 1)?;
+                    inner.apply_view_alias(alias)?;
+                    nested = inner;
+                    (&nested, alias.name.value.clone())
+                }
+                TableFactor::Table { name, alias, .. } => {
+                    let source = schema::parent(db, name).ok()?;
+                    let cte = match name.0.as_slice() {
+                        [name] => ctes.get(&name.value),
+                        _ => None,
+                    };
+                    let base = if let Some(t) = cte {
+                        t
+                    } else if self.temporary.contains(&source) {
+                        return None;
+                    } else if let Some(t) = self.tables.get(&source) {
+                        t
+                    } else {
+                        nested = self.project_view(&source, cache, depth + 1)?;
+                        &nested
+                    };
+                    let owner = alias.as_ref().map_or(source, |a| a.name.value.clone());
+                    (base, owner)
+                }
                 _ => return None,
             };
-            let source = schema::key(db, &table.value);
-            if self.temporary.contains(&source) {
-                return None;
-            }
-            let nested;
-            let base = if let Some(t) = self.tables.get(&source) {
-                t
-            } else {
-                nested = self.project_view(&source, cache, depth + 1)?;
-                &nested
-            };
-            let owner = alias
-                .as_ref()
-                .map_or(source.as_str(), |a| a.name.value.as_str());
             let start = scope.len();
-            scope.extend(base.scope(owner));
+            scope.extend(base.scope(&owner));
             for (i, mut field) in base.columns.iter().cloned().enumerate() {
                 if matches!(op, Some(JoinOperator::LeftOuter(_))) {
                     field.required = false;
@@ -364,6 +529,31 @@ impl Database {
             };
             let mut column = if let Some(field) = lookup(expr) {
                 field.clone()
+            } else if let Expr::Value(
+                Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
+            ) = expr
+            {
+                Column {
+                    name: s.clone(),
+                    required: true,
+                    default: Text(String::new()),
+                    kind: DataType::Varchar(Some(CharacterLength::IntegerLength {
+                        length: s.chars().count() as u64,
+                        unit: None,
+                    })),
+                    collation: self
+                        .connection_collation
+                        .unwrap_or(collation::DEFAULT)
+                        .to_owned(),
+                }
+            } else if matches!(expr, Expr::Value(Literal::Null)) {
+                Column {
+                    name: "NULL".into(),
+                    required: false,
+                    default: Null,
+                    kind: DataType::Varbinary(Some(0)),
+                    collation: String::new(),
+                }
             } else {
                 let signed_difference = self
                     .mode
@@ -382,10 +572,10 @@ impl Database {
                 };
                 Column {
                     name: expr.to_string(),
+                    default: projected_default(&kind, field.required)?,
                     kind,
                     required: field.required,
                     collation: String::new(),
-                    default: Null,
                 }
             };
             if let Some(label) = label {
@@ -393,7 +583,6 @@ impl Database {
             }
             output.columns.push(column);
         }
-        cache.insert(key.to_owned(), Some(output.clone()));
         Some(output)
     }
 
@@ -1298,7 +1487,7 @@ impl Table {
             v => Text(v.to_string()),
         }
     }
-    pub(crate) fn describe(&self, arrays: bool, full: bool) -> Value {
+    fn describe(&self, arrays: bool, full: bool, privileges: impl Fn(&str) -> String) -> Value {
         let mut columns = vec!["Field", "Type", "Null", "Key", "Default", "Extra"];
         if full {
             columns.insert(2, "Collation");
@@ -1308,7 +1497,11 @@ impl Table {
             .columns
             .iter()
             .enumerate()
-            .map(|(i, c)| {
+            .filter_map(|(i, c)| {
+                let rights = privileges(&c.name);
+                if rights.is_empty() {
+                    return None;
+                }
                 let mut values = vec![
                     json!(c.name),
                     json!(c.kind.to_string().to_ascii_lowercase()),
@@ -1333,12 +1526,13 @@ impl Table {
                         },
                     );
                     let comment = self.column_comment(i);
-                    values.extend([json!("select,insert,update,references"), json!(comment)]);
+                    values.extend([json!(rights), json!(comment)]);
                 }
-                record(&columns, values, arrays)
+                Some(record(&columns, values, arrays))
             })
             .collect();
-        if full {
+        // An empty report still needs field packets on the wire.
+        if full || rows.is_empty() {
             json!({"columns":columns,"rows":rows})
         } else {
             json!({"rows":rows})

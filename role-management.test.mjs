@@ -1,3 +1,4 @@
+import { describeAccess } from "./differential/describe-access.mjs";
 import { grantReports } from "./differential/grant-reports.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -65,6 +66,48 @@ test("SHOW GRANTS expands active and specified roles without changing membership
     const admin = await server.connect();
     try {
       await grantReports(admin,user => server.connect({user,password:""}));
+    } finally {
+      await admin.end();
+    }
+  },{executable}));
+
+test("SYSTEM_USER protects direct grantees and authorizes editors through active nested roles", () =>
+  withServer(async server => {
+    await server.query("CREATE ROLE sr_admin, sr_inherit");
+    await server.query("GRANT SYSTEM_USER ON *.* TO sr_admin");
+    await server.query("GRANT sr_admin TO sr_inherit");
+    await server.query("CREATE USER sr_editor, sr_target");
+    await server.query("GRANT CREATE USER ON *.* TO sr_editor");
+    await server.query("GRANT SELECT ON ddl_test.* TO sr_editor");
+    await server.query("GRANT sr_inherit TO sr_target, sr_editor");
+    const editor = await server.connect({user:"sr_editor", password:""});
+    const lock = () => editor.query("ALTER USER sr_target ACCOUNT LOCK");
+    const unlock = () => editor.query("ALTER USER sr_target ACCOUNT UNLOCK");
+    try {
+      await lock();
+      await server.query("SET DEFAULT ROLE sr_inherit TO sr_target");
+      await unlock();
+      await server.query("GRANT SYSTEM_USER ON *.* TO sr_target");
+      await assert.rejects(lock(), {errno:1227, sqlState:"42000"});
+      await editor.query("SET ROLE ALL");
+      await unlock();
+      await editor.query("SET ROLE NONE");
+      await assert.rejects(lock(), {errno:1227, sqlState:"42000"});
+    } finally {
+      await editor.end();
+    }
+  }, {executable}));
+
+test("DESCRIBE and SHOW FULL COLUMNS respect grants on tables and views", () =>
+  withServer(async server => {
+    const admin = await server.connect();
+    try {
+      const rows = await describeAccess(admin,user=>server.connect({user,password:"",database:""}));
+      const expected = [
+        [["id","select"],["price","update"]], [], [],
+        [["id","select"],["price","select"],["hidden","select"]],
+      ];
+      assert.deepEqual(rows,[...expected,...expected]);
     } finally {
       await admin.end();
     }

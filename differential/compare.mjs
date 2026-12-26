@@ -1,3 +1,4 @@
+import {describeAccess} from "./describe-access.mjs";
 import {grantReports} from "./grant-reports.mjs";
 import { createHash } from "node:crypto";
 import { eventDateFunctions } from "./event-date-functions.mjs";
@@ -85,6 +86,10 @@ try {
   results.push(...await classicCases(reference, candidate));
   results.push(...await binaryCases(reference, candidate));
   results.push(...await loadCases(reference, candidate));
+  results.push({name:"SHOW FULL COLUMNS and DESCRIBE privilege filtering",
+    expected:await describeAccess(reference,user=>mysql.createConnection({socketPath,user})),
+    actual:await describeAccess(candidate,user=>server.connect({user,password:"",database:""})),
+  });
   results.push({name:"SHOW GRANTS with active, explicit and nested roles",
     expected:await grantReports(reference,user=>mysql.createConnection({socketPath,user,database:"ddl_test"})),
     actual:await grantReports(candidate,user=>server.connect({user,password:""})),

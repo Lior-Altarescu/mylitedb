@@ -356,3 +356,54 @@ pub(crate) fn fields(db: &Database, body: &SetExpr, charset: u16) -> Option<Vec<
         })
         .collect()
 }
+
+// Reuse set-operation promotion for projected view declarations, including
+// wildcard expansion and derived sources that have no live table binding.
+pub(crate) fn merged_declaration(
+    left: (&Table, &str),
+    right: (&Table, &str),
+) -> Option<(DataType, String)> {
+    fn declared((table, name): (&Table, &str)) -> Option<Column> {
+        let item = SelectItem::UnnamedExpr(Expr::Identifier(Ident::new(name)));
+        Column::projection(&item, Some(table))
+    }
+    let mut c = declared(left)?;
+    c.merge(declared(right)?);
+    if c.conflict {
+        return None;
+    }
+    use DataType::*;
+    let kind = match c.kind {
+        Kind::Null => return None,
+        Kind::Integer { bits, unsigned } => match (bits, unsigned) {
+            (8, false) => TinyInt(None),
+            (8, true) => UnsignedTinyInt(None),
+            (16, false) => SmallInt(None),
+            (16, true) => UnsignedSmallInt(None),
+            (24, false) => MediumInt(None),
+            (24, true) => UnsignedMediumInt(None),
+            (32, false) => Int(None),
+            (32, true) => UnsignedInt(None),
+            (_, false) => BigInt(None),
+            (_, true) => UnsignedBigInt(None),
+        },
+        Kind::Decimal(scale) => Decimal(ExactNumberInfo::PrecisionAndScale(
+            c.width.checked_sub(1 + u64::from(scale != 0))?,
+            scale.into(),
+        )),
+        Kind::Text => {
+            let size = Some(CharacterLength::IntegerLength {
+                length: c.width,
+                unit: None,
+            });
+            if c.fixed {
+                Char(size)
+            } else {
+                Varchar(size)
+            }
+        }
+        Kind::Binary if c.fixed => Binary(Some(c.width)),
+        Kind::Binary => Varbinary(Some(c.width)),
+    };
+    Some((kind, c.mode.map(|(name, _)| name).unwrap_or_default()))
+}

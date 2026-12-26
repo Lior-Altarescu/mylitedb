@@ -521,6 +521,9 @@ impl Database {
         // see conditions raised by statements inside this invocation.
         let mut arguments = std::mem::take(&mut self.warnings);
         let result = p.run(self, &mut values, arrays, &mut progress);
+        if result.is_ok() && !arguments.is_empty() && !self.diag_records.is_empty() {
+            self.diag_records.splice(0..0, arguments.iter().map(|(code, msg)| Record::warning(*code, msg)));
+        }
         arguments.append(&mut self.warnings);
         self.warnings = arguments;
         self.mode = mode;

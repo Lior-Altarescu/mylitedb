@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn unwrap(mut e: &Expr) -> &Expr {
+pub(crate) fn unwrap(mut e: &Expr) -> &Expr {
     while let Expr::Nested(inner)
     | Expr::UnaryOp {
         op: UnaryOperator::Plus,

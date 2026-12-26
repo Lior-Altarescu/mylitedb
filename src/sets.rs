@@ -1,6 +1,9 @@
 mod analytic;
 pub(super) use analytic::Analytic;
 mod range;
+mod window_key;
+use std::rc::Rc;
+use window_key::WindowKey;
 pub(crate) mod union;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -319,8 +322,8 @@ impl Database {
 const INVALID_BOUND: &str = "3586 HY000 Window '<unnamed window>': frame start or end is negative, NULL or of non-integral type";
 pub(super) struct Window {
     parent: Option<String>,
-    keys: Vec<usize>,
-    order: Vec<(usize, bool)>,
+    keys: Vec<Rc<WindowKey>>,
+    order: Vec<(Rc<WindowKey>, bool)>,
     framed: bool,
     start: Bound,
     end: Bound,
@@ -526,12 +529,17 @@ impl Window {
             keys: w
                 .partition_by
                 .iter()
-                .map(|e| col(scope, e))
+                .map(|e| WindowKey::bind(e, scope, args))
                 .collect::<Result<_>>()?,
             order: w
                 .order_by
                 .iter()
-                .map(|e| Ok((col(scope, &e.expr)?, e.asc.unwrap_or(true))))
+                .map(|e| {
+                    Ok((
+                        WindowKey::bind(&e.expr, scope, args)?,
+                        e.asc.unwrap_or(true),
+                    ))
+                })
                 .collect::<Result<_>>()?,
             framed: w.window_frame.is_some(),
             start: Bound::Edge,
@@ -583,11 +591,19 @@ pub(super) fn window(function: &Analytic, window: &Window, rows: &[Row]) -> Resu
         ..
     } = window;
     let physical = *physical;
-    let range_keys = range::Keys::new(window, rows)?;
+    let keys = keys
+        .iter()
+        .map(|key| key.values(rows))
+        .collect::<Result<Vec<_>>>()?;
+    let order = order
+        .iter()
+        .map(|(key, asc)| Ok((key.values(rows)?, *asc)))
+        .collect::<Result<Vec<_>>>()?;
+    let range_keys = range::Keys::new(window, &order, rows.len())?;
     let mut groups = BTreeMap::<Row, Vec<usize>>::new();
-    for (i, r) in rows.iter().enumerate() {
+    for i in 0..rows.len() {
         groups
-            .entry(keys.iter().map(|&k| r[k].clone()).collect())
+            .entry(keys.iter().map(|k| k[i].clone()).collect())
             .or_default()
             .push(i);
     }
@@ -608,11 +624,11 @@ pub(super) fn window(function: &Analytic, window: &Window, rows: &[Row]) -> Resu
             }
             order
                 .iter()
-                .map(|&(k, asc)| {
-                    if asc {
-                        rows[a][k].cmp(&rows[b][k])
+                .map(|(k, asc)| {
+                    if *asc {
+                        k[a].cmp(&k[b])
                     } else {
-                        rows[b][k].cmp(&rows[a][k])
+                        k[b].cmp(&k[a])
                     }
                 })
                 .find(|c| !c.is_eq())

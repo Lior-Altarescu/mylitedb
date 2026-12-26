@@ -122,13 +122,13 @@ pub(super) fn dispatch(
     if let Some((scope, _, exit, body)) = handler {
         let resume = if exit { scope.end } else { *pc };
         *pc = body.start;
+        warnings.clear();
         active.push(HandlerFrame {
             body,
             scope_start: scope.start,
             resume,
             records: current.to_vec(),
-            error: error.cloned(),
-            warnings: std::mem::take(warnings),
+            warning,
         });
         true
     } else {

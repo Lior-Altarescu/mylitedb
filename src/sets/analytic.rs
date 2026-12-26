@@ -158,7 +158,9 @@ impl Window {
                 _ => false,
             };
             require(
-                !used && !self.keys.contains(&i) && !self.order.iter().any(|(j, _)| *j == i),
+                !used
+                    && !self.keys.iter().any(|k| k.term.references(i))
+                    && !self.order.iter().any(|(k, _)| k.term.references(i)),
                 error,
             )?;
         }

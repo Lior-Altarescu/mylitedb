@@ -17,7 +17,7 @@ pub(super) enum Step {
         end: usize,
     },
     HandlerReturn,
-    Resignal,
+    Resignal(conditions::Signal),
     Diagnostics(area::Read),
     Signal(conditions::Signal),
     Open(usize),
@@ -166,8 +166,7 @@ struct HandlerFrame {
     scope_start: usize,
     resume: usize,
     records: Vec<area::Record>,
-    error: Option<String>,
-    warnings: Vec<(u16, String)>,
+    warning: bool,
 }
 
 mod area;
@@ -471,13 +470,7 @@ impl RowProgram {
             }
             declaring = false;
             validate_trigger_step(part, trigger.before)?;
-            if let [cmd] = part {
-                if word(cmd) == "RESIGNAL" {
-                    steps.push(Step::Resignal);
-                    continue;
-                }
-            }
-            if matches!(word(&part[0]).as_str(), "GET" | "SIGNAL") {
+            if matches!(word(&part[0]).as_str(), "GET" | "SIGNAL" | "RESIGNAL") {
                 // Row columns must never be bound as bare diagnostic targets.
                 let names = scope[row_width..]
                     .iter()
@@ -485,6 +478,8 @@ impl RowProgram {
                     .collect::<Vec<_>>();
                 steps.push(if word(&part[0]) == "GET" {
                     Step::Diagnostics(area::Read::trigger(&part[1..], &names)?)
+                } else if word(&part[0]) == "RESIGNAL" {
+                    Step::Resignal(conditions.resignal(&part[1..], &names)?)
                 } else {
                     Step::Signal(conditions.signal(&part[1..], &names)?)
                 });
@@ -647,16 +642,13 @@ impl RowProgram {
                             ));
                         }
                     }
-                    Step::Resignal => {
-                        let h = active
-                            .last()
-                            .ok_or("1645 0K000 RESIGNAL when handler not active")?;
-                        current.clone_from(&h.records);
-                        if let Some(error) = &h.error {
-                            return Err(error.clone());
-                        }
-                        warnings.clone_from(&h.warnings);
-                    }
+                    Step::Resignal(signal) => signal.rethrow(
+                        &active,
+                        &row[self.row_width..],
+                        &self.session,
+                        &mut current,
+                        &mut warnings,
+                    )?,
                     Step::Assign(i, expr) => {
                         let value = expr.eval(row)?;
                         row[*i] = if *i < self.row_width {
@@ -715,9 +707,9 @@ impl RowProgram {
                 }
             } else if current.is_empty() {
                 current.extend(
-                    warnings.iter().map(|(code, msg)| {
-                        Record::generated(*code, area::warning_state(*code), msg)
-                    }),
+                    warnings
+                        .iter()
+                        .map(|(code, msg)| Record::warning(*code, msg)),
                 );
             }
             if !handlers::dispatch(
@@ -920,8 +912,8 @@ pub(super) fn compile(
         }
         declaring = false;
         match part {
-            [cmd] if word(cmd) == "RESIGNAL" => {
-                steps.push(Step::Resignal);
+            [cmd, tail @ ..] if word(cmd) == "RESIGNAL" => {
+                steps.push(Step::Resignal(conditions.resignal(tail, &names)?));
                 continue;
             }
             [cmd, tail @ ..] if word(cmd) == "GET" => {
@@ -1090,23 +1082,12 @@ impl Program {
                         } else {
                             row_count = -1;
                             let message = "Invalid condition number".to_owned();
-                            current.push(area::Record {
-                                fields: None,
-                                errno: 1758,
-                                state: "35000".into(),
-                                message: message.clone(),
-                            });
+                            current.push(Record::generated(1758, "35000", &message));
                             db.warnings.push((1758, message));
                         }
                     }
-                    Step::Resignal => {
-                        let h = active
-                            .last()
-                            .ok_or("1645 0K000 RESIGNAL when handler not active")?;
-                        if let Some(error) = &h.error {
-                            return Err(error.clone());
-                        }
-                        db.warnings.clone_from(&h.warnings);
+                    Step::Resignal(signal) => {
+                        signal.rethrow(&active, frame, &db.cache, &mut current, &mut db.warnings)?
                     }
                     Step::Signal(signal) => {
                         let r = raised.insert(signal.resolve(frame, &db.cache)?);
@@ -1255,12 +1236,13 @@ impl Program {
             }
             if outcome.is_err() || !db.warnings.is_empty() {
                 let warning = outcome.is_ok();
-                let signaled = match step {
-                    Step::Signal(_) => raised.as_ref(),
-                    Step::Resignal => active.last().and_then(|h| h.records.last()),
-                    _ => None,
-                };
-                let errno = if let Err(e) = &outcome {
+                let signaled = raised.as_ref();
+                let errno = if matches!(step, Step::Resignal(_)) && !current.is_empty() {
+                    if !warning {
+                        row_count = -1;
+                    }
+                    current.last().unwrap().errno
+                } else if let Err(e) = &outcome {
                     let mut parts = e.split_whitespace();
                     let Some(errno) = parts.next().and_then(|n| n.parse::<u16>().ok()) else {
                         return Err(e.clone());
@@ -1278,9 +1260,7 @@ impl Program {
                             signaled
                                 .filter(|r| r.errno == *errno && r.message == *message)
                                 .cloned()
-                                .unwrap_or_else(|| {
-                                    Record::generated(*errno, area::warning_state(*errno), message)
-                                }),
+                                .unwrap_or_else(|| Record::warning(*errno, message)),
                         );
                     }
                     let last = current.last().unwrap();
@@ -1309,14 +1289,14 @@ impl Program {
                         current[0].message = msg.clone();
                         db.warnings.push((1329, msg));
                     } else {
-                        db.diag_record = current.last().cloned();
+                        db.diag_records.clone_from(&current);
                         outcome?;
                     }
                 }
             }
         }
         if !db.warnings.is_empty() {
-            db.diag_record = current.last().cloned();
+            db.diag_records.clone_from(&current);
         }
         Ok(result)
     }

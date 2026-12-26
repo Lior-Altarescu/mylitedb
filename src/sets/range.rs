@@ -75,17 +75,92 @@ impl Offset {
         }
     }
 
-    pub(super) fn validate(&self, kind: &DataType) -> Result<()> {
-        use DataType::*;
-        let temporal = matches!(kind, Date | Datetime(_) | Timestamp(..) | Time(..));
-        let number = numbers::bounds(kind).is_some()
-            || matches!(kind, Decimal(_) | Float(_) | Double | DoublePrecision);
-        require(temporal || number, BAD_ORDER)?;
+    fn validate(&self, ty: RangeType) -> Result<()> {
+        let temporal = ty == RangeType::Temporal;
+        let number = ty == RangeType::Number;
         match self {
             Self::Number(_) => require(number, "3588 HY000 Window '<unnamed window>' with RANGE frame has ORDER BY expression of datetime type. Only INTERVAL bound value allowed."),
             Self::Interval { .. } => require(temporal, "3589 HY000 Window '<unnamed window>' with RANGE frame has ORDER BY expression of numeric type, INTERVAL bound value not allowed."),
         }
     }
+}
+
+// Resolve from declarations, including unchosen branches and empty inputs.
+#[derive(Clone, Copy, PartialEq)]
+enum RangeType {
+    Number,
+    Temporal,
+}
+
+fn range_type<'a>(term: &Term, kind: &impl Fn(usize) -> Option<&'a DataType>) -> Result<RangeType> {
+    use RangeType::*;
+    let declared = |ty: &DataType| {
+        use DataType::*;
+        if matches!(ty, Date | Datetime(_) | Timestamp(..) | Time(..)) {
+            Ok(Temporal)
+        } else if numbers::bounds(ty).is_some()
+            || matches!(ty, Decimal(_) | Float(_) | Double | DoublePrecision)
+        {
+            Ok(Number)
+        } else {
+            Err(BAD_ORDER.into())
+        }
+    };
+    match term {
+        Term::Field(index) => declared(kind(*index).ok_or(BAD_ORDER)?),
+        Term::Cast(_, ty) => declared(ty),
+        Term::Shift(..) => Ok(Temporal),
+        Term::Binary(..) | Term::Not(_) | Term::IsNull(..) | Term::In(..) | Term::Round(..) => {
+            Ok(Number)
+        }
+        Term::Const(
+            Cell::Num(_) | Cell::Unsigned(_) | Cell::Fixed(_) | Cell::Wide(_) | Cell::Real(_),
+        ) => Ok(Number),
+        Term::Func(name, _)
+            if matches!(
+                name.as_str(),
+                "ABS"
+                    | "FLOOR"
+                    | "CEIL"
+                    | "CEILING"
+                    | "YEAR"
+                    | "MONTH"
+                    | "DAY"
+                    | "LENGTH"
+                    | "CHAR_LENGTH"
+            ) =>
+        {
+            Ok(Number)
+        }
+        Term::Func(name, _) if matches!(name.as_str(), "DATE" | "TIME") => Ok(Temporal),
+        Term::Func(name, args) if name == "NULLIF" => range_type(&args[0], kind),
+        Term::Func(name, args) if matches!(name.as_str(), "COALESCE" | "IFNULL" | "IF") => {
+            branch_type(args.iter().skip(usize::from(name == "IF")), kind)
+        }
+        Term::Case(arms, default) => branch_type(
+            arms.iter()
+                .map(|(_, value)| value)
+                .chain(std::iter::once(default.as_ref())),
+            kind,
+        ),
+        _ => Err(BAD_ORDER.into()),
+    }
+}
+
+fn branch_type<'a, 'b>(
+    values: impl Iterator<Item = &'b Term>,
+    kind: &impl Fn(usize) -> Option<&'a DataType>,
+) -> Result<RangeType> {
+    let mut result = None;
+    for value in values {
+        if matches!(value, Term::Const(Cell::Null)) {
+            continue;
+        }
+        let ty = range_type(value, kind)?;
+        require(result.is_none_or(|prior| prior == ty), BAD_ORDER)?;
+        result = Some(ty);
+    }
+    result.ok_or_else(|| BAD_ORDER.into())
 }
 
 impl Window {
@@ -103,10 +178,10 @@ impl Window {
         kind: impl Fn(usize) -> Option<&'a DataType>,
     ) -> Result<()> {
         for offset in self.offsets() {
-            let [(index, _)] = self.order.as_slice() else {
+            let [(key, _)] = self.order.as_slice() else {
                 return Err(BAD_ORDER.into());
             };
-            offset.validate(kind(*index).ok_or(BAD_ORDER)?)?;
+            offset.validate(range_type(&key.term, &kind)?)?;
         }
         Ok(())
     }
@@ -183,19 +258,22 @@ pub(super) struct Keys {
 }
 
 impl Keys {
-    pub(super) fn new(w: &Window, rows: &[Row]) -> Result<Option<Self>> {
+    pub(super) fn new(
+        w: &Window,
+        order: &[(window_key::Values, bool)],
+        len: usize,
+    ) -> Result<Option<Self>> {
         if w.offsets().next().is_none() {
             return Ok(None);
         }
-        let &[(column, ascending)] = w.order.as_slice() else {
+        let [(column, ascending)] = order else {
             return Err(BAD_ORDER.into());
         };
         Ok(Some(Self {
-            values: rows
-                .iter()
-                .map(|row| Key::from_cell(&row[column]))
+            values: (0..len)
+                .map(|i| Key::from_cell(&column[i]))
                 .collect::<Result<_>>()?,
-            ascending,
+            ascending: *ascending,
         }))
     }
 

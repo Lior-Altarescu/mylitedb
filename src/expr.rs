@@ -858,6 +858,8 @@ impl Term {
                         Num(n) => n.checked_abs().map(Num).ok_or("integer overflow".into()),
                         Fixed(d) => Ok(Fixed(d.abs())),
                         Real(d) => Ok(Real(d.abs())),
+                        Unsigned(_) => Ok(value),
+                        Sum(_) | Average(_) | Wide(_) => Ok(Wide(value.big()?.abs())),
                         _ => Err("ABS needs number".into()),
                     },
                     "NULLIF" => {

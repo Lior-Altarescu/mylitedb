@@ -39,6 +39,7 @@ pub(crate) struct Record {
     // None denotes a server-generated condition. SIGNAL defaults all ten
     // optional fields to empty strings, including the two origins.
     pub(super) fields: Option<std::collections::BTreeMap<String, String>>,
+    pub is_error: bool,
     pub errno: u16,
     pub state: String,
     pub message: String,
@@ -63,10 +64,19 @@ pub(super) fn metadata(key: &str) -> bool {
 impl Record {
     pub(crate) fn generated(errno: u16, state: &str, message: &str) -> Self {
         Self {
+            is_error: true,
             errno,
             state: state.into(),
             message: message.into(),
             fields: None,
+        }
+    }
+    // INSERT IGNORE can downgrade errors such as 1062 while keeping the
+    // original SQLSTATE. Severity cannot be inferred from SQLSTATE alone.
+    pub(in crate::program) fn warning(errno: u16, message: &str) -> Self {
+        Self {
+            is_error: errno == 1758,
+            ..Self::generated(errno, warning_state(errno), message)
         }
     }
     fn field(&self, key: &str) -> String {
@@ -228,7 +238,7 @@ impl Database {
         } else {
             Err(r.error())
         };
-        self.diag_record = Some(r);
+        self.diag_records = vec![r];
         result
     }
 
@@ -237,12 +247,13 @@ impl Database {
         let records: Vec<_> = self
             .warnings
             .iter()
-            .map(|(code, msg)| {
-                self.diag_record
-                    .as_ref()
+            .enumerate()
+            .map(|(i, (code, msg))| {
+                self.diag_records
+                    .get(i)
                     .filter(|r| r.errno == *code && r.message == *msg)
                     .cloned()
-                    .unwrap_or_else(|| Record::generated(*code, warning_state(*code), msg))
+                    .unwrap_or_else(|| Record::warning(*code, msg))
             })
             .collect();
         let values = read.values(&[], &records, self.diag_row_count, &[], Some(self))?;

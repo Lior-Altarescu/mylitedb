@@ -375,7 +375,7 @@ impl Database {
         let event = admin::threads::statement_event(&c);
         let preserve = matches!(c, Command::Warnings(_));
         if !preserve {
-            self.diag_record = None;
+            self.diag_records.clear();
         }
         let result = match c {
             Command::Diagnostic(t) => self.session_signal(&t),
@@ -394,14 +394,14 @@ impl Database {
             {
                 if let Ok(code) = code.parse::<u16>() {
                     if state.len() == 5 {
-                        self.warnings = vec![(code, message.to_owned())];
                         self.has_error = true;
-                        if self.diag_record.as_ref().is_none_or(|r| {
+                        if self.diag_records.last().is_none_or(|r| {
                             r.errno != code || r.state != state || r.message != message
                         }) {
-                            self.diag_record =
-                                Some(program::Record::generated(code, state, message));
+                            self.diag_records = vec![program::Record::generated(code, state, message)];
                         }
+                        self.warnings = self.diag_records.iter()
+                            .map(|r| (r.errno, r.message.clone())).collect();
                     }
                 }
             }

@@ -129,7 +129,7 @@ pub struct Database {
     function_warnings: std::cell::RefCell<Vec<(u16, String)>>,
     has_error: bool,
     diag_row_count: i64,
-    diag_record: Option<program::Record>,
+    diag_records: Vec<program::Record>,
     socket: Option<String>,
     relaxed: bool,
     version: Version,
@@ -422,9 +422,9 @@ impl Database {
                     .table(&self.table_key(&ObjectName(vec![name.clone()]))?)?
                     .show_indexes(&name.value, arrays))
             }
-            Statement::ExplainTable { table_name, .. } => Ok(self
-                .table(&self.table_key(&table_name)?)?
-                .describe(arrays, false)),
+            Statement::ExplainTable { table_name, .. } => {
+                self.describe_relation(&table_name, arrays, false)
+            }
             Statement::ShowColumns {
                 full,
                 extended: false,
@@ -434,7 +434,7 @@ impl Database {
                     .show_in
                     .and_then(|i| i.parent_name)
                     .ok_or("expected table")?;
-                Ok(self.table(&self.table_key(&name)?)?.describe(arrays, full))
+                self.describe_relation(&name, arrays, full)
             }
             Statement::ShowVariables {
                 filter: Some(ShowStatementFilter::Like(key)),
@@ -1131,7 +1131,7 @@ impl Database {
         self.warnings.clear();
         self.has_error = false;
         self.diag_row_count = 0;
-        self.diag_record = None;
+        self.diag_records.clear();
         for name in self.temporary.iter() {
             self.tables.remove_mut(name);
         }

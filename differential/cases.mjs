@@ -13,6 +13,8 @@ import {foreignCases,foreignErrors} from "./foreign-keys.mjs";
 import {constraintCases,constraintErrors} from "./constraints.mjs";
 import {indexCases,indexErrors} from "./indexes.mjs";
 import {groupingCases,groupingErrors} from "./grouping.mjs";
+import {expressionWindowCases,expressionWindowErrors} from "./window-expressions.mjs";
+import {resignalCases,resignalErrors} from "./resignal.mjs";
 import {windowCases,windowErrors} from "./windows.mjs";
 const stable = value => {
   if (value instanceof Date) return value.toISOString();
@@ -213,6 +215,8 @@ const cases = [
     q("DROP TABLE orm_numbers"),
   ]],
   ...windowCases,
+  ...expressionWindowCases,
+  ...resignalCases,
   ...groupingCases,
   ...indexCases,
   ...constraintCases,
@@ -268,6 +272,8 @@ const errors = new Map([
   ...scopeErrors,
   ...viewErrors,
   ...windowErrors,
+  ...expressionWindowErrors,
+  ...resignalErrors,
   ...groupingErrors,
   ...indexErrors,
   ...constraintErrors,

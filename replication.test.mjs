@@ -1863,3 +1863,62 @@ test("rewritten relay ALTER preserves destination rows on conflict", async t=>{
     assert.deepEqual(await r.query("SELECT * FROM mirror.inventory ORDER BY id"),[{id:1},{id:42}]);
   },opts);
 });
+
+async function reopenGroup(t,version,binlog,check,failure) {
+  const {coldGroup}=await import("./differential/group-replication.mjs");
+  const options=async ()=>{
+    const dataDir=await clusterDirectory(t);
+    return {version,binlog,executable,dataDir,persistedGlobalsDir:dataDir};
+  };
+  const first=await options(),second=await options();
+  let port=33060;
+  const run=(phase,...servers)=>coldGroup(servers.map(n=>({port:n.port,query:n.query.bind(n)})),version,()=>++port,phase);
+  await withServer(a=>withServer(async b=>{
+    first.port=a.port;
+    second.port=b.port;
+    await run(0,a,b);
+    if (failure==="unlogged row") {
+      await b.query("SET GLOBAL read_only=OFF");
+      await b.query("SET SESSION sql_log_bin=OFF");
+      await b.query("INSERT INTO gr_test.cold VALUES(10)");
+    }
+  },second),first);
+  if (failure==="duplicate identity") {
+    const {copyFile}=await import("node:fs/promises");
+    const {join}=await import("node:path");
+    const path=o=>join(o.dataDir,"mylitedb-tables-v1.json");
+    await copyFile(path(first),path(second));
+  }
+  await withServer(async a=>{
+    await run(1,a);
+    await check(a,second,run);
+  },first);
+}
+
+for (const version of ["8.4","9.7","26.7","26.10"]) {
+  for (const binlog of [false,true]) {
+    test(version+" cold group restart with binlog="+binlog,async t=>{
+      await reopenGroup(t,version,binlog,async (a,second,run)=>{
+        await withServer(async b=>{
+          assert.equal((await b.query("SELECT MEMBER_STATE FROM performance_schema.replication_group_members"))[0].MEMBER_STATE,"ONLINE");
+          await run(2,a,b);
+        },second);
+      });
+    });
+  }
+}
+
+for (const failure of ["missing transaction","unlogged row","duplicate identity"]) {
+  test("cold group restart refuses "+failure,async t=>{
+    await reopenGroup(t,"8.4",true,async (a,second)=>{
+      if (failure==="missing transaction") await a.query("INSERT INTO gr_test.cold VALUES(10)");
+      await withServer(async b=>{
+        assert.deepEqual(await b.query("SELECT MEMBER_STATE FROM performance_schema.replication_group_members"),[{MEMBER_STATE:"OFFLINE"}]);
+        await assert.rejects(b.query("START GROUP_REPLICATION"),{errno:3092});
+        await assert.rejects(b.query("INSERT INTO gr_test.cold VALUES(99)"),{errno:1290});
+        assert.deepEqual(await b.query("SELECT * FROM gr_test.cold ORDER BY id"),failure==="unlogged row"?[{id:1},{id:10}]:[{id:1}]);
+        assert.deepEqual(await a.query("SELECT MEMBER_ROLE FROM performance_schema.replication_group_members"),[{MEMBER_ROLE:"PRIMARY"}]);
+      },second);
+    },failure);
+  });
+}

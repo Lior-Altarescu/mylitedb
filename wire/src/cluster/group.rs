@@ -228,6 +228,9 @@ impl Cluster {
             return Err(CONFIG.into());
         }
         let mut members = self.group_ids(primary);
+        if members.iter().any(|&j| self.0[j].uuid == n.uuid) {
+            return Err(CONFIG.into());
+        }
         if n.group_resume == Some(primary) {
             let pos = n.position();
             let missing = donor.position().checked_sub(pos).ok_or(CONFIG)?;
@@ -266,6 +269,36 @@ impl Cluster {
             for entry in pending {
                 n.apply_event(entry)?;
             }
+            members.push(i);
+            self.install_view(&members);
+            self.drain();
+            return Ok(json!({"affectedRows":0}));
+        }
+        // A fresh process has no old log cursor. A synchronized pair
+        // can establish a common starting point without replacing either
+        // snapshot or resetting the recovered binary log.
+        if !resume_only
+            && n.group_resume.is_none()
+            && n.db.has_table_store()
+            && donor.db.has_table_store()
+            && !n.executed().is_empty()
+            && n.ids == n.restored
+            && n.ids == donor.ids
+            && n.position() == donor.position()
+        {
+            let published = donor.published()?;
+            let physical = published.fork();
+            // Recovery accounts and the local administrator belong to the
+            // member. All database objects and rows must match exactly.
+            physical.replicate_accounts(&n.db);
+            let mut local = n.db.fork();
+            if !local.share_recovered_image(&physical)? {
+                return Err(CONFIG.into());
+            }
+            self.0[i].projection = Some(Box::new(Projection {
+                physical: local,
+                published: Ok(published),
+            }));
             members.push(i);
             self.install_view(&members);
             self.drain();

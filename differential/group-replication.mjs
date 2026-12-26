@@ -678,3 +678,54 @@ export async function simulatedGroupRestart(version) {
     });
   },options),options);
 }
+
+// Restart both servers from a synchronized shutdown. Only the explicitly
+// selected first member may bootstrap a new view.
+export async function coldGroup(nodes,version,freePort,phase) {
+  const [a,b] = nodes.map(node=>node.query);
+  const wait = async (q,count) => {
+    const deadline=Date.now()+40000;
+    for (;;) {
+      const members=await q("SELECT MEMBER_PORT,MEMBER_ROLE,MEMBER_STATE FROM performance_schema.replication_group_members");
+      if (members.length===count && members.every(m=>m.MEMBER_STATE==="ONLINE" &&
+        m.MEMBER_ROLE===(m.MEMBER_PORT===nodes[0].port?"PRIMARY":"SECONDARY"))) return;
+      assert.ok(Date.now()<deadline,JSON.stringify(members));
+      await new Promise(resolve=>setTimeout(resolve,150));
+    }
+  };
+  const rows="SELECT id FROM gr_test.cold ORDER BY id";
+  if (phase===0) {
+    await configureGroup(nodes,version,freePort);
+    for (const q of [a,b]) {
+      await persistGroupConnection(q);
+      await q("SET PERSIST group_replication_start_on_boot=ON");
+    }
+    await a("SET GLOBAL group_replication_bootstrap_group=ON");
+    try { await a(start); } finally { await a("SET GLOBAL group_replication_bootstrap_group=OFF"); }
+    await b(start);
+    await wait(b,2);
+    await a("CREATE DATABASE gr_test");
+    await a("CREATE TABLE gr_test.cold(id INT PRIMARY KEY)");
+    await a("INSERT INTO gr_test.cold VALUES(1)");
+    assert.deepEqual(await b("SELECT WAIT_FOR_EXECUTED_GTID_SET(?,10) AS pending",[group+":1-3"]),[{pending:0}]);
+    await b(stop);
+    await a(stop);
+    await a("SET PERSIST group_replication_bootstrap_group=ON");
+    return;
+  }
+  if (phase===1) {
+    await wait(a,1);
+    await a("SET PERSIST group_replication_bootstrap_group=OFF");
+    return;
+  }
+  await wait(b,2);
+  assert.deepEqual(await b(rows),[{id:1}]);
+  await assert.rejects(b("INSERT INTO gr_test.cold VALUES(9)"),{errno:1290});
+  await a("INSERT INTO gr_test.cold VALUES(2)");
+  await a("ALTER TABLE gr_test.cold ADD COLUMN qty INT DEFAULT 7");
+  const [{ids}]=await a("SELECT @@gtid_executed AS ids");
+  assert.deepEqual(await b("SELECT WAIT_FOR_EXECUTED_GTID_SET(?,10) AS pending",[ids]),[{pending:0}]);
+  assert.deepEqual(await b("SELECT * FROM gr_test.cold ORDER BY id"),[{id:1,qty:7},{id:2,qty:7}]);
+  await b(stop);
+  await a(stop);
+}

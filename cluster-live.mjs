@@ -1,5 +1,5 @@
 import { queueRows, replayRows } from "./differential/relay-restart.mjs";
-import { groupRestart, simulatedGroupRestart, autoBootstrap, compareGroup, groupBlocks, groupPair, simulatedPair, groupElection, simulatedElection } from "./differential/group-replication.mjs";
+import { coldGroup, groupRestart, simulatedGroupRestart, autoBootstrap, compareGroup, groupBlocks, groupPair, simulatedPair, groupElection, simulatedElection } from "./differential/group-replication.mjs";
 import { jdbcComparison } from "./differential/jdbc.mjs";
 import { procedureFailures } from "./differential/procedure-failures.mjs";
 import { triggerPrivileges } from "./differential/trigger-privileges.mjs";
@@ -327,14 +327,14 @@ for (const release of selectedReleases()) {
   const processes = [];
   const clients = [];
   const password = randomBytes(16).toString("hex");
-  const auto = ["--group-boot","--group-restart","--group-crash-rejoin"].includes(process.argv[3]);
+  const auto = ["--group-cold","--group-boot","--group-restart","--group-crash-rejoin"].includes(process.argv[3]);
   const config = join(temp,"boot.cnf");
   async function start(id, restartPort) {
     const port = restartPort ?? await freePort();
     const args = [
       auto ? "--defaults-file="+config : "--no-defaults",
       "--basedir=" + root,
-      ...(["--group-crash-rejoin", "--group-restart", "--group-boot", "--group-replication", "--group-pair", "--group-blocks", "--group-seed","--group-donor","--group-election", "--group-tie", "--group-heal", "--group-retry"].includes(process.argv[3]) ? ["--plugin-dir=" + join(root, "lib/plugin")] : []),
+      ...(["--group-cold","--group-crash-rejoin", "--group-restart", "--group-boot", "--group-replication", "--group-pair", "--group-blocks", "--group-seed","--group-donor","--group-election", "--group-tie", "--group-heal", "--group-retry"].includes(process.argv[3]) ? ["--plugin-dir=" + join(root, "lib/plugin")] : []),
       "--datadir=" + join(temp, "db" + id),
       "--mysqlx=OFF",
       "--secure-file-priv=NULL",
@@ -407,6 +407,18 @@ for (const release of selectedReleases()) {
         await groupElection([primary,await start(2),await start(3)],version,freePort,"crash-rejoin");
         await simulatedElection(version,"crash-rejoin");
         console.log(version,"crashed primary rejoined automatically as a secondary");
+        continue;
+      }
+      if (process.argv[3] === "--group-cold") {
+        const pair = [await start(1),await start(2)];
+        await coldGroup(pair,version,freePort,0);
+        await pair[1].shutdown();
+        await pair[0].shutdown();
+        const a = await start(1,pair[0].port);
+        await coldGroup([a],version,freePort,1);
+        const b = await start(2,pair[1].port);
+        await coldGroup([a,b],version,freePort,2);
+        console.log(release,"cold group restart passed on MySQL");
         continue;
       }
       if (process.argv[3] === "--group-restart") {

@@ -1429,3 +1429,115 @@ test("partially replayed relay keeps the executed file before rotation across an
     assert.deepEqual(await r.query("SELECT id FROM relay_test.t ORDER BY id"),[{id:1},{id:2}]);
   },opts);
 });
+
+for (const binlogAccounts of [false,true]) {
+  test(`clusterDir replays pending schema, rows and accounts with account export=${binlogAccounts}`, async t=>{
+    const {readFile}=await import("node:fs/promises");
+    const {join}=await import("node:path");
+    const opts={executable,binlog:true,binlogAccounts,clusterDir:await clusterDirectory(t),replicas:1};
+    const password="pending-fixture-742";
+    const sql="SELECT id,label FROM relay_app.items ORDER BY id";
+    await withCluster(async ({primary,replicas:[r]})=>{
+      await r.query("STOP REPLICA SQL_THREAD");
+      await primary.query("CREATE DATABASE relay_app");
+      await primary.query("CREATE TABLE relay_app.items(id INT PRIMARY KEY)");
+      await primary.query("INSERT INTO relay_app.items VALUES(1)");
+      await primary.query("ALTER TABLE relay_app.items ADD COLUMN label VARCHAR(20) DEFAULT 'old'");
+      await primary.query("INSERT INTO relay_app.items VALUES(2,'new')");
+      await primary.query("CREATE USER 'reader'@'%' IDENTIFIED BY ?",[password]);
+      await primary.query("GRANT SELECT ON relay_app.* TO 'reader'@'%'");
+      await r.query("STOP REPLICA IO_THREAD");
+      const saved=await readFile(join(opts.clusterDir,"mylitedb-cluster-v1.json"),"utf8");
+      assert.equal(saved.includes(password),false);
+      if (binlogAccounts) process.kill(primary.pid,"SIGKILL");
+    },opts);
+    await withCluster(async ({replicas:[r]})=>{
+      assert.equal((await r.query("SHOW REPLICA STATUS"))[0].Pending_Transactions,7);
+      await r.query("START REPLICA SQL_THREAD");
+      const [state]=await r.query("SHOW REPLICA STATUS");
+      assert.equal(state.Last_SQL_Error,"");
+      assert.equal(state.Pending_Transactions,0);
+      assert.deepEqual(await r.query(sql),[{id:1,label:"old"},{id:2,label:"new"}]);
+      const client=await r.connect({user:"reader",password,database:"relay_app"});
+      try {
+        assert.deepEqual((await client.query(sql))[0],[{id:1,label:"old"},{id:2,label:"new"}]);
+      } finally {await client.end();}
+    },opts);
+    await withCluster(async ({primary,replicas:[r]})=>{
+      await r.query("START REPLICA");
+      await primary.query("INSERT INTO relay_app.items VALUES(3,'after')");
+      assert.equal((await r.query(sql)).length,3);
+    },opts);
+  });
+}
+
+test("recovered metadata keeps unrelated replica objects and stops on a conflicting table",async t=>{
+  const opts={executable,clusterDir:await clusterDirectory(t),replicas:1};
+  await withCluster(async ({primary,replicas:[r]})=>{
+    await r.query("STOP REPLICA SQL_THREAD");
+    await primary.query("CREATE TABLE ok_table(id INT PRIMARY KEY)");
+    await primary.query("CREATE TABLE local_data(id INT PRIMARY KEY)");
+    await primary.query("CREATE TABLE not_applied(id INT PRIMARY KEY)");
+    await r.query("STOP REPLICA IO_THREAD");
+  },opts);
+  await withCluster(async ({replicas:[r]})=>{
+    await r.query("SET GLOBAL read_only=0");
+    await r.query("CREATE TABLE local_data(value INT)");
+    await r.query("INSERT INTO local_data VALUES(42)");
+    await r.query("START REPLICA SQL_THREAD");
+    const [status]=await r.query("SHOW REPLICA STATUS");
+    assert.match(status.Last_SQL_Error,/metadata conflicts/);
+    assert.equal(status.Replica_SQL_Running,"No");
+    assert.deepEqual(await r.query("SELECT * FROM ok_table"),[]);
+    assert.deepEqual(await r.query("SELECT * FROM local_data"),[{value:42}]);
+    assert.deepEqual(await r.query("SHOW TABLES LIKE 'not_applied'"),[]);
+  },opts);
+});
+
+test("recovered schema accepts subsequent live ALTER and account changes",async t=>{
+  const opts={executable,clusterDir:await clusterDirectory(t),replicas:1};
+  await withCluster(async ({primary,replicas:[r]})=>{
+    await r.query("STOP REPLICA SQL_THREAD");
+    await primary.query("CREATE TABLE pending_ddl(id INT PRIMARY KEY)");
+    await primary.query("INSERT INTO pending_ddl VALUES(7)");
+    await primary.query("CREATE ROLE 'pending_role'");
+    await primary.query("CREATE USER 'relay_login'@'%' IDENTIFIED BY 'fixture'");
+    await primary.query("GRANT SELECT ON ddl_test.* TO 'pending_role'");
+    await primary.query("GRANT 'pending_role' TO 'relay_login'@'%'");
+    await primary.query("SET DEFAULT ROLE ALL TO 'relay_login'@'%'");
+  },opts);
+  await withCluster(async ({primary,replicas:[r]})=>{
+    await r.query("START REPLICA SQL_THREAD");
+    const [state]=await r.query("SHOW REPLICA STATUS");
+    assert.equal(state.Last_SQL_Error,"");
+    assert.equal(state.Last_IO_Errno,0);
+    const client=await r.connect({user:"relay_login",password:"fixture"});
+    try { assert.deepEqual((await client.query("SELECT id FROM pending_ddl"))[0],[{id:7}]); }
+    finally {await client.end();}
+    await primary.query("ALTER TABLE pending_ddl ADD COLUMN label INT DEFAULT 3");
+    await primary.query("ALTER USER 'relay_login'@'%' ACCOUNT LOCK");
+    assert.equal((await r.query("SHOW REPLICA STATUS"))[0].Last_SQL_Error,"");
+    assert.deepEqual(await r.query("SELECT * FROM pending_ddl"),[{id:7,label:3}]);
+    await assert.rejects(r.connect({user:"relay_login",password:"fixture"}),{errno:3118});
+  },opts);
+});
+
+test("reapplying a table filter before recovery excludes the queued CREATE and its rows",async t=>{
+  const opts={executable,clusterDir:await clusterDirectory(t),replicas:1};
+  await withCluster(async ({primary,replicas:[r]})=>{
+    await r.query("STOP REPLICA SQL_THREAD");
+    await primary.query("CREATE TABLE skip_queue(id INT PRIMARY KEY)");
+    await primary.query("CREATE TABLE keep_queue(id INT PRIMARY KEY)");
+    await primary.query("INSERT INTO skip_queue VALUES(1)");
+    await primary.query("INSERT INTO keep_queue VALUES(2)");
+  },opts);
+  await withCluster(async ({replicas:[r]})=>{
+    await r.query("CHANGE REPLICATION FILTER REPLICATE_IGNORE_TABLE=(ddl_test.skip_queue)");
+    await r.query("START REPLICA SQL_THREAD");
+    const [state]=await r.query("SHOW REPLICA STATUS");
+    assert.equal(state.Last_SQL_Error,"");
+    assert.equal(state.Pending_Transactions,0);
+    assert.deepEqual(await r.query("SHOW TABLES LIKE 'skip_queue'"),[]);
+    assert.deepEqual(await r.query("SELECT * FROM keep_queue"),[{id:2}]);
+  },opts);
+});

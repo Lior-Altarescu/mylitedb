@@ -32,7 +32,7 @@ enum RoutineGrants {
     None,
 }
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoggedQuery {
     // Database-level DDL uses its operand for replication filters even
     // when the session has selected a different schema.

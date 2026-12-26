@@ -2,6 +2,7 @@
 // including the GTID history which identifies the committed rows.
 use super::*;
 mod programs;
+mod relay;
 use crate::admin::storage::Store;
 use crate::admin::views::{CheckOption, View};
 use sha2::{Digest, Sha256};
@@ -261,17 +262,7 @@ impl Database {
         Ok(())
     }
 
-    fn restore_tables(&mut self, bytes: &[u8]) -> Result<Option<Restored>> {
-        let (sum, body) = std::str::from_utf8(bytes)
-            .map_err(|_| INVALID)?
-            .split_once('\n')
-            .ok_or(INVALID)?;
-        require(
-            sum == format!("{:x}", Sha256::digest(body.as_bytes())),
-            INVALID,
-        )?;
-        let image: Value = serde_json::from_str(body).map_err(|_| INVALID)?;
-        require(image["release"] == self.release_name(), INVALID)?;
+    fn restore_data(&mut self, image: &Value) -> Result<()> {
         let schemas: Vec<String> =
             serde_json::from_value(image["schemas"].clone()).map_err(|_| INVALID)?;
         let defaults: Vec<(String, (String, String))> =
@@ -339,6 +330,21 @@ impl Database {
         if let Some(accounts) = image.get("accounts") {
             self.server.load_accounts(accounts)?;
         }
+        Ok(())
+    }
+
+    fn restore_tables(&mut self, bytes: &[u8]) -> Result<Option<Restored>> {
+        let (sum, body) = std::str::from_utf8(bytes)
+            .map_err(|_| INVALID)?
+            .split_once('\n')
+            .ok_or(INVALID)?;
+        require(
+            sum == format!("{:x}", Sha256::digest(body.as_bytes())),
+            INVALID,
+        )?;
+        let image: Value = serde_json::from_str(body).map_err(|_| INVALID)?;
+        require(image["release"] == self.release_name(), INVALID)?;
+        self.restore_data(&image)?;
         // Snapshots written before GTID support have neither field.
         if image.get("uuid").is_none() && image.get("executed").is_none() {
             return Ok(None);

@@ -661,11 +661,31 @@ impl Database {
     }
 
     pub fn replay_rows(&self, patch: &Value) -> Result<Self> {
+        self.replay_channel_rows(patch, |_, _| true, &[])
+    }
+
+    pub fn replay_channel_rows(
+        &self,
+        patch: &Value,
+        accepts: impl Fn(&str, &str) -> bool,
+        rewrites: &[(String, String)],
+    ) -> Result<Self> {
         const INVALID: &str = "Invalid relay transaction";
+        let mut destinations = std::collections::BTreeSet::new();
         let mut out = self.fork();
         for item in patch["tables"].as_array().ok_or(INVALID)? {
             let key = item["key"].as_str().ok_or(INVALID)?;
-            let dest = self.tables.get(key).ok_or("Missing relay table")?;
+            let (db, table) = schema::parts(key);
+            let mapped = mapped_schema(db, rewrites);
+            if !accepts(mapped, table) {
+                continue;
+            }
+            let destination = schema::key(mapped, table);
+            require(
+                destinations.insert(destination.clone()),
+                "Replication rewrite would merge multiple tables",
+            )?;
+            let dest = self.tables.get(&destination).ok_or("Missing relay table")?;
             require(
                 item["sql"] == dest.definition_sql(),
                 "Relay table definition mismatch",
@@ -692,14 +712,17 @@ impl Database {
             let mut after = sparse("after")?;
             after.next = item["next"].as_i64().ok_or(INVALID)?;
             after.serial = item["serial"].as_u64().ok_or(INVALID)?;
-            out.tables.insert_mut(
-                key.to_owned(),
-                after.project_rows(&sparse("before")?, dest)?,
-            );
+            out.tables
+                .insert_mut(destination, after.project_rows(&sparse("before")?, dest)?);
         }
         out.row_log = RowLog::default();
         for (idx, event) in patch["log"].as_array().ok_or(INVALID)?.iter().enumerate() {
-            let change = serde_json::from_value(event.clone()).map_err(|_| INVALID)?;
+            let mut change: RowChanges =
+                serde_json::from_value(event.clone()).map_err(|_| INVALID)?;
+            change.schema = mapped_schema(&change.schema, rewrites).to_owned();
+            if !accepts(&change.schema, &change.name) {
+                continue;
+            }
             out.row_log
                 .statements
                 .insert_mut((idx, Reverse(0)), Rc::new(change));

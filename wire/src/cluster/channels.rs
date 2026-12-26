@@ -128,45 +128,16 @@ impl Channel {
             }
             let image = event.image.as_ref().map_err(Clone::clone)?;
             if !n.ids.covers(&event.origin, event.seq, event.seq) {
-                // Query events use their selected database. Row events use
-                // the database in each table map, even in a mixed transaction.
-                let mut ddl = event.ddl.clone();
-                let mut rewrites = self.filters.rewrites();
-                if let Some(q) = &mut ddl {
-                    // Query events change their default database, never the SQL
-                    // text. Only unqualified table names move with the default.
-                    let pair = rewrites.iter().find(|(from, _)| from == &q.schema);
-                    rewrites = &[];
-                    if let Some(pair) = pair.filter(|_| q.database_ddl.is_none()) {
-                        q.schema = pair.1.clone();
-                        if q.unqualified_table {
-                            rewrites = std::slice::from_ref(pair);
-                        }
-                    }
-                }
-                let target = n.published()?;
-                let (merged, omit_ddl) = if ddl.as_ref().is_some_and(|q| {
-                    !self
-                        .filters
-                        .accepts_database(q.database_ddl.as_deref().unwrap_or(&q.schema))
-                }) {
-                    (target, true)
-                } else {
-                    image.project_channel_commit(
-                        base,
-                        &target,
-                        |db, table| {
-                            (ddl.is_some() || self.filters.accepts_database(db))
-                                && self.filters.accepts_table(db, table)
-                        },
-                        ddl.is_some(),
-                        rewrites,
-                        n.db.has_table_store(),
-                    )?
-                };
+                let (merged, ddl) = self.filters.project(
+                    image,
+                    base,
+                    n.published()?,
+                    event.ddl.clone(),
+                    n.db.has_table_store(),
+                )?;
                 n.apply_event(Rc::new(Entry {
                     image: Ok(merged),
-                    ddl: if omit_ddl { None } else { ddl },
+                    ddl,
                     time: event.time,
                     origin: event.origin.clone(),
                     seq: event.seq,
@@ -451,5 +422,62 @@ impl Cluster {
         }
         self.drain();
         Ok(())
+    }
+}
+
+impl filters::Filters {
+    pub(super) fn project(
+        &self,
+        image: &Database,
+        base: &Database,
+        target: Database,
+        mut ddl: Option<mylite::LoggedQuery>,
+        durable: bool,
+    ) -> Result<(Database, Option<mylite::LoggedQuery>)> {
+        // After recovery the same definitions can have independent allocation
+        // identities. Compare changed objects against the source before-image
+        // instead of relying on shared pointers for subsequent live DDL.
+        if durable
+            && !self.configured()
+            && (ddl.is_some() || image.account_revision() != base.account_revision())
+        {
+            return Ok((target.replay_metadata(&image.relay_metadata(base)?)?, ddl));
+        }
+        // Query events use their selected database. Row events use
+        // the database in each table map, even in a mixed transaction.
+
+        let mut rewrites = self.rewrites();
+        if let Some(q) = &mut ddl {
+            // Query events change their default database, never the SQL
+            // text. Only unqualified table names move with the default.
+            let pair = rewrites.iter().find(|(from, _)| from == &q.schema);
+            rewrites = &[];
+            if let Some(pair) = pair.filter(|_| q.database_ddl.is_none()) {
+                q.schema = pair.1.clone();
+                if q.unqualified_table {
+                    rewrites = std::slice::from_ref(pair);
+                }
+            }
+        }
+
+        let (merged, omit_ddl) = if ddl
+            .as_ref()
+            .is_some_and(|q| !self.accepts_database(q.database_ddl.as_deref().unwrap_or(&q.schema)))
+        {
+            (target, true)
+        } else {
+            image.project_channel_commit(
+                base,
+                &target,
+                |db, table| {
+                    (ddl.is_some() || self.accepts_database(db)) && self.accepts_table(db, table)
+                },
+                ddl.is_some(),
+                rewrites,
+                durable,
+            )?
+        };
+
+        Ok((merged, if omit_ddl { None } else { ddl }))
     }
 }

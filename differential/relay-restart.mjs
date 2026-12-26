@@ -12,7 +12,7 @@ async function waitFor(replica, ready) {
   throw Error("Timed out waiting for relay position");
 }
 
-export async function queueRows(primary, replica) {
+export async function queueRows(primary, replica, password) {
   await primary("CREATE DATABASE relay_test");
   await primary("CREATE TABLE relay_test.t(id INT PRIMARY KEY)");
   const position = async () => (await primary("SHOW BINARY LOG STATUS"))[0];
@@ -28,13 +28,25 @@ export async function queueRows(primary, replica) {
   assert.notEqual(first.File, second.File);
   await primary("INSERT INTO relay_test.t VALUES(3)");
   const last = await position();
-  await waitFor(replica, s => s.Source_Log_File === last.File &&
-    s.Read_Source_Log_Pos === last.Position);
+  const stops = [first, second, last];
+  if (password) {
+    await primary("CREATE DATABASE pending_app");
+    await primary("CREATE TABLE pending_app.items(id INT PRIMARY KEY)");
+    await primary("INSERT INTO pending_app.items VALUES(1)");
+    await primary("ALTER TABLE pending_app.items ADD COLUMN label VARCHAR(20) DEFAULT 'old'");
+    await primary("INSERT INTO pending_app.items VALUES(2,'new')");
+    await primary("CREATE USER 'relay_reader'@'%' IDENTIFIED BY ?", [password]);
+    await primary("GRANT SELECT ON pending_app.* TO 'relay_reader'@'%'");
+    stops.push(await position());
+  }
+  const end = stops.at(-1);
+  await waitFor(replica, s => s.Source_Log_File === end.File &&
+    s.Read_Source_Log_Pos === end.Position);
   await replica("STOP REPLICA IO_THREAD");
-  return [first, second, last];
+  return stops;
 }
 
-export async function replayRows(replica, stops) {
+export async function replayRows(replica, stops, connect) {
   const data = () => replica("SELECT id FROM relay_test.t ORDER BY id");
   assert.deepEqual(await data(), []);
   for (const [i, {File, Position}] of stops.entries()) {
@@ -44,6 +56,19 @@ export async function replayRows(replica, stops) {
     assert.equal(state.Relay_Source_Log_File, File);
     assert.equal(state.Exec_Source_Log_Pos, Position);
     assert.equal(state.Until_Condition, "Source");
-    assert.deepEqual(await data(), Array.from({length:i+1}, (_, j) => ({id:j+1})));
+    assert.deepEqual(await data(), Array.from({length:Math.min(3,i+1)}, (_, j) => ({id:j+1})));
+  }
+  if (connect) {
+    // The native cluster defaults to read_only, unlike the reference pair.
+    // Test the grant on writable replicas so the engine checks DELETE.
+    await replica("SET GLOBAL read_only=0");
+    const client = await connect();
+    try {
+      const [rows] = await client.query("SELECT id,label FROM pending_app.items ORDER BY id");
+      assert.deepEqual(rows,[{id:1,label:"old"},{id:2,label:"new"}]);
+      await assert.rejects(client.query("DELETE FROM pending_app.items"), {errno:1142});
+    } finally {
+      await client.end();
+    }
   }
 }

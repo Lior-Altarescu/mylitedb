@@ -476,16 +476,17 @@ for (const release of selectedReleases()) {
     );
     await replica.query("START REPLICA");
     if (process.argv[3] === "--relay-restart") {
-      const stops = await queueRows(primary.query, replica.query);
+      const login = { user:"relay_reader", password:randomBytes(16).toString("hex"), database:"pending_app" };
+      const stops = await queueRows(primary.query, replica.query, login.password);
       await replica.shutdown();
       const reopened = await start(2, replica.port);
-      await replayRows(reopened.query, stops);
-      const opts = { version, binlog:true, replicas:1, executable:process.env.MYLITEDB_TEST_BINARY,
+      await replayRows(reopened.query, stops, () => mysql.createConnection({...login,socketPath:reopened.socketPath}));
+      const opts = { version, binlog:true, binlogAccounts:true, replicas:1, executable:process.env.MYLITEDB_TEST_BINARY,
         clusterDir:await mkdtemp(join(temp,"cluster-")) };
       const local = await withCluster(({primary,replicas:[r]}) =>
-        queueRows(sql => primary.query(sql),sql => r.query(sql)),opts);
-      await withCluster(({replicas:[r]}) => replayRows(sql => r.query(sql),local),opts);
-      console.log(release,"relay restart and source position stops across rotation matched");
+        queueRows((sql,args) => primary.query(sql,args),sql => r.query(sql),login.password),opts);
+      await withCluster(({replicas:[r]}) => replayRows(sql => r.query(sql),local,() => r.connect(login)),opts);
+      console.log(release,"relay restart, source positions, schema migration and account privileges matched");
       continue;
     }
     const sourceSql = "CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1',SOURCE_PORT=?,SOURCE_USER='sync',SOURCE_PASSWORD=?,SOURCE_AUTO_POSITION=1,SOURCE_DELAY=3,GET_SOURCE_PUBLIC_KEY=1";

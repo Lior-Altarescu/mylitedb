@@ -20,6 +20,8 @@ pub(super) struct Pending {
     // The previous commit can end in a different file from this event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prior: Option<binlog::Coordinate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ddl: Option<mylite::LoggedQuery>,
     rows: Value,
 }
 
@@ -75,25 +77,30 @@ impl Channel {
                     break;
                 }
                 let base = n.published()?;
-                let mut image = base.replay_rows(&event.rows)?;
-                if self.filters.configured() {
-                    image = image
-                        .project_channel_commit(
-                            &base,
-                            &base,
-                            |db, table| {
-                                self.filters.accepts_database(db)
-                                    && self.filters.accepts_table(db, table)
-                            },
-                            false,
-                            self.filters.rewrites(),
-                            true,
-                        )?
-                        .0;
-                }
+                let (image, ddl) = if let Some(metadata) = event.rows.get("metadata") {
+                    let image = base.replay_metadata(metadata)?;
+                    if self.filters.configured() {
+                        self.filters
+                            .project(&image, &base, base.fork(), event.ddl.clone(), true)?
+                    } else {
+                        (image, event.ddl.clone())
+                    }
+                } else {
+                    // Check filters before opening a table. The applier may
+                    // have already skipped the corresponding CREATE event.
+                    let image = base.replay_channel_rows(
+                        &event.rows,
+                        |db, table| {
+                            self.filters.accepts_database(db)
+                                && self.filters.accepts_table(db, table)
+                        },
+                        self.filters.rewrites(),
+                    )?;
+                    (image, None)
+                };
                 n.apply_event(Rc::new(Entry {
                     image: Ok(image),
-                    ddl: None,
+                    ddl,
                     time: Instant::now(),
                     origin: event.origin.clone(),
                     seq: event.seq,
@@ -132,11 +139,6 @@ impl Channel {
             let Some(entry) = pos.checked_sub(src.base).and_then(|idx| src.log.get(idx)) else {
                 break;
             };
-            // Preserve the contiguous supported prefix. Never jump over DDL
-            // or infer missing transactions from a newer source snapshot.
-            if entry.ddl.is_some() {
-                break;
-            }
             let image = entry.image.as_ref().map_err(Clone::clone)?;
             // A partial apply can remove a prefix between saves. Reuse
             // already captured events, including their original timestamps.
@@ -155,7 +157,17 @@ impl Channel {
                 base = image.clone();
                 continue;
             }
-            let Ok(rows) = image.relay_rows(&base) else {
+            // Account query events come only from the verifier-based
+            // binlog encoder. Account export can also be disabled entirely.
+            let patch =
+                if entry.ddl.is_some() || image.account_revision() != base.account_revision() {
+                    image
+                        .relay_metadata(&base)
+                        .map(|metadata| json!({"metadata": metadata}))
+                } else {
+                    image.relay_rows(&base)
+                };
+            let Ok(rows) = patch else {
                 break;
             };
             let log = src.binlog.borrow();
@@ -168,6 +180,7 @@ impl Channel {
                     .map(|(_, end)| end)
                     .filter(|end| *end != before),
                 span: Some((before, end)),
+                ddl: entry.ddl.clone(),
                 origin: entry.origin.clone(),
                 seq: entry.seq,
                 committed: now().saturating_sub(entry.time.elapsed()),

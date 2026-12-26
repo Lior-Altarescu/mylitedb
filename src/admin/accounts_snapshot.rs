@@ -193,6 +193,9 @@ impl Server {
         state.users = users;
         Ok(())
     }
+    pub(crate) fn mark_accounts_replayed(&self) {
+        self.state.borrow_mut().generation += 1;
+    }
     pub(crate) fn account_backup(&self) -> Self {
         let before = self.fork();
         let state = self.state.borrow();

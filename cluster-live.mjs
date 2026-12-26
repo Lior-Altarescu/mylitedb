@@ -1,6 +1,6 @@
 import { showCreateUser } from "./differential/show-create-user.mjs";
 import { queueRows, replayRows } from "./differential/relay-restart.mjs";
-import { coldGroup, groupRestart, simulatedGroupRestart, autoBootstrap, compareGroup, groupBlocks, groupPair, simulatedPair, groupElection, simulatedElection } from "./differential/group-replication.mjs";
+import { coldGroup, groupRestart, simulatedGroupRestart, autoBootstrap, compareGroup, groupBlocks, groupWriters, groupPair, simulatedPair, groupElection, simulatedElection } from "./differential/group-replication.mjs";
 import { jdbcComparison } from "./differential/jdbc.mjs";
 import { procedureFailures } from "./differential/procedure-failures.mjs";
 import { triggerPrivileges } from "./differential/trigger-privileges.mjs";
@@ -336,7 +336,7 @@ for (const release of selectedReleases()) {
     const args = [
       auto ? "--defaults-file="+config : "--no-defaults",
       "--basedir=" + root,
-      ...(auto || ["--group-replication", "--group-pair", "--group-blocks", "--group-seed","--group-donor","--group-election", "--group-tie", "--group-heal", "--group-retry"].includes(process.argv[3]) ? ["--plugin-dir=" + join(root, "lib/plugin")] : []),
+      ...(auto || ["--group-replication", "--group-writers", "--group-pair", "--group-blocks", "--group-seed","--group-donor","--group-election", "--group-tie", "--group-heal", "--group-retry"].includes(process.argv[3]) ? ["--plugin-dir=" + join(root, "lib/plugin")] : []),
       "--datadir=" + join(temp, "db" + id),
       "--mysqlx=OFF",
       "--secure-file-priv=NULL",
@@ -478,6 +478,12 @@ for (const release of selectedReleases()) {
       await groupBlocks([await start(1),await start(2)],version,freePort,size);
       await simulatedPair(version,groupBlocks,size);
       console.log(version, "planned switches and GTID reservations matched",size);
+      continue;
+    }
+    if (process.argv[3] === "--group-writers") {
+      await groupWriters([await start(1), await start(2)],version,freePort);
+      await simulatedPair(version,groupWriters);
+      console.log(version,"secondary writes, GTID reservations and read-only restoration matched");
       continue;
     }
     if (process.argv[3] === "--group-pair") {

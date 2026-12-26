@@ -522,6 +522,10 @@ test("single-member GTIDs survive reopening a durable binlog", async t => {
 });
 
 for (const version of ["8.4","9.7","26.7","26.10"]) {
+  test(version + " explicitly writable group secondary replicates without promotion", async () => {
+    const {simulatedPair,groupWriters} = await import("./differential/group-replication.mjs");
+    await simulatedPair(version,groupWriters);
+  });
   test(version + " group pair recovers existing data and switches primary", async () => {
     const {simulatedPair} = await import("./differential/group-replication.mjs");
     await simulatedPair(version);
@@ -2209,4 +2213,48 @@ test("group size rejection releases locks and preserves the durable log",async t
     assert.equal((await server.query("SHOW BINARY LOG STATUS"))[0].Executed_Gtid_Set,ids);
     assert.deepEqual(await server.query("SELECT * FROM sized ORDER BY id"),[{id:1,v:"released"},{id:2,v:"small"}]);
   },options);
+});
+
+test("a durable secondary publishes to the primary and earlier peers without losing quorum protection",async t=>{
+  const {configureGroup}=await import("./differential/group-replication.mjs");
+  const options=await Promise.all([0,1,2].map(async()=>({
+    version:"8.4",executable,dataDir:await clusterDirectory(t),binlog:true,
+  })));
+  const read="SELECT id FROM writer_rows ORDER BY id";
+  const history="SELECT @@gtid_executed AS ids";
+  const expected=[{id:1},{id:2},{id:3}];
+  const group="b4551d96-03a7-11f1-a56b-0242ac120002";
+  const ids=group+":1-2:1000002:2000002";
+  await withServer(a=>withServer(b=>withServer(async c=>{
+    const members=[a,b,c];
+    let port=33060;
+    await configureGroup(members.map(n=>({port:n.port,query:n.query.bind(n)})),"8.4",()=>++port);
+    await a.query("SET GLOBAL group_replication_bootstrap_group=ON");
+    try {await a.query("START GROUP_REPLICATION");}
+    finally {await a.query("SET GLOBAL group_replication_bootstrap_group=OFF");}
+    await a.query("CREATE TABLE writer_rows(id INT PRIMARY KEY)");
+    for (const s of [b,c]) await s.query("START GROUP_REPLICATION");
+    for (const s of [b,c]) await s.query("SET GLOBAL read_only=OFF");
+    await c.query("START TRANSACTION");
+    await c.query("INSERT INTO writer_rows VALUES(1)");
+    assert.deepEqual(await a.query(read),[]);
+    await c.query("COMMIT");
+    assert.deepEqual(await b.query(read),[{id:1}]);
+    await a.query("INSERT INTO writer_rows VALUES(2)");
+    await b.query("INSERT INTO writer_rows VALUES(3)");
+    for (const s of members) {
+      assert.deepEqual(await s.query(read),expected);
+      assert.deepEqual(await s.query(history),[{ids}]);
+      assert.equal((await s.query("SHOW BINARY LOG STATUS"))[0].Executed_Gtid_Set,ids);
+    }
+    await c.partition();
+    await c.query("SET GLOBAL read_only=OFF");
+    await assert.rejects(c.query("INSERT INTO writer_rows VALUES(4)"),{errno:1290});
+    await c.heal();
+    for (const s of [c,b,a]) await s.query("STOP GROUP_REPLICATION");
+  },options[2]),options[1]),options[0]);
+  for (const opts of options) await withServer(async s=>{
+    assert.deepEqual(await s.query(read),expected);
+    assert.deepEqual(await s.query(history),[{ids}]);
+  },opts);
 });

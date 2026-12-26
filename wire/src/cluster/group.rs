@@ -42,8 +42,9 @@ impl Cluster {
             .max()
             .unwrap_or(0)
             + 1;
+        let blocks = Rc::new(std::cell::RefCell::new(Blocks::default()));
         for &i in ids {
-            self.0[i].db.replace_group_blocks(Blocks::default());
+            self.0[i].db.share_group_blocks(blocks.clone());
             self.0[i].group_resume = None;
             self.0[i].group_retry = None;
             self.0[i].group_primary = (i != ids[0]).then_some(ids[0]);
@@ -77,8 +78,11 @@ impl Cluster {
                 && self.0[primary].ids.subset(&n.ids)
         });
         if !quorum || !synchronized {
-            self.0[primary].db.replace_group_blocks(Blocks::default());
+            // No surviving view owns the reservation table. Each member
+            // must be able to bootstrap independently after a later STOP.
+            self.0[i].db.share_group_blocks(Default::default());
             for j in ids {
+                self.0[j].db.share_group_blocks(Default::default());
                 self.0[j].group_primary = None;
                 self.0[j].db.group_lost_quorum();
             }
@@ -429,31 +433,45 @@ impl Cluster {
         )
     }
 
+    fn apply_group_suffix(&mut self, src: usize, dest: usize) -> Result<()> {
+        while self.0[dest].position() < self.0[src].position() {
+            let event = self.0[dest]
+                .position()
+                .checked_sub(self.0[src].base)
+                .and_then(|k| self.0[src].log.get(k))
+                .cloned()
+                .ok_or(CONFIG)?;
+            self.0[dest].apply_event(event.clone())?;
+            self.0[dest].db.group_committed(
+                &event.origin,
+                event.seq,
+                true,
+                event.image.as_ref().ok(),
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn drain_groups(&mut self) {
+        // The wire owner publishes one writer at a time. First bring the
+        // primary up to date if a writable secondary originated the commit.
+        // Then all other members can follow it independent of node order.
         for i in 0..self.0.len() {
-            let Some(src) = self.0[i].group_primary else {
+            let Some(primary) = self.0[i].group_primary else {
                 continue;
             };
-            if !self.0[src].db.group_online() || !self.0[i].db.group_online() {
+            if !self.0[primary].db.group_online()
+                || !self.0[i].db.group_online()
+                || self.apply_group_suffix(i, primary).is_err()
+            {
                 self.leave_group(i, false);
-                continue;
             }
-            while self.0[i].position() < self.0[src].position() {
-                let offset = self.0[i].position().checked_sub(self.0[src].base);
-                let Some(event) = offset.and_then(|k| self.0[src].log.get(k)).cloned() else {
+        }
+        for i in 0..self.0.len() {
+            if let Some(primary) = self.0[i].group_primary {
+                if self.apply_group_suffix(primary, i).is_err() {
                     self.leave_group(i, false);
-                    break;
-                };
-                if self.0[i].apply_event(event.clone()).is_err() {
-                    self.leave_group(i, false);
-                    break;
                 }
-                self.0[i].db.group_committed(
-                    &event.origin,
-                    event.seq,
-                    true,
-                    event.image.as_ref().ok(),
-                );
             }
         }
     }

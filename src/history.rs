@@ -162,8 +162,8 @@ impl History {
     }
 }
 
-// Only the writable member allocates. Move its reservation table with
-// the primary role so a returning writer can finish its previous block.
+// All writers in a view share reservations. Keep unused intervals on
+// primary switches so a returning writer can finish its previous block.
 #[derive(Default, Clone)]
 pub struct GroupBlocks {
     remaining: BTreeMap<String, (u64, u64)>,

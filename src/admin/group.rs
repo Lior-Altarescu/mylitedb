@@ -534,12 +534,9 @@ impl Database {
 
     pub(super) fn group_fenced(&self) -> bool {
         let s = self.server.state.borrow();
-        s.group.as_ref().is_some_and(|g| {
-            g.quorum_loss.is_some()
-                || g.members
-                    .first()
-                    .is_some_and(|m| s.vars["server_uuid"] != Text(m.id.clone()))
-        })
+        // A secondary defaults to super_read_only, which an administrator
+        // can override. Loss of quorum fences writes regardless of that flag.
+        s.group.as_ref().is_some_and(|g| g.quorum_loss.is_some())
     }
 
     #[cfg(not(target_arch = "wasm32"))]

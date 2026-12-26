@@ -79,6 +79,7 @@ run_release() (
     timeout 240 node cluster-live.mjs "$base" --group-restart
     timeout 300 node cluster-live.mjs "$base" --group-crash-rejoin
     timeout 180 node cluster-live.mjs "$base" --group-pair
+    timeout 180 node cluster-live.mjs "$base" --group-writers
     timeout 240 node cluster-live.mjs "$base" --group-blocks
     timeout 240 node cluster-live.mjs "$base" --group-seed
     timeout 240 node cluster-live.mjs "$base" --group-donor

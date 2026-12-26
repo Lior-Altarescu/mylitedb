@@ -247,6 +247,46 @@ export async function configureGroup(nodes, version, freePort) {
   }
 }
 
+export async function groupWriters(nodes,version,freePort) {
+  await configureGroup(nodes,version,freePort);
+  const [a,b] = nodes.map(n=>n.query);
+  await a("SET GLOBAL group_replication_bootstrap_group=ON");
+  try { await a(start); } finally { await a("SET GLOBAL group_replication_bootstrap_group=OFF"); }
+  await a("CREATE DATABASE gr_test");
+  await a("CREATE TABLE gr_test.items(id INT PRIMARY KEY)");
+  await a("INSERT INTO gr_test.items VALUES(1)");
+  await b(start);
+  const roles="SELECT MEMBER_PORT, MEMBER_ROLE, MEMBER_STATE FROM performance_schema.replication_group_members ORDER BY MEMBER_ROLE";
+  const expected=nodes.map(({port},i)=>({MEMBER_PORT:port,MEMBER_ROLE:i?"SECONDARY":"PRIMARY",MEMBER_STATE:"ONLINE"}));
+  const deadline=Date.now()+40000;
+  for (const q of [a,b]) {
+    while (JSON.stringify(await q(roles))!==JSON.stringify(expected)) {
+      assert.ok(Date.now()<deadline,"group writers failed to join");
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+  }
+  const write="INSERT INTO gr_test.items VALUES(?)";
+  await assert.rejects(b(write,[9]),{errno:1290});
+  await b("SET GLOBAL read_only=OFF");
+  const histories=["1-4","1-4:1000004","1-5:1000004","1-5:1000004-1000005"];
+  for (const [i,suffix] of histories.entries()) {
+    const writer=i%2?a:b, peer=i%2?b:a;
+    await writer(write,[9+i]);
+    const ids=group+":"+suffix;
+    assert.deepEqual(await writer("SELECT @@gtid_executed AS ids"),[{ids}]);
+    assert.deepEqual(await peer("SELECT WAIT_FOR_EXECUTED_GTID_SET(?,10) AS pending",[ids]),[{pending:0}]);
+    assert.deepEqual(await peer("SELECT @@gtid_executed AS ids"),[{ids}]);
+  }
+  for (const q of [a,b]) {
+    assert.deepEqual(await q(roles),expected);
+    assert.deepEqual(await q("SELECT id FROM gr_test.items ORDER BY id"),[1,9,10,11,12].map(id=>({id})));
+  }
+  await b("SET GLOBAL super_read_only=ON");
+  await assert.rejects(b(write,[13]),{errno:1290});
+  await b(stop);
+  await a(stop);
+}
+
 export async function groupPair(nodes, version, freePort) {
   await configureGroup(nodes,version,freePort);
   const [a,b] = nodes.map(node => node.query);

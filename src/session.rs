@@ -68,7 +68,7 @@ struct Hub {
     committed: Database,
     claims: BTreeMap<String, Weak<u32>>,
     #[cfg(not(target_arch = "wasm32"))]
-    group_blocks: RefCell<GroupBlocks>,
+    group_blocks: Rc<RefCell<GroupBlocks>>,
     #[cfg(not(target_arch = "wasm32"))]
     encoder: Option<Box<LogEncoder>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1525,6 +1525,15 @@ impl Database {
             }
         }
         Ok(())
+    }
+
+    pub fn share_group_blocks(&self, blocks: Rc<RefCell<GroupBlocks>>) {
+        self.shared
+            .as_ref()
+            .expect("group requires a hub")
+            .hub
+            .borrow_mut()
+            .group_blocks = blocks;
     }
 
     pub fn replace_group_blocks(&self, blocks: GroupBlocks) -> GroupBlocks {

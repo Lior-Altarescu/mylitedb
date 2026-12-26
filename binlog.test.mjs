@@ -2272,3 +2272,34 @@ test("followBinlog cancels pending source I/O and closes late connections", {tim
     assert.equal(attempts, 1, stage);
   }
 });
+
+for (const binlog of [false, true]) {
+  test(`position UNTIL preserves a transaction boundary across rotation with binlog=${binlog}`, async () => {
+    await withCluster(async ({primary, replicas:[r]}) => {
+      await primary.query("CREATE TABLE stops(id INT PRIMARY KEY)");
+      await r.query("STOP REPLICA SQL_THREAD");
+      await primary.query("INSERT INTO stops VALUES (1),(2)");
+      const [stop] = await primary.query("SHOW BINARY LOG STATUS");
+      await primary.query("FLUSH BINARY LOGS");
+      await primary.query("INSERT INTO stops VALUES (3)");
+      const [end] = await primary.query("SHOW BINARY LOG STATUS");
+      const rows = () => r.query("SELECT id FROM stops ORDER BY id");
+      const start = () => r.query(`START REPLICA SQL_THREAD UNTIL SOURCE_LOG_FILE='${stop.File}', SOURCE_LOG_POS=${stop.Position} FOR CHANNEL ''`);
+      await start();
+      assert.deepEqual(await rows(), [{id:1},{id:2}]);
+      const [state] = await r.query("SHOW REPLICA STATUS");
+      assert.equal(state.Replica_IO_Running, "Yes");
+      assert.equal(state.Replica_SQL_Running, "No");
+      assert.equal(state.Until_Condition, "Source");
+      assert.equal(state.Until_Log_File, stop.File);
+      assert.equal(state.Until_Log_Pos, stop.Position);
+      assert.equal(state.Source_Log_File, end.File);
+      assert.equal(state.Relay_Source_Log_File, stop.File);
+      assert.equal(state.Exec_Source_Log_Pos, stop.Position);
+      await start();
+      assert.deepEqual(await rows(), [{id:1},{id:2}]);
+      await r.query("START REPLICA SQL_THREAD");
+      assert.deepEqual(await rows(), [{id:1},{id:2},{id:3}]);
+    }, {replicas:1, executable, binlog});
+  });
+}

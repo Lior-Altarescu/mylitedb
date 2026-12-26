@@ -759,7 +759,7 @@ START REPLICA SQL_THREAD UNTIL SQL_BEFORE_GTIDS = 'aaaaaaaa-bbbb-cccc-dddd-eeeee
 SHOW REPLICA STATUS;
 ```
 
-Use `SQL_AFTER_GTIDS` to wait for the entire specified set to be applied before stopping. The IO thread can continue receiving transactions. Resume with `START REPLICA SQL_THREAD`. Use retained transaction history for bounded replay. A compacted snapshot cannot restore an intermediate position.
+Use `SQL_AFTER_GTIDS` to wait for the entire specified set to be applied before stopping. To stop at a source file position, use the `File` and `Position` from the source’s `SHOW BINARY LOG STATUS`. For example, run `START REPLICA SQL_THREAD UNTIL SOURCE_LOG_FILE='binlog.000001', SOURCE_LOG_POS=1204 FOR CHANNEL 'east'` on the replica. The applier stops at a transaction boundary. Check `Relay_Source_Log_File` and `Exec_Source_Log_Pos` for the applied position. The IO thread can continue receiving transactions. Resume with `START REPLICA SQL_THREAD`. Use retained transaction history for bounded replay. A compacted snapshot cannot restore an intermediate position.
 
 Run `STOP REPLICA` before changing sources. A new independent source requires both replication credentials. The server checks them when configuring the channel. Replication applies committed snapshots, so start with an empty replica. Stop replication on both sides of a link before using `RESET MASTER` or `RESET BINARY LOGS AND GTIDS`. These commands clear the local log and GTID history while retaining tables and accounts. Reset both members of a fresh pair before setting up bidirectional replication.
 

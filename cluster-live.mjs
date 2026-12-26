@@ -94,8 +94,17 @@ async function run(primary, replica, configureChannel) {
   await primary("INSERT INTO sample.t VALUES(42)");
   const [{ boundary }] = await primary(`SELECT GTID_SUBTRACT(@@global.gtid_executed,'${previous}') AS boundary`);
   await primary("INSERT INTO sample.t VALUES(43)");
-  for (const condition of ["SQL_BEFORE_GTIDS", "SQL_AFTER_GTIDS"]) {
-    await replica(`START REPLICA SQL_THREAD UNTIL ${condition}='${boundary}'`);
+  const [stop] = await primary("SHOW BINARY LOG STATUS");
+  await primary("INSERT INTO sample.t VALUES(44)");
+  for (const invalid of ["SOURCE_LOG_POS=4", "SOURCE_LOG_FILE='binlog.000001'"]) {
+    await assert.rejects(replica("START REPLICA SQL_THREAD UNTIL " + invalid), {errno:1277, sqlState:"HY000"});
+  }
+  for (const condition of [
+    `SQL_BEFORE_GTIDS='${boundary}'`,
+    `SQL_AFTER_GTIDS='${boundary}'`,
+    `SOURCE_LOG_POS=${stop.Position}, SOURCE_LOG_FILE='${stop.File}'`,
+  ]) {
+    await replica(`START REPLICA SQL_THREAD UNTIL ${condition}`);
     for (let i = 0; i < 200; i++) {
       const state = await status();
       if (state.Last_Errno) throw Error(state.Last_Error);
@@ -104,11 +113,23 @@ async function run(primary, replica, configureChannel) {
     }
     const state = await status();
     assert.equal(state.Replica_SQL_Running, "No");
+    if (condition.startsWith("SOURCE_LOG_POS")) {
+      assert.equal(state.Until_Condition, "Source");
+      assert.equal(state.Until_Log_File, stop.File);
+      assert.equal(state.Until_Log_Pos, stop.Position);
+      assert.equal(state.Relay_Source_Log_File, stop.File);
+      assert.equal(state.Exec_Source_Log_Pos, stop.Position);
+    } else {
+      assert.equal(state.Until_Condition, condition.split("=")[0]);
+      assert.equal(state.Until_Log_File, "");
+      assert.equal(state.Until_Log_Pos, 0);
+    }
     result.push(state.Replica_IO_Running, await data());
   }
   await replica("START REPLICA SQL_THREAD");
   await ready();
   result.push(await data());
+  assert.equal((await status()).Until_Condition, "None");
   await replica("STOP REPLICA FOR CHANNEL ''");
   await replica("RESET REPLICA ALL FOR CHANNEL ''");
   await configureChannel();

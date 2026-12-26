@@ -99,7 +99,7 @@ The [definer lifecycle comparison](../differential/definer-lifecycle.mjs) checks
 
 ## Phase 83
 
-[GTID stop conditions](../binlog.test.mjs) support START REPLICA with SQL_BEFORE_GTIDS or SQL_AFTER_GTIDS, including SQL_THREAD and FOR CHANNEL. The applier stops before a matching transaction or after the full requested set has executed. The receiver can continue. A bounded run requires retained transaction history and reopens with its SQL thread stopped in a durable cluster. File-position UNTIL remains open.
+[GTID stop conditions](../binlog.test.mjs) support START REPLICA with SQL_BEFORE_GTIDS or SQL_AFTER_GTIDS, including SQL_THREAD and FOR CHANNEL. The applier stops before a matching transaction or after the full requested set has executed. The receiver can continue. A bounded run requires retained transaction history and reopens with its SQL thread stopped in a durable cluster. SOURCE_LOG_FILE and SOURCE_LOG_POS also support bounded replay at transaction boundaries. Native tests cover stopping at the last commit before rotation with binary capture enabled and disabled, repeating the stop and resuming a named channel. Relay log position targets remain open.
 
 A [three-server regression](../replication.test.mjs) compares exact `UUID()` and `UUID_SHORT()` values through two replication hops. It covers initial synchronization, new rows with expression defaults and an update that replaces both identifiers.
 
@@ -117,7 +117,7 @@ Adding a source requires its history to be present on the target. Independent du
 
 The [row importer](../binlog-import.mjs) decodes ENUM ordinals and SET masks up to 64 members. Matching member order is required on both ends. The [migration parser](../binlog-ddl.mjs) accepts simple ENUM and SET declarations, grouped column additions, multiple ADD clauses, named prefix indexes and invisible indexes. The importer rejects unrecognized statement forms and requires an explicit DDL schema.
 
-[Binary log comparisons](../differential/binlog.mjs) cover file listing, initial positions, reset numbering, event pagination, rotation, rollback, purging and GTID retention. The two-server test matched 63 observations on each of the four releases, including GTID stop boundaries and receiver error 13114 after a missed transaction is purged. [Native tests](../binlog.test.mjs) distinguish already retrieved transactions from missing history and check separate grants for listing, reading, rotating and purging logs.
+[Binary log comparisons](../differential/binlog.mjs) cover file listing, initial positions, reset numbering, event pagination, rotation, rollback, purging and GTID retention. The two-server test matched 65 observations on each of the four releases, including GTID and source position stop boundaries and receiver error 13114 after a missed transaction is purged. [Native tests](../binlog.test.mjs) distinguish already retrieved transactions from missing history and check separate grants for listing, reading, rotating and purging logs.
 
 The SQL file index stores compact ranges of transaction IDs independently of snapshot reclamation. Format, previous GTID and rotation metadata follow the tested profiles. By default each committed transaction contributes only a GTID entry.
 

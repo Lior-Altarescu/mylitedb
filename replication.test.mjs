@@ -937,11 +937,16 @@ test("multiple sources merge independent commits and isolate appliers", async ()
       {CHANNEL_NAME:"west", SERVICE_STATE:"ON"},
     ]);
     await east.query("INSERT INTO eastern VALUES(1)");
+    const [boundary] = await east.query("SHOW BINARY LOG STATUS");
+    await east.query("UPDATE eastern SET id=4");
     await west.query("INSERT INTO western VALUES(2)");
     assert.deepEqual(await target.query("SELECT * FROM eastern"), []);
     assert.deepEqual(await target.query("SELECT * FROM western"), [{id:2}]);
-    await target.query("START REPLICA SQL_THREAD FOR CHANNEL 'east'");
+    await target.query(`START REPLICA SQL_THREAD UNTIL SOURCE_LOG_FILE='${boundary.File}', SOURCE_LOG_POS=${boundary.Position} FOR CHANNEL 'east'`);
     assert.deepEqual(await target.query("SELECT * FROM eastern"), [{id:1}]);
+    assert.equal((await states())[0].SERVICE_STATE, "OFF");
+    await target.query("START REPLICA SQL_THREAD FOR CHANNEL 'east'");
+    assert.deepEqual(await target.query("SELECT * FROM eastern"), [{id:4}]);
     assert.deepEqual(await target.query("SELECT * FROM western"), [{id:2}]);
     await west.query("CREATE TABLE eastern(id INT PRIMARY KEY)");
     const [failed] = await target.query("SHOW REPLICA STATUS FOR CHANNEL 'west'");

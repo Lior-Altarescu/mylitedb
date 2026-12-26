@@ -20,6 +20,7 @@ use std::{
 enum Until {
     Before(History),
     After(History),
+    Position(binlog::Coordinate),
 }
 
 struct Entry {
@@ -406,10 +407,10 @@ impl Cluster {
                 if !n.link.running {
                     continue;
                 }
-                if matches!(&n.link.until, Some(Until::After(set)) if set.subset(&n.ids)) {
-                    self.0[i].link.running = false;
+                if self.stop_at_boundary(i, src) {
                     continue;
                 }
+                let n = &self.0[i];
                 let source = &self.0[src];
                 if !n.prefix(source) {
                     if source.link.source == Some(i) && source.prefix(n) {
@@ -472,8 +473,7 @@ impl Cluster {
                         break;
                     }
                     progress = true;
-                    if matches!(&n.link.until, Some(Until::After(set)) if set.subset(&n.ids)) {
-                        n.link.running = false;
+                    if self.stop_at_boundary(i, src) {
                         break;
                     }
                 }
@@ -859,16 +859,8 @@ impl Cluster {
         if words.starts_with("START REPLICA UNTIL ")
             || words.starts_with("START REPLICA SQL_THREAD UNTIL ")
         {
-            let pos = parts.len().saturating_sub(4);
-            if parts[pos] != "UNTIL" || parts[pos + 2] != "=" {
-                return Err("1064 42000 Invalid UNTIL clause".into());
-            }
-            let set = History::parse(binlog::literal(tokens.last())?)?;
-            until = Some(match parts[pos + 1].as_str() {
-                "SQL_BEFORE_GTIDS" => Until::Before(set),
-                "SQL_AFTER_GTIDS" => Until::After(set),
-                _ => return Err("1064 42000 Invalid UNTIL condition".into()),
-            });
+            let pos = if parts[2] == "SQL_THREAD" { 3 } else { 2 };
+            until = Some(Until::parse(&tokens[pos + 1..])?);
             words = parts[..pos].join(" ");
         }
         if channel.is_none() && words == "START GROUP_REPLICATION" && session.group_join_requested()
@@ -1099,6 +1091,12 @@ impl Cluster {
                     let applied = c
                         .exec_coord
                         .unwrap_or_else(|| source.binlog.borrow().coordinate(c.applied(node)));
+                    let (condition, file, pos) = match &c.until {
+                        None => ("None", String::new(), 0),
+                        Some(Until::Before(_)) => ("SQL_BEFORE_GTIDS", String::new(), 0),
+                        Some(Until::After(_)) => ("SQL_AFTER_GTIDS", String::new(), 0),
+                        Some(Until::Position(at)) => ("Source", at.name(), at.offset),
+                    };
                     let errno = if c.error.is_some() { 1236 } else { 0 };
                     rows.push(json!([
                         source.host,
@@ -1126,11 +1124,14 @@ impl Cluster {
                         c.options.retry_count,
                         applied.name(),
                         if c.io_error.is_some() { 13114 } else { 0 },
-                        c.io_error.unwrap_or_default()
+                        c.io_error.unwrap_or_default(),
+                        condition,
+                        file,
+                        pos
                     ]));
                 }
                 return Ok(Some(
-                    json!({"columns":["Source_Host","Source_Port","Source_Server_Id","Replica_IO_Running","Replica_SQL_Running","Source_Log_File","Read_Source_Log_Pos","Exec_Source_Log_Pos","Seconds_Behind_Source","Last_Errno","Last_Error","Executed_Gtid_Set","Retrieved_Gtid_Set","Pending_Transactions","Source_UUID","SQL_Delay","Last_SQL_Error","Last_SQL_Errno","Channel_Name","Source_User","Auto_Position","Connect_Retry","Source_Retry_Count","Relay_Source_Log_File","Last_IO_Errno","Last_IO_Error"],"rows":rows}),
+                    json!({"columns":["Source_Host","Source_Port","Source_Server_Id","Replica_IO_Running","Replica_SQL_Running","Source_Log_File","Read_Source_Log_Pos","Exec_Source_Log_Pos","Seconds_Behind_Source","Last_Errno","Last_Error","Executed_Gtid_Set","Retrieved_Gtid_Set","Pending_Transactions","Source_UUID","SQL_Delay","Last_SQL_Error","Last_SQL_Errno","Channel_Name","Source_User","Auto_Position","Connect_Retry","Source_Retry_Count","Relay_Source_Log_File","Last_IO_Errno","Last_IO_Error","Until_Condition","Until_Log_File","Until_Log_Pos"],"rows":rows}),
                 ));
             }
             cmd if cmd.starts_with("START REPLICA") || cmd.starts_with("STOP REPLICA") => {

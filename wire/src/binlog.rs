@@ -76,7 +76,7 @@ impl File {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Coordinate {
     pub file: u32,
     pub offset: usize,
@@ -277,6 +277,23 @@ impl Binlog {
     }
     fn current(&self) -> &File {
         self.files.back().unwrap()
+    }
+    // Rotation can put the end of one file and the header of the next
+    // at the same transaction count. Preserve the requested file when
+    // stopping on its last commit, even if the receiver has moved on.
+    pub fn boundary(&self, position: usize, target: Coordinate) -> Coordinate {
+        let current = self.coordinate(position);
+        if current.file > target.file {
+            if let Some(file) = self.files.iter().find(|file| file.index == target.file) {
+                if file.first_commit + file.commits == position && file.end() >= target.offset {
+                    return Coordinate {
+                        file: file.index,
+                        offset: file.end(),
+                    };
+                }
+            }
+        }
+        current
     }
     pub fn coordinate(&self, position: usize) -> Coordinate {
         let f = self

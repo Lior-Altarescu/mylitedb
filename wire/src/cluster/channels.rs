@@ -3,6 +3,73 @@
 // Applying a full image here would erase changes made by the other source.
 use super::*;
 
+impl Until {
+    pub(super) fn parse(tokens: &[Token]) -> Result<Self> {
+        const INVALID: &str =
+            "1277 HY000 Incorrect parameter or combination of parameters for START REPLICA UNTIL";
+        const SYNTAX: &str = "1064 42000 Invalid UNTIL clause";
+        let (mut file, mut offset) = (None, None);
+        for clause in tokens.split(|t| *t == Token::Comma) {
+            let [key, Token::Eq, value] = clause else {
+                return Err(SYNTAX.into());
+            };
+            match key.to_string().to_ascii_uppercase().as_str() {
+                "SQL_BEFORE_GTIDS" | "SQL_AFTER_GTIDS" => {
+                    if tokens.len() != 3 {
+                        return Err(INVALID.into());
+                    }
+                    let set = History::parse(binlog::literal(Some(value))?)?;
+                    return Ok(
+                        if key.to_string().eq_ignore_ascii_case("SQL_BEFORE_GTIDS") {
+                            Self::Before(set)
+                        } else {
+                            Self::After(set)
+                        },
+                    );
+                }
+                "SOURCE_LOG_FILE" if file.is_none() => {
+                    let name = binlog::literal(Some(value))?;
+                    file = Some(
+                        name.strip_prefix("binlog.")
+                            .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
+                            .and_then(|n| n.parse().ok())
+                            .ok_or(INVALID)?,
+                    );
+                }
+                "SOURCE_LOG_POS" if offset.is_none() => {
+                    let Token::Number(pos, _) = value else {
+                        return Err(SYNTAX.into());
+                    };
+                    offset = Some(pos.parse().map_err(|_| SYNTAX)?);
+                }
+                "SOURCE_LOG_FILE" | "SOURCE_LOG_POS" => return Err(INVALID.into()),
+                _ => return Err(SYNTAX.into()),
+            }
+        }
+        Ok(Self::Position(binlog::Coordinate {
+            file: file.ok_or(INVALID)?,
+            offset: offset.ok_or(INVALID)?,
+        }))
+    }
+
+    fn reached(
+        &self,
+        ids: &History,
+        src: &Node,
+        pos: usize,
+        read: Option<binlog::Coordinate>,
+    ) -> Option<binlog::Coordinate> {
+        match self {
+            Self::After(set) if set.subset(ids) => Some(src.binlog.borrow().coordinate(pos)),
+            Self::Position(target) if read.is_some_and(|r| r >= *target) => {
+                let at = src.binlog.borrow().boundary(pos, *target);
+                (at >= *target).then_some(at)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Channel {
     pub(super) fn applied(&self, n: &Node) -> usize {
         self.cursor
@@ -31,7 +98,12 @@ impl Channel {
         let (pos, base) = self.cursor.as_mut().unwrap();
         let start = *pos;
         while self.running {
-            if matches!(&self.until,Some(Until::After(set)) if set.subset(&n.ids)) {
+            if let Some(at) = self
+                .until
+                .as_ref()
+                .and_then(|u| u.reached(&n.ids, src, *pos, self.read_coord))
+            {
+                self.exec_coord = Some(at);
                 self.running = false;
                 break;
             }
@@ -89,6 +161,21 @@ impl Node {
 }
 
 impl Cluster {
+    pub(super) fn stop_at_boundary(&mut self, i: usize, src: usize) -> bool {
+        let n = &self.0[i];
+        let Some(at) = n
+            .link
+            .until
+            .as_ref()
+            .and_then(|u| u.reached(&n.ids, &self.0[src], n.position(), n.link.read_coord))
+        else {
+            return false;
+        };
+        self.0[i].link.exec_coord = Some(at);
+        self.0[i].link.running = false;
+        true
+    }
+
     pub(super) fn configure_channel(
         &mut self,
         i: usize,

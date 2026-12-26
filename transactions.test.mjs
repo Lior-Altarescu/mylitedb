@@ -99,3 +99,19 @@ try {
   observer.close();
   tempOwner.close();
 }
+
+const locker = new MyLiteDB();
+const worker = locker.session();
+try {
+  locker.exec('CREATE TABLE jobs(id INT PRIMARY KEY, owner_id INT); CREATE TABLE owners(id INT PRIMARY KEY); INSERT INTO jobs VALUES(1,8),(2,9); INSERT INTO owners VALUES(8),(9)');
+  locker.exec('BEGIN; SELECT j.id FROM jobs j JOIN owners o ON j.owner_id=o.id WHERE j.id=1 FOR UPDATE OF o');
+  worker.exec('BEGIN; SELECT id FROM jobs WHERE id=1 FOR UPDATE NOWAIT');
+  const query = 'SELECT j.id FROM jobs j JOIN owners o ON j.owner_id=o.id ORDER BY j.id FOR UPDATE SKIP LOCKED';
+  assert.deepEqual(worker.query(query).rows, [{id:2}]);
+  locker.query('ROLLBACK');
+  assert.deepEqual(worker.query(query).rows, [{id:1},{id:2}]);
+  worker.query('COMMIT');
+} finally {
+  worker.close();
+  locker.close();
+}

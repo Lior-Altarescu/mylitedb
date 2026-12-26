@@ -719,3 +719,74 @@ fn session_private_rows_survive_other_commits_but_not_reset() {
     a.reset();
     assert!(a.execute("SELECT * FROM scratch", &[]).is_err());
 }
+
+#[test]
+fn joined_locks_follow_physical_rows_through_filter_order_limit_and_offset() {
+    let mut a = Database::new();
+    a.exec(
+        "CREATE TABLE jobs(id INT PRIMARY KEY, owner_id INT);
+        CREATE TABLE users(id INT PRIMARY KEY, score INT);
+        INSERT INTO jobs VALUES(1,8),(2,9),(3,7),(4,6);
+        INSERT INTO users VALUES(6,1),(7,3),(8,4),(9,2)",
+        false,
+    )
+    .unwrap();
+    let mut b = a.session().unwrap();
+    a.execute("BEGIN", &[]).unwrap();
+    // All projected rows look identical. ORDER BY uses a non-projected column.
+    let result = a
+        .execute(
+            "SELECT 1 AS ok FROM jobs j INNER JOIN users u ON j.owner_id=u.id
+        WHERE j.id<>? ORDER BY u.score DESC LIMIT 1 OFFSET 1 FOR UPDATE",
+            &[json!(1)],
+        )
+        .unwrap();
+    assert_eq!(result["rows"], json!([{"ok":1}]));
+    for (name, locked, available) in [("jobs", [2, 3], [1, 4]), ("users", [9, 7], [6, 8])] {
+        for id in locked {
+            let sql = format!("SELECT id FROM {name} WHERE id={id} FOR UPDATE NOWAIT");
+            assert!(b.execute(&sql, &[]).unwrap_err().starts_with("3572"));
+        }
+        for id in available {
+            let sql = format!("SELECT id FROM {name} WHERE id={id} FOR UPDATE NOWAIT");
+            b.execute(&sql, &[]).unwrap();
+        }
+    }
+    a.execute("ROLLBACK", &[]).unwrap();
+    b.execute("SELECT * FROM jobs FOR UPDATE NOWAIT", &[])
+        .unwrap();
+}
+
+#[test]
+fn joined_locks_distinguish_self_join_aliases_and_null_extended_rows() {
+    let mut a = Database::new();
+    a.exec(
+        "CREATE TABLE tree(id INT PRIMARY KEY, parent_id INT);
+        INSERT INTO tree VALUES(1,NULL),(2,1),(3,1),(4,2)",
+        false,
+    )
+    .unwrap();
+    let mut b = a.session().unwrap();
+    a.exec("BEGIN; SELECT id FROM tree WHERE id=1 FOR UPDATE", false)
+        .unwrap();
+    b.execute("BEGIN", &[]).unwrap();
+    let sql = "SELECT child.id, parent.id AS p FROM tree child LEFT JOIN tree parent
+        ON parent.id=child.parent_id WHERE child.id<=3 ORDER BY child.id FOR UPDATE OF parent SKIP LOCKED";
+    assert_eq!(
+        b.execute(sql, &[]).unwrap()["rows"],
+        json!([{"id":1,"p":null},{"id":2,"p":null},{"id":3,"p":null}])
+    );
+    a.execute("SELECT * FROM tree WHERE id=2 FOR UPDATE NOWAIT", &[])
+        .unwrap();
+    a.execute("COMMIT", &[]).unwrap();
+    assert_eq!(
+        b.execute(sql, &[]).unwrap()["rows"],
+        json!([{"id":1,"p":null},{"id":2,"p":1},{"id":3,"p":1}])
+    );
+    assert!(a
+        .execute("SELECT id FROM tree WHERE id=1 FOR UPDATE NOWAIT", &[])
+        .unwrap_err()
+        .starts_with("3572"));
+    a.execute("SELECT id FROM tree WHERE id=3 FOR UPDATE NOWAIT", &[])
+        .unwrap();
+}

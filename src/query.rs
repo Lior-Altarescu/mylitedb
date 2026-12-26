@@ -1,7 +1,7 @@
 mod grouped;
 pub(crate) mod positions;
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use Cell::*;
 
 enum Output {
@@ -468,6 +468,34 @@ fn join_key(term: &Term, start: usize) -> Option<(usize, usize)> {
     }
 }
 
+// One slot per FROM factor, including repeated aliases. A null-extended
+// side of an outer join has no physical record to lock.
+#[derive(Clone)]
+pub(crate) struct JoinLocks {
+    targets: Vec<(Option<String>, BTreeSet<u64>)>,
+    paths: Vec<Vec<Option<u64>>>,
+    pub touched: Vec<(String, u64)>,
+}
+impl JoinLocks {
+    pub fn new(targets: Vec<(Option<String>, BTreeSet<u64>)>) -> Self {
+        Self { targets, paths: Vec::new(), touched: Vec::new() }
+    }
+
+    fn acquire(&mut self, rows: &[Row]) {
+        let mut seen = BTreeSet::new();
+        for row in rows {
+            let Some(Num(position)) = row.last() else { unreachable!() };
+            for ((name, _), id) in self.targets.iter().zip(&self.paths[*position as usize]) {
+                if let (Some(name), Some(id)) = (name, id) {
+                    if seen.insert((name, *id)) {
+                        self.touched.push((name.clone(), *id));
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn join(
     rows: Vec<Row>,
     right: &Table,
@@ -475,15 +503,29 @@ fn join(
     predicate: &Term,
     outer: bool,
     width: usize,
+    locks: Option<&mut JoinLocks>,
+    factor: usize,
 ) -> Result<Vec<Row>> {
+    let mut paths = Vec::new();
     let mut temp = None;
     let mut out = vec![];
-    for mut row in rows {
+    for (position, mut row) in rows.into_iter().enumerate() {
         let mut found = false;
-        let mut consider = |other: &Row| -> Result<()> {
+        let mut record = |id| {
+            if let Some(trace) = &locks {
+                let mut path = trace.paths[position].clone();
+                path.push(id);
+                paths.push(path);
+            }
+        };
+        let mut consider = |id: u64, other: &Row| -> Result<()> {
+            if locks.as_ref().is_some_and(|l| l.targets[factor].1.contains(&id)) {
+                return Ok(());
+            }
             let mut combined = row.clone();
             combined.extend_from_slice(other);
             if predicate.matches(&combined)? {
+                record(Some(id));
                 out.push(combined);
                 found = true;
             }
@@ -505,18 +547,22 @@ fn join(
                     }
                 };
                 for id in ids {
-                    consider(right.rows.get(&id).unwrap())?;
+                    consider(id, right.rows.get(&id).unwrap())?;
                 }
             }
         } else {
-            for (_, other) in right.rows.iter() {
-                consider(other)?;
+            for (id, other) in right.rows.iter() {
+                consider(*id, other)?;
             }
         }
         if !found && outer {
             row.resize(row.len() + width, Null);
+            record(None);
             out.push(row);
         }
+    }
+    if let Some(trace) = locks {
+        trace.paths = paths;
     }
     Ok(out)
 }
@@ -566,8 +612,9 @@ impl Database {
 
     pub(crate) fn select(
         &self, q: &Query, args: &mut Args, arrays: bool, labels: &[(usize, String)],
+        locks: Option<&mut JoinLocks>,
     ) -> Result<Value> {
-        let (names, results) = self.select_with_types(q, args, arrays || self.wire_columns, None, labels)?;
+        let (names, results) = self.select_internal(q, args, arrays || self.wire_columns, None, labels, locks)?;
         #[cfg(not(target_arch = "wasm32"))]
         if self.wire_columns {
             let mut fields = self
@@ -655,6 +702,18 @@ impl Database {
         arrays: bool,
         types: Option<&mut Vec<Option<DataType>>>,
         labels: &[(usize, String)],
+    ) -> Result<(Vec<String>, Vec<Row>)> {
+        self.select_internal(q, args, arrays, types, labels, None)
+    }
+
+    fn select_internal(
+        &self,
+        q: &Query,
+        args: &mut Args,
+        arrays: bool,
+        types: Option<&mut Vec<Option<DataType>>>,
+        labels: &[(usize, String)],
+        mut locks: Option<&mut JoinLocks>,
     ) -> Result<(Vec<String>, Vec<Row>)> {
         if q.with.is_some()
             || matches!(&*q.body,SetExpr::Select(s) if s.from.iter().any(|f|std::iter::once(&f.relation).chain(f.joins.iter().map(|j|&j.relation)).any(|r|matches!(r,TableFactor::Derived{lateral:false,alias:Some(_),..}))))
@@ -953,6 +1012,8 @@ impl Database {
             || outputs
                 .iter()
                 .any(|(_, o)| matches!(o, Output::Aggregate(..)));
+        require(locks.is_none() || (!grouped && !has_windows && having.is_none() && s.distinct.is_none()),
+            "1235 42000 Locking grouped or distinct joins is unsupported")?;
         let group_error = if exprs.is_empty() {
             "1140 42000 Nonaggregated column without GROUP BY"
         } else {
@@ -1092,13 +1153,23 @@ impl Database {
                 .map(|id| t.rows.get(&id).unwrap().clone())
                 .collect::<Vec<_>>()
         } else {
-            let mut rows = t.rows.iter().map(|(_, r)| r.clone()).collect();
-            for (right, key, predicate, outer, width, _) in joins {
-                rows = join(rows, &right, key, &predicate, outer, width)?;
+            let mut rows = vec![];
+            for (id, row) in t.rows.iter() {
+                if let Some(trace) = &mut locks {
+                    if trace.targets[0].1.contains(id) { continue; }
+                    trace.paths.push(vec![Some(*id)]);
+                }
+                rows.push(row.clone());
+            }
+            for (i, (right, key, predicate, outer, width, _)) in joins.into_iter().enumerate() {
+                rows = join(rows, &right, key, &predicate, outer, width, locks.as_deref_mut(), i + 1)?;
             }
             let mut filtered = vec![];
-            for row in rows {
+            for (i, row) in rows.into_iter().enumerate() {
                 if filter.matches(&row)? {
+                    if let Some(trace) = &mut locks {
+                        trace.paths.swap(i, filtered.len());
+                    }
                     filtered.push(row)
                 }
             }
@@ -1134,9 +1205,14 @@ impl Database {
                 }
             }
         } else {
-            for row in rows {
-                let projected = project(std::slice::from_ref(&row))?;
+            for (position, row) in rows.into_iter().enumerate() {
+                let mut projected = project(std::slice::from_ref(&row))?;
                 if passes(&projected)? {
+                    // Preserve the input identity through sorting, then discard it
+                    // with the other non-projected fields before formatting.
+                    if locks.is_some() {
+                        projected.push(Num(position as i64));
+                    }
                     if has_windows {
                         window_rows.push(row);
                     }
@@ -1175,6 +1251,9 @@ impl Database {
             std::cmp::Ordering::Equal
         });
 
+        if let Some(trace) = locks {
+            trace.acquire(&results[..results.len().min(offset.saturating_add(limit))]);
+        }
         for row in &mut results {
             row.truncate(visible);
         }

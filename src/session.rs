@@ -231,56 +231,92 @@ impl Database {
         }
         Ok(view)
     }
+    fn unavailable_rows(&self, name: &str, exclusive: bool) -> std::collections::BTreeSet<u64> {
+        let mut busy = std::collections::BTreeSet::new();
+        if let Some(session) = &self.shared {
+            let hub = session.hub.borrow();
+            let me = Rc::downgrade(&session.owner);
+            let other = |owner: &Weak<u32>| owner.strong_count() > 0 && !owner.ptr_eq(&me);
+            for ((table, id), owner) in &hub.locks {
+                if table == name && other(owner) {
+                    busy.insert(*id);
+                }
+            }
+            if exclusive {
+                for ((table, id), readers) in &hub.readers {
+                    if table == name && readers.iter().any(other) {
+                        busy.insert(*id);
+                    }
+                }
+            }
+        }
+        busy
+    }
+
     fn locking_read(
         &mut self,
         q: &mut Query,
         args: &[Value],
+        opts: &mut syntax::Options,
     ) -> Result<(bool, Option<(String, Term)>)> {
         let [lock] = q.locks.as_slice() else {
             return Err("expected one lock".into());
         };
         let nowait = lock.nonblock == Some(NonBlock::Nowait);
         let skip = lock.nonblock == Some(NonBlock::SkipLocked);
-        require(
-            lock.of.is_none() && (skip || nowait || lock.nonblock.is_none()),
-            "unsupported lock clause",
-        )?;
+        let exclusive = lock.lock_type == LockType::Update;
         let SetExpr::Select(s) = &*q.body else {
             return Err("expected SELECT".into());
         };
         require(
-            s.from.len() == 1
-                && s.from[0].joins.is_empty()
-                && s.projection.iter().all(|i| !i.to_string().contains('?')),
-            "expected single table locking read",
+            !s.from.is_empty() && q.with.is_none(),
+            "expected base tables for locking read",
+        )?;
+        let mut targets = vec![];
+        for factor in s
+            .from
+            .iter()
+            .flat_map(|f| std::iter::once(&f.relation).chain(f.joins.iter().map(|j| &j.relation)))
+        {
+            let (name, alias) = self.resolve_table(factor)?;
+            self.table(&name)?;
+            let selected = lock.of.as_ref().is_none_or(|of| match of.0.as_slice() {
+                [n] => n.value.eq_ignore_ascii_case(&alias),
+                [db, n] => {
+                    schema::parts(&name).0 == db.value && n.value.eq_ignore_ascii_case(&alias)
+                }
+                _ => false,
+            });
+            let busy = if selected && skip {
+                self.unavailable_rows(&name, exclusive)
+            } else {
+                Default::default()
+            };
+            targets.push((selected.then_some(name), busy));
+        }
+        if let Some(of) = &lock.of {
+            if targets.iter().all(|(t, _)| t.is_none()) {
+                return Err(format!(
+                    "3568 HY000 Unresolved table name `{of}` in locking clause."
+                ));
+            }
+        }
+        if targets.len() > 1 {
+            // The executor resolves predicates, ordering and LIMIT once. Physical
+            // row identities follow their result rows until lock acquisition.
+            opts.join_locks = Some(Box::new(query::JoinLocks::new(targets)));
+            q.locks.clear();
+            return Ok((nowait, None));
+        }
+        require(
+            s.projection.iter().all(|i| !i.to_string().contains('?')),
+            "unsupported locking read projection",
         )?;
         let (name, alias) = self.resolve_table(&s.from[0].relation)?;
-        if skip {
-            if let Some(session) = &self.shared {
-                let hub = session.hub.borrow();
-                let mut visible = self.table(&name)?.clone();
-                for ((table, id), owner) in &hub.locks {
-                    if table == &name
-                        && owner.strong_count() > 0
-                        && !owner.ptr_eq(&Rc::downgrade(&session.owner))
-                    {
-                        visible.remove_row(*id)?;
-                    }
-                }
-                if lock.lock_type == LockType::Update {
-                    let me = Rc::downgrade(&session.owner);
-                    for ((table, id), readers) in &hub.readers {
-                        if table == &name
-                            && visible.rows.get(id).is_some()
-                            && readers
-                                .iter()
-                                .any(|o| o.strong_count() > 0 && !o.ptr_eq(&me))
-                        {
-                            visible.remove_row(*id)?;
-                        }
-                    }
-                }
-                self.tables.insert_mut(name.clone(), visible);
+        for id in &targets[0].1 {
+            let table = self.tables.get_mut(&name).unwrap();
+            if table.rows.get(id).is_some() {
+                table.remove_row(*id)?;
             }
         }
         let t = self.table(&name)?;
@@ -936,10 +972,10 @@ impl Database {
         } else {
             None
         };
-        if let Command::Sql(Statement::Query(q), _) = &mut c {
+        if let Command::Sql(Statement::Query(q), opts) = &mut c {
             if locking {
                 share = q.locks[0].lock_type == LockType::Share;
-                (nowait, range) = draft.locking_read(q, args)?;
+                (nowait, range) = draft.locking_read(q, args, opts)?;
             }
         }
         // An ordinary DROP still commits before execution. Once resolved to

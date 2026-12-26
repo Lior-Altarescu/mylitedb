@@ -1041,7 +1041,16 @@ impl Database {
                 self.modify(prior, tables.pop().unwrap(), None, d.selection, args)
             }
             Statement::Query(q) => {
-                let mut result = self.select(&q, args, arrays, &options.labels)?;
+                let mut result = self.select(
+                    &q,
+                    args,
+                    arrays,
+                    &options.labels,
+                    options.join_locks.as_deref_mut(),
+                )?;
+                if let Some(locks) = options.join_locks {
+                    self.touched.extend(locks.touched);
+                }
                 if self.wire_columns && !options.binary_fields.is_empty() {
                     result["binary_fields"] = json!(options.binary_fields);
                 }

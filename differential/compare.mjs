@@ -1,3 +1,4 @@
+import { joinLocks } from "./join-locks.mjs";
 import { temporaryTables, temporaryChanges } from "./temporary.mjs";
 import {describeAccess} from "./describe-access.mjs";
 import {grantReports} from "./grant-reports.mjs";
@@ -56,6 +57,11 @@ try {
   });
   candidate = await server.connect(options);
   const results = await runCases(reference, candidate, release);
+  results.push({
+    name: "joined locking reads, alias selection and locked outer rows",
+    expected: await joinLocks(() => mysql.createConnection({socketPath, user: "root", database: "ddl_test"})),
+    actual: await joinLocks(() => server.connect()),
+  });
   results.push({
     name: "temporary tables across concurrent sessions and rollback",
     expected: await temporaryTables(() => mysql.createConnection({socketPath, user: "root", database: "ddl_test"})),

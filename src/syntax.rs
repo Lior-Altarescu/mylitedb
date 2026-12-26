@@ -6,6 +6,7 @@ use sqlparser::tokenizer::{Token, Tokenizer};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Default)]
 pub(crate) struct Options {
+    pub join_locks: Option<Box<query::JoinLocks>>,
     pub labels: Vec<(usize, String)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub load_warnings: Vec<(usize, bool)>,

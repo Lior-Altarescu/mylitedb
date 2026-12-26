@@ -993,15 +993,27 @@ The Rust API uses `Database::session()`. Open the first shared session outside t
 
 Use `START TRANSACTION READ ONLY` to reject writes and `FOR UPDATE` with error 1792. Shared locking reads with `FOR SHARE` remain available. `SET SESSION TRANSACTION READ ONLY` changes the connection default. `START TRANSACTION READ WRITE` overrides it for one transaction. Chaining with `COMMIT AND CHAIN` or `ROLLBACK AND CHAIN` preserves the previous transaction’s characteristics.
 
-Under `SERIALIZABLE`, a plain single-table read takes shared locks inside an explicit transaction or with autocommit disabled. A standalone autocommit read can still see the previous committed version while another session writes. The same restrictions on query shape apply as for `FOR SHARE`.
+Under `SERIALIZABLE`, a plain read over one or more base tables takes shared locks inside an explicit transaction or with autocommit disabled. A standalone autocommit read can still see the previous committed version while another session writes. The same restrictions on query shape apply as for `FOR SHARE`.
 
 Under `READ UNCOMMITTED`, a plain read can see successful statements from another session’s unfinished transaction. Those rows can change or disappear on rollback or disconnect. Use this level to test dirty reads. A locking read still checks for conflicts, and committing the reader’s own changes does not publish another session’s writes.
 
-Locking reads and writes use current committed rows. Disjoint updates can merge on commit. Single-table locking reads support FOR UPDATE, NOWAIT and SKIP LOCKED. Embedded conflicting writes return 1205 immediately. NOWAIT returns 3572. The server uses the session innodb_lock_wait_timeout value for blocked writes, defaulting to 50 seconds. When the server detects a deadlock, it rolls back the transaction with the lowest estimated weight in the cycle. The victim receives error 1213 with SQLSTATE 40001. Retry the whole transaction. A lock timeout (1205) can leave earlier writes pending, so roll back before retrying.
+Locking reads and writes use current committed rows. Disjoint updates can merge on commit. Single-table reads and joins over base tables support `FOR UPDATE`, `FOR SHARE`, `NOWAIT` and `SKIP LOCKED`. Embedded conflicting writes return 1205 immediately. NOWAIT returns 3572. The server uses the session innodb_lock_wait_timeout value for blocked writes, defaulting to 50 seconds. When the server detects a deadlock, it rolls back the transaction with the lowest estimated weight in the cycle. The victim receives error 1213 with SQLSTATE 40001. Retry the whole transaction. A lock timeout (1205) can leave earlier writes pending, so roll back before retrying.
 
 Inspect `information_schema.innodb_trx` for `trx_weight`, `trx_rows_modified`, `trx_rows_locked`, `trx_lock_structs`, `trx_isolation_level` and `trx_is_read_only`. Lock counts approximate small tables and can differ from InnoDB on multi-page scans and secondary indexes.
 
 Commit, full rollback, reset and close release locks. A new BEGIN and ordinary non-temporary table DDL commit pending shared writes. Locking reads support LIMIT with simple column ordering.
+
+A joined locking read locks matching rows in each source by default. Use `OF` with one alias to lock only that source. For example, two workers can claim separate jobs that have the same owner.
+
+```sql
+START TRANSACTION;
+SELECT j.id, o.priority
+FROM jobs AS j JOIN owners AS o ON o.id = j.owner_id
+ORDER BY o.priority DESC, j.id
+LIMIT 1 FOR UPDATE OF j SKIP LOCKED;
+```
+
+Keep the connection open to update the selected job, then commit or roll back. With a left join, skipping a locked right row can return the left row with NULL values on the right. Joined locking reads track matching records, including rows consumed by OFFSET. InnoDB can lock additional records or gaps depending on its access plan. Multiple locking clauses, multiple OF targets, derived tables and grouped locking joins are unsupported.
 
 Shared sessions and TCP connections can each create a private table with the same name. Keep using the same connection for all statements that need that table. Grant `CREATE TEMPORARY TABLES` on the database to let a user create temporary tables without granting permanent table creation.
 

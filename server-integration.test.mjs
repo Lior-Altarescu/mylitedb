@@ -1,3 +1,4 @@
+import { joinLocks } from "./differential/join-locks.mjs";
 import { sharedBlockers } from "./differential/deadlock.mjs";
 import { accountFields, passwordChangeMetadata, passwordDefaults, passwordExpiration, passwordLockSettings, passwordPolicyPrivileges, passwordReuseDefaults, passwordReusePolicy, requireCurrentPassword, userMetadata } from "./differential/expiration.mjs";
 import { projectedViewPrivileges, viewColumnPrivileges, viewDefinerReads, viewDefinerWrites, writableViewPrivileges } from "./differential/column-privileges.mjs";
@@ -3446,3 +3447,47 @@ test("temporary schema changes do not publish DDL or advance GTIDs", () =>
       await c.end();
     }
   }, {binlog:true, replicas:1}));
+
+test("joined reads lock both sources or the requested alias and skip unavailable matches", () =>
+  withServer(async server => {
+    const first = {id:1, priority:22};
+    const second = {id:2, priority:11};
+    const unmatched = {id:3, priority:null};
+    const skipped = [{id:1, priority:null}, second, unmatched];
+    const blocked = [3572, "HY000"];
+    assert.deepEqual(await joinLocks(() => server.connect()), [
+      [first], blocked, blocked, blocked,
+      [first], blocked, [{id:2}], [{id:2}],
+      [first], [{id:1}], blocked, [{id:2}],
+      [3568, "HY000"],
+      [second], [first, second], [second], blocked,
+      skipped, [first, second, unmatched], skipped, blocked,
+      [first, second],
+    ]);
+  }));
+
+test("serializable three-table reads block updates to every matching source until commit", () =>
+  withServer(async server => {
+    const a = await server.connect();
+    const b = await server.connect();
+    try {
+      const tables = ["lock_a", "lock_b", "lock_c"];
+      for (const table of tables) {
+        await a.query("CREATE TABLE " + table + "(id INT PRIMARY KEY)");
+        await a.query("INSERT INTO " + table + " VALUES(1),(2)");
+      }
+      await a.query("SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+      await a.beginTransaction();
+      const sql = "SELECT a.id FROM lock_a a JOIN lock_b b ON a.id=b.id JOIN lock_c c ON c.id=b.id WHERE a.id=2";
+      assert.deepEqual((await a.query(sql))[0], [{id:2}]);
+      for (const table of tables) {
+        const read = "SELECT id FROM " + table + " WHERE id=2";
+        await assert.rejects(b.query(read + " FOR UPDATE NOWAIT"), {errno:3572});
+        assert.deepEqual((await b.query(read + " FOR SHARE NOWAIT"))[0], [{id:2}]);
+      }
+      await a.commit();
+      assert.deepEqual((await b.query(sql + " FOR UPDATE NOWAIT"))[0], [{id:2}]);
+    } finally {
+      await Promise.allSettled([a.end(), b.end()]);
+    }
+  }));

@@ -173,3 +173,22 @@ fn parameter_warnings_keep_body_diagnostics_in_order() {
         json!([{"s":"01005","t":"orders"}])
     );
 }
+
+#[test]
+fn natural_not_found_is_a_warning() {
+    let mut db = Database::new();
+    db.exec(
+        "CREATE TABLE empty_items(id INT);
+        CREATE PROCEDURE read_empty() BEGIN
+          DECLARE n INT;
+          SELECT id INTO n FROM empty_items;
+        END;
+        CALL read_empty()",
+        false,
+    )
+    .unwrap();
+    assert_eq!(db.execute("SHOW ERRORS", &[]).unwrap()["rows"], json!([]));
+    let row = &db.execute("SHOW WARNINGS", &[]).unwrap()["rows"][0];
+    assert_eq!(row["Level"], "Warning");
+    assert_eq!(row["Code"], 1329);
+}

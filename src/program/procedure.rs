@@ -1287,6 +1287,7 @@ impl Program {
                         row_count = 0;
                         let msg = "No data - zero rows fetched, selected, or processed".to_owned();
                         current[0].message = msg.clone();
+                        current[0].is_error = false;
                         db.warnings.push((1329, msg));
                     } else {
                         db.diag_records.clone_from(&current);

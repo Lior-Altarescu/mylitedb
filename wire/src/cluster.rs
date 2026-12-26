@@ -78,6 +78,7 @@ pub struct Node {
     pub recovery_group: usize,
     group_primary: Option<usize>,
     group_resume: Option<usize>,
+    group_boot: Option<(usize, Box<Database>)>,
     group_retry: Option<group::Rejoin>,
     next_event_check: Instant,
     pub online: bool,
@@ -121,6 +122,7 @@ impl Node {
             projection: None,
             group_primary: None,
             group_resume: None,
+            group_boot: None,
             group_retry: None,
             standalone: false,
             removed: false,
@@ -313,6 +315,7 @@ impl Cluster {
         tag: Option<&str>,
     ) -> Result<()> {
         n.group_resume = None;
+        let single = single && n.group_boot.is_none();
         let published = n.binlog.borrow_mut().published.pop_front();
         let (sid, seq) = if let Some(pair) = published {
             pair
@@ -535,7 +538,16 @@ impl Cluster {
                     applied[i] = applied[i].min(pos);
                 }
             }
-            for (n, through) in self.0.iter_mut().zip(applied) {
+            for (n, mut through) in self.0.iter_mut().zip(applied) {
+                if let Some((start, _)) = &n.group_boot {
+                    if n.db.group_online()
+                        && n.position().saturating_sub(*start) <= group::RECOVERY_LIMIT
+                    {
+                        through = through.min(*start);
+                    } else {
+                        n.group_boot = None;
+                    }
+                }
                 while n.base < through {
                     n.log.pop_front();
                     n.base += 1;
@@ -626,6 +638,7 @@ impl Cluster {
         if matches!(action, "remove" | "crash" | "restart") {
             if let Some(node) = self.0.get_mut(id) {
                 node.group_retry = None;
+                node.group_boot = None;
             }
         }
         if matches!(action, "remove" | "crash" | "isolate" | "restart")

@@ -327,14 +327,14 @@ for (const release of selectedReleases()) {
   const processes = [];
   const clients = [];
   const password = randomBytes(16).toString("hex");
-  const auto = ["--group-cold","--group-boot","--group-restart","--group-crash-rejoin"].includes(process.argv[3]);
+  const auto = ["--group-catchup","--group-cold","--group-boot","--group-restart","--group-crash-rejoin"].includes(process.argv[3]);
   const config = join(temp,"boot.cnf");
   async function start(id, restartPort) {
     const port = restartPort ?? await freePort();
     const args = [
       auto ? "--defaults-file="+config : "--no-defaults",
       "--basedir=" + root,
-      ...(["--group-cold","--group-crash-rejoin", "--group-restart", "--group-boot", "--group-replication", "--group-pair", "--group-blocks", "--group-seed","--group-donor","--group-election", "--group-tie", "--group-heal", "--group-retry"].includes(process.argv[3]) ? ["--plugin-dir=" + join(root, "lib/plugin")] : []),
+      ...(["--group-catchup","--group-cold","--group-crash-rejoin", "--group-restart", "--group-boot", "--group-replication", "--group-pair", "--group-blocks", "--group-seed","--group-donor","--group-election", "--group-tie", "--group-heal", "--group-retry"].includes(process.argv[3]) ? ["--plugin-dir=" + join(root, "lib/plugin")] : []),
       "--datadir=" + join(temp, "db" + id),
       "--mysqlx=OFF",
       "--secure-file-priv=NULL",
@@ -409,16 +409,17 @@ for (const release of selectedReleases()) {
         console.log(version,"crashed primary rejoined automatically as a secondary");
         continue;
       }
-      if (process.argv[3] === "--group-cold") {
+      if (["--group-cold","--group-catchup"].includes(process.argv[3])) {
+        const catchUp = process.argv[3] === "--group-catchup";
         const pair = [await start(1),await start(2)];
         await coldGroup(pair,version,freePort,0);
         await pair[1].shutdown();
         await pair[0].shutdown();
         const a = await start(1,pair[0].port);
-        await coldGroup([a],version,freePort,1);
+        await coldGroup([a],version,freePort,1,catchUp);
         const b = await start(2,pair[1].port);
-        await coldGroup([a,b],version,freePort,2);
-        console.log(release,"cold group restart passed on MySQL");
+        await coldGroup([a,b],version,freePort,2,catchUp);
+        console.log(release,process.argv[3],"passed on MySQL");
         continue;
       }
       if (process.argv[3] === "--group-restart") {

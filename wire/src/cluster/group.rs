@@ -54,6 +54,7 @@ impl Cluster {
         let previous = ids.len();
         ids.retain(|&j| j != i);
         self.0[i].group_primary = None;
+        self.0[i].group_boot = None;
         let partitioned = self.0[i].isolated && previous > 1;
         if partitioned {
             self.0[i].db.group_lost_quorum();
@@ -192,6 +193,13 @@ impl Cluster {
             // Configuration or donor failures leave the server offline in the
             // group, available for inspection and explicit SQL recovery.
             let _ = self.recover_group(i, false);
+        } else if n.db.has_table_store()
+            && n.db.group_online()
+            && n.ids == n.restored
+            && !n.executed().is_empty()
+        {
+            // A later opener can prove it shut down at this exact snapshot.
+            self.0[i].group_boot = Some((n.position(), Box::new(n.db.fork())));
         }
     }
 
@@ -231,7 +239,38 @@ impl Cluster {
         if members.iter().any(|&j| self.0[j].uuid == n.uuid) {
             return Err(CONFIG.into());
         }
-        if n.group_resume == Some(primary) {
+        // A new process has no cursor. Compare the actual restored objects
+        // against the donor's matching baseline before replaying its suffix.
+        let recovered = if !resume_only
+            && n.group_resume.is_none()
+            && n.db.has_table_store()
+            && donor.db.has_table_store()
+            && !n.executed().is_empty()
+            && n.ids == n.restored
+        {
+            let published = if n.ids == donor.ids && n.position() == donor.position() {
+                donor.published()?
+            } else {
+                let (start, image) = donor.group_boot.as_ref().ok_or(CONFIG)?;
+                if n.ids != donor.restored || n.position() != *start {
+                    return Err(CONFIG.into());
+                }
+                image.fork()
+            };
+            let physical = published.fork();
+            physical.replicate_accounts(&n.db);
+            let mut local = n.db.fork();
+            if !local.share_recovered_image(&physical)? {
+                return Err(CONFIG.into());
+            }
+            Some(Box::new(Projection {
+                physical: local,
+                published: Ok(published),
+            }))
+        } else {
+            None
+        };
+        if recovered.is_some() || n.group_resume == Some(primary) {
             let pos = n.position();
             let missing = donor.position().checked_sub(pos).ok_or(CONFIG)?;
             if missing > RECOVERY_LIMIT {
@@ -266,39 +305,17 @@ impl Cluster {
                 return Err(CONFIG.into());
             }
             let n = &mut self.0[i];
+            if let Some(projection) = recovered {
+                // The verified baseline now shares the donor's definitions.
+                // Keep the encoder on those identities or the first row
+                // event looks like unsupported DDL and invalidates the file.
+                n.binlog.borrow_mut().skip(&projection.physical);
+                n.projection = Some(projection);
+                n.group_resume = Some(primary);
+            }
             for entry in pending {
                 n.apply_event(entry)?;
             }
-            members.push(i);
-            self.install_view(&members);
-            self.drain();
-            return Ok(json!({"affectedRows":0}));
-        }
-        // A fresh process has no old log cursor. A synchronized pair
-        // can establish a common starting point without replacing either
-        // snapshot or resetting the recovered binary log.
-        if !resume_only
-            && n.group_resume.is_none()
-            && n.db.has_table_store()
-            && donor.db.has_table_store()
-            && !n.executed().is_empty()
-            && n.ids == n.restored
-            && n.ids == donor.ids
-            && n.position() == donor.position()
-        {
-            let published = donor.published()?;
-            let physical = published.fork();
-            // Recovery accounts and the local administrator belong to the
-            // member. All database objects and rows must match exactly.
-            physical.replicate_accounts(&n.db);
-            let mut local = n.db.fork();
-            if !local.share_recovered_image(&physical)? {
-                return Err(CONFIG.into());
-            }
-            self.0[i].projection = Some(Box::new(Projection {
-                physical: local,
-                published: Ok(published),
-            }));
             members.push(i);
             self.install_view(&members);
             self.drain();

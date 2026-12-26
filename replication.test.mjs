@@ -1872,11 +1872,15 @@ async function reopenGroup(t,version,binlog,check,failure) {
   };
   const first=await options(),second=await options();
   let port=33060;
-  const run=(phase,...servers)=>coldGroup(servers.map(n=>({port:n.port,query:n.query.bind(n)})),version,()=>++port,phase);
+  const run=(phase,...servers)=>coldGroup(servers.map(n=>({port:n.port,query:n.query.bind(n)})),version,()=>++port,phase,failure==="catch-up");
   await withServer(a=>withServer(async b=>{
     first.port=a.port;
     second.port=b.port;
     await run(0,a,b);
+    if (failure==="missing transaction") {
+      await a.query("SET GLOBAL read_only=OFF");
+      await a.query("INSERT INTO gr_test.cold VALUES(10)");
+    }
     if (failure==="unlogged row") {
       await b.query("SET GLOBAL read_only=OFF");
       await b.query("SET SESSION sql_log_bin=OFF");
@@ -1897,6 +1901,24 @@ async function reopenGroup(t,version,binlog,check,failure) {
 
 for (const version of ["8.4","9.7","26.7","26.10"]) {
   for (const binlog of [false,true]) {
+    test(version+" cold group catch-up with binlog="+binlog,async t=>{
+      await reopenGroup(t,version,binlog,async (a,second,run)=>{
+        await withServer(async b=>{
+          const members=await b.query("SELECT MEMBER_STATE FROM performance_schema.replication_group_members");
+          assert.equal(members.length,2);
+          if (binlog) {
+            const events=await b.query("SHOW BINLOG EVENTS IN 'binlog.000002'");
+            assert.equal(events.filter(e=>e.Event_type==="Write_rows").length,1);
+            assert.equal(events.filter(e=>e.Event_type==="Update_rows").length,1);
+            assert.equal(events.filter(e=>e.Event_type==="Query" && /ALTER TABLE/i.test(e.Info)).length,1);
+          }
+          await run(2,a,b);
+        },second);
+        await withServer(async b=>{
+          assert.deepEqual(await b.query("SELECT * FROM gr_test.cold ORDER BY id"),[{id:1,qty:7},{id:2,qty:7}]);
+        },{...second,persistedGlobalsDir:undefined});
+      },"catch-up");
+    });
     test(version+" cold group restart with binlog="+binlog,async t=>{
       await reopenGroup(t,version,binlog,async (a,second,run)=>{
         await withServer(async b=>{
@@ -1908,10 +1930,19 @@ for (const version of ["8.4","9.7","26.7","26.10"]) {
   }
 }
 
-for (const failure of ["missing transaction","unlogged row","duplicate identity"]) {
+for (const failure of ["missing transaction","unlogged row","duplicate identity","purged history","expired history"]) {
   test("cold group restart refuses "+failure,async t=>{
     await reopenGroup(t,"8.4",true,async (a,second)=>{
-      if (failure==="missing transaction") await a.query("INSERT INTO gr_test.cold VALUES(10)");
+      if (failure==="purged history") {
+        await a.query("INSERT INTO gr_test.cold VALUES(11)");
+        await a.query("FLUSH BINARY LOGS");
+        const [{File}]=await a.query("SHOW BINARY LOG STATUS");
+        await a.query("PURGE BINARY LOGS TO ?",[File]);
+      }
+      if (failure==="expired history") {
+        for (let id=2;id<=258;id++) await a.query("UPDATE gr_test.cold SET id=?",[id]);
+      }
+      if (failure==="unlogged row") await a.query("INSERT INTO gr_test.cold VALUES(11)");
       await withServer(async b=>{
         assert.deepEqual(await b.query("SELECT MEMBER_STATE FROM performance_schema.replication_group_members"),[{MEMBER_STATE:"OFFLINE"}]);
         await assert.rejects(b.query("START GROUP_REPLICATION"),{errno:3092});
@@ -1922,3 +1953,17 @@ for (const failure of ["missing transaction","unlogged row","duplicate identity"
     },failure);
   });
 }
+
+
+test("cold group replay retains the complete 256-transaction window",async t=>{
+  await reopenGroup(t,"8.4",false,async (a,second)=>{
+    for (let id=2;id<=257;id++) await a.query("UPDATE gr_test.cold SET id=?",[id]);
+    await withServer(async b=>{
+      assert.deepEqual(await b.query("SELECT * FROM gr_test.cold"),[{id:257}]);
+      const history="SELECT @@gtid_executed AS ids";
+      assert.deepEqual(await b.query(history),await a.query(history));
+      await a.query("INSERT INTO gr_test.cold VALUES(258)");
+      assert.deepEqual(await b.query("SELECT * FROM gr_test.cold ORDER BY id"),[{id:257},{id:258}]);
+    },second);
+  });
+});

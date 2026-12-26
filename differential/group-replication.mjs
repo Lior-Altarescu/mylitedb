@@ -681,7 +681,7 @@ export async function simulatedGroupRestart(version) {
 
 // Restart both servers from a synchronized shutdown. Only the explicitly
 // selected first member may bootstrap a new view.
-export async function coldGroup(nodes,version,freePort,phase) {
+export async function coldGroup(nodes,version,freePort,phase,catchUp=false) {
   const [a,b] = nodes.map(node=>node.query);
   const wait = async (q,count) => {
     const deadline=Date.now()+40000;
@@ -716,11 +716,22 @@ export async function coldGroup(nodes,version,freePort,phase) {
   if (phase===1) {
     await wait(a,1);
     await a("SET PERSIST group_replication_bootstrap_group=OFF");
+    if (catchUp) {
+      await a("INSERT INTO gr_test.cold VALUES(3)");
+      await a("ALTER TABLE gr_test.cold ADD COLUMN stamp INT DEFAULT 8");
+      await a("UPDATE gr_test.cold SET stamp=9 WHERE id=3");
+    }
     return;
   }
   await wait(b,2);
-  assert.deepEqual(await b(rows),[{id:1}]);
-  await assert.rejects(b("INSERT INTO gr_test.cold VALUES(9)"),{errno:1290});
+  if (catchUp) {
+    const [{ids}]=await a("SELECT @@gtid_executed AS ids");
+    assert.deepEqual(await b("SELECT WAIT_FOR_EXECUTED_GTID_SET(?,10) AS pending",[ids]),[{pending:0}]);
+    assert.deepEqual(await b("SELECT * FROM gr_test.cold ORDER BY id"),[{id:1,stamp:8},{id:3,stamp:9}]);
+    await a("DELETE FROM gr_test.cold WHERE id=3");
+    await a("ALTER TABLE gr_test.cold DROP COLUMN stamp");
+  } else assert.deepEqual(await b(rows),[{id:1}]);
+  await assert.rejects(b("INSERT INTO gr_test.cold(id) VALUES(9)"),{errno:1290});
   await a("INSERT INTO gr_test.cold VALUES(2)");
   await a("ALTER TABLE gr_test.cold ADD COLUMN qty INT DEFAULT 7");
   const [{ids}]=await a("SELECT @@gtid_executed AS ids");

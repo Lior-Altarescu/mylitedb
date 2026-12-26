@@ -13,25 +13,38 @@ export async function grantReports(admin, connect) {
   const reader = await connect("gr_member");
   try {
     const report = async (db, suffix = "") =>
-      (await db.query("SHOW GRANTS" + suffix))[0].map(row => Object.values(row)[0]);
-    const direct = await report(admin," FOR gr_member");
-    const editor = await report(admin," FOR gr_member USING gr_editor");
+      (await db.query("SHOW GRANTS" + suffix))[0].map(
+        (row) => Object.values(row)[0],
+      );
+    const direct = await report(admin, " FOR gr_member");
+    const editor = await report(admin, " FOR gr_member USING gr_editor");
     const writer = await report(reader);
-    assert.equal(direct.length,2);
-    assert.ok(editor.some(line => line.includes("SELECT (`id`), UPDATE (`price`)")));
-    assert.ok(writer.some(line => line.startsWith("GRANT INSERT ")));
+    assert.equal(direct.length, 2);
+    assert.ok(
+      editor.some((line) => line.includes("SELECT (`id`), UPDATE (`price`)")),
+    );
+    assert.ok(writer.some((line) => line.startsWith("GRANT INSERT ")));
     await reader.query("SET ROLE ALL");
     const all = await report(reader);
-    assert.deepEqual(await report(reader," FOR CURRENT_USER()"), all);
-    assert.deepEqual(await report(reader," FOR gr_member"), direct);
-    assert.deepEqual(await report(reader," FOR CURRENT_USER USING gr_editor"), editor);
-    assert.deepEqual(await report(admin," FOR gr_member USING gr_editor, gr_writer"), all);
+    assert.deepEqual(await report(reader, " FOR CURRENT_USER()"), all);
+    assert.deepEqual(await report(reader, " FOR gr_member"), direct);
+    assert.deepEqual(
+      await report(reader, " FOR CURRENT_USER USING gr_editor"),
+      editor,
+    );
+    assert.deepEqual(
+      await report(admin, " FOR gr_member USING gr_editor, gr_writer"),
+      all,
+    );
     for (const role of ["gr_base", "gr_missing"]) {
-      await assert.rejects(report(reader," FOR gr_member USING "+role), {errno:3530,sqlState:"HY000"});
+      await assert.rejects(report(reader, " FOR gr_member USING " + role), {
+        errno: 3530,
+        sqlState: "HY000",
+      });
     }
     await reader.query("SET ROLE NONE");
     assert.deepEqual(await report(reader), direct);
-    return {direct,editor,writer,all};
+    return { direct, editor, writer, all };
   } finally {
     await reader.end();
     await admin.query("DROP USER gr_member");

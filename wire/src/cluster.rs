@@ -736,6 +736,10 @@ impl Cluster {
             }
             "crash" => n.online = false,
             "restart" => {
+                n.global_filters = Default::default();
+                for channel in n.channels_mut() {
+                    channel.filters = Default::default();
+                }
                 n.db.restart_globals();
                 n.db.start_statistics();
                 n.online = true;
@@ -1312,6 +1316,7 @@ impl Cluster {
                 self.persist_links(|t| {
                     let link = &mut t.links[i];
                     link.source = Some(id);
+                    link.projected = false;
                     link.delay = delay;
                     link.options = options.clone();
                 })?;

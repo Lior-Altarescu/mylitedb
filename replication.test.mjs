@@ -1101,3 +1101,74 @@ test("rewrite into an existing table preserves local rows and rejects incompatib
     assert.deepEqual(await r.query("SELECT * FROM copy_db.different"), []);
   }, {executable,replicas:1});
 });
+
+for (const binlog of [false,true]) {
+  test(`clusterDir retains filtered data without restoring runtime rules with binlog=${binlog}`, async t => {
+    const opts = {executable, clusterDir:await clusterDirectory(t), binlog, replicas:1};
+    const rows = node => node.query("SELECT id FROM chosen ORDER BY id");
+    await withCluster(async ({primary,replicas:[r]}) => {
+      await primary.query("CREATE TABLE chosen(id INT PRIMARY KEY)");
+      await primary.query("INSERT INTO chosen VALUES(1)");
+      await r.query("STOP REPLICA SQL_THREAD");
+      await r.query("CHANGE REPLICATION FILTER REPLICATE_IGNORE_TABLE=(ddl_test.chosen)");
+      await r.query("START REPLICA SQL_THREAD");
+      await primary.query("INSERT INTO chosen VALUES(2)");
+      assert.deepEqual(await rows(r), [{id:1}]);
+      const [state]=await r.query("SHOW REPLICA STATUS");
+      assert.equal(state.Executed_Gtid_Set, state.Retrieved_Gtid_Set);
+      if (binlog) process.kill(primary.pid,"SIGKILL");
+    }, opts);
+    await withCluster(async ({primary,replicas:[r]}) => {
+      const [state]=await r.query("SHOW REPLICA STATUS");
+      assert.equal(state.Replicate_Ignore_Table, "");
+      assert.equal(state.Replica_SQL_Running, "Yes");
+      assert.deepEqual(await rows(r), [{id:1}]);
+      await primary.query("INSERT INTO chosen VALUES(3)");
+      await primary.query("UPDATE chosen SET id=4 WHERE id=1");
+      assert.deepEqual(await rows(r), [{id:3},{id:4}]);
+      assert.deepEqual(await rows(primary), [{id:2},{id:3},{id:4}]);
+      await r.query("STOP REPLICA");
+      await r.query("CHANGE REPLICATION SOURCE TO SOURCE_CONNECT_RETRY=17");
+    }, opts);
+    await withCluster(async ({primary,replicas:[r]}) => {
+      const [state]=await r.query("SHOW REPLICA STATUS");
+      assert.equal(state.Connect_Retry,17);
+      assert.equal(state.Replica_SQL_Running,"No");
+      await primary.query("DELETE FROM chosen WHERE id=3");
+      await r.query("START REPLICA");
+      assert.deepEqual(await rows(r), [{id:4}]);
+    },opts);
+  });
+}
+
+test("a filtered replica missing source history cannot skip to a new snapshot", async t => {
+  const opts = {executable, clusterDir:await clusterDirectory(t), replicas:1};
+  await withCluster(async ({primary,replicas:[r]}) => {
+    await primary.query("CREATE TABLE backlog(id INT PRIMARY KEY)");
+    await r.query("STOP REPLICA");
+    await r.query("CHANGE REPLICATION FILTER REPLICATE_IGNORE_TABLE=(ddl_test.backlog)");
+    await primary.query("INSERT INTO backlog VALUES(1)");
+  },opts);
+  await withCluster(async ({primary,replicas:[r]}) => {
+    await r.query("START REPLICA");
+    await primary.query("INSERT INTO backlog VALUES(2)");
+    const [state]=await r.query("SHOW REPLICA STATUS");
+    assert.equal(state.Last_IO_Errno,13114);
+    assert.deepEqual(await r.query("SELECT * FROM backlog"),[]);
+  },opts);
+});
+
+test("a simulated replica restart clears runtime filters without replaying omitted writes", async () => {
+  await withCluster(async ({primary,replicas:[r]}) => {
+    await primary.query("CREATE TABLE transient_filter(id INT PRIMARY KEY)");
+    await r.query("STOP REPLICA SQL_THREAD");
+    await r.query("CHANGE REPLICATION FILTER REPLICATE_IGNORE_TABLE=(ddl_test.transient_filter)");
+    await r.query("START REPLICA SQL_THREAD");
+    await primary.query("INSERT INTO transient_filter VALUES(1)");
+    await r.crash();
+    await r.restart();
+    await primary.query("INSERT INTO transient_filter VALUES(2)");
+    assert.deepEqual(await r.query("SELECT * FROM transient_filter"),[{id:2}]);
+    assert.deepEqual(await r.query("SELECT FILTER_NAME FROM performance_schema.replication_applier_filters"),[]);
+  }, {executable,replicas:1});
+});

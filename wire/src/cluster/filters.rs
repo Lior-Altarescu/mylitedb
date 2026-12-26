@@ -180,9 +180,6 @@ impl Cluster {
         if n.channels().any(|c| selected(c) && c.running) {
             return Err("3085 HY000 Stop the replica SQL thread before changing filters".into());
         }
-        if self.1.is_some() {
-            return Err("1235 42000 Replication filters require an in-memory topology".into());
-        }
         // A filtered link needs a source cursor even with only one channel.
         // The target's image will diverge after the first excluded write.
         if n.link.cursor.is_none() {
@@ -190,7 +187,9 @@ impl Cluster {
             if !n.prefix(src) || n.position() < src.base {
                 return Err("1235 42000 Filters require retained source history".into());
             }
-            self.0[i].link.cursor = Some((n.position(), n.published()?));
+            let cursor = (n.position(), n.published()?);
+            self.persist_links(|t| t.links[i].projected = true)?;
+            self.0[i].link.cursor = Some(cursor);
         }
         let n = &mut self.0[i];
         if name.is_none() {

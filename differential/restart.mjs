@@ -133,6 +133,9 @@ const changes = [
 
 // Keep this channel stopped throughout. The private reference never dials out.
 const configure = "CHANGE REPLICATION SOURCE TO SOURCE_HOST='west', SOURCE_PORT=3306, SOURCE_AUTO_POSITION=1, SOURCE_DELAY=3, SOURCE_CONNECT_RETRY=7, SOURCE_RETRY_COUNT=19 FOR CHANNEL 'mirror'";
+const setFilter = "CHANGE REPLICATION FILTER REPLICATE_IGNORE_TABLE=(app.hidden) FOR CHANNEL 'mirror'";
+const listFilters = "SELECT FILTER_NAME,FILTER_RULE FROM performance_schema.replication_applier_filters WHERE CHANNEL_NAME='mirror'";
+const filterHistory = [];
 const status = "SHOW REPLICA STATUS FOR CHANNEL 'mirror'";
 function channel(row) {
   const fields = ["Channel_Name","Source_Host","Source_Port","Auto_Position","SQL_Delay",
@@ -149,8 +152,10 @@ await withServer(async server=>{
         await ref.query("CREATE DATABASE ddl_test");
         await ref.query("RESET BINARY LOGS AND GTIDS");
         await ref.query(configure);
+        await ref.query(setFilter);
       }
       const [channels]=await ref.query(status);
+      filterHistory.push([channels[0].Replicate_Ignore_Table,(await ref.query(listFilters))[0]]);
       if (!phase) restored=channel(channels[0]);
       else assert.deepEqual(channel(channels[0]),restored);
       const client=await server.connect();
@@ -241,12 +246,14 @@ for(let phase=0;phase<3;phase++) {
       await replica.stopReplication();
       await replica.query("RESET REPLICA ALL");
       await replica.query(configure);
+      await replica.query(setFilter);
     }
     const [row]=await replica.query(status);
+    assert.deepEqual([row.Replicate_Ignore_Table,await replica.query(listFilters)],filterHistory[phase]);
     assert.deepEqual(channel(row),restored,`replication channel boot ${phase+1}`);
   },{version,executable,clusterDir,nodes:[{alias:"west"},{alias:"east"}]});
 }
-console.log(release,"scheduled events, routine and trigger execution, view metadata and writes, account access, persisted settings, variable sources, rollback, two restarts, UUID, GTID and log rotation and stopped channel recovery matched");
+console.log(release,"scheduled events, routine and trigger execution, view metadata and writes, account access, persisted settings, variable sources, rollback, two restarts, UUID, GTID and log rotation and stopped channel recovery with runtime filter reset matched");
 
 if (process.env.MYLITEDB_GROUP_REPLICATION === "1") {
   const {groupStartup} = await import("./group-replication.mjs");

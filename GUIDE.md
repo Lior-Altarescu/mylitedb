@@ -747,7 +747,7 @@ Multi-source replication requires a shared starting history. A new source with t
 
 #### Filtering replicated tables
 
-On an in-memory replica, stop the SQL thread for the affected channel before changing its table filters. The receiver can continue to collect transactions.
+On an in-memory or `clusterDir` replica, stop the SQL thread for the affected channel before changing its table filters. The receiver can continue to collect transactions.
 
 ```sql
 STOP REPLICA SQL_THREAD FOR CHANNEL 'east';
@@ -775,7 +775,9 @@ START REPLICA SQL_THREAD FOR CHANNEL 'east';
 
 Rewrites apply once, before database and table filters. Under `USE sales`, an unqualified `CREATE TABLE orders (...)` creates `reporting.orders` on the replica. An explicit `CREATE TABLE sales.orders (...)` retains its qualifier. Row events for `sales.orders` go to `reporting.orders` regardless of the selected database. For existing destination tables use matching definitions. The applier stops on incompatible definitions or a missing destination. Set `REPLICATE_REWRITE_DB=()` to clear the mapping.
 
-Filtering advances GTIDs even when no rows are applied. Clearing a rule does not backfill skipped changes. Use these filters with independent tables. A DDL operation that would split across included and excluded tables stops the applier. Use rewrites with independent tables. Rewriting stored programs, views and cross-database dependencies and saving filters in durable clusters remain unsupported.
+Filtering advances GTIDs even when no rows are applied. Clearing a rule does not backfill skipped changes. Use these filters with independent tables. A DDL operation that would split across included and excluded tables stops the applier. Rewriting stored programs, views and cross-database dependencies remains unsupported.
+
+SQL filter rules expire on restart. A `clusterDir` replica keeps its channel settings and the rows it actually applied. If the executed GTIDs match the source, new row changes resume without copying skipped rows. If the replica missed source history, reseed it before continuing. To keep excluding writes, stop the SQL thread before shutdown and reapply the filters after restart before starting that thread.
 
 Read `performance_schema.replication_connection_configuration` for the source host, port, user, retry settings and heartbeat interval. Read `performance_schema.replication_applier_configuration` for the delay. A new channel defaults its heartbeat interval to half of `@@global.replica_net_timeout`. Use `SOURCE_CONNECT_RETRY`, `SOURCE_RETRY_COUNT` and `SOURCE_HEARTBEAT_PERIOD` to change the reported settings. Plain `RESET REPLICA` retains these settings.
 

@@ -11,10 +11,15 @@ pub(super) struct Link {
     pub receiver: bool,
     pub running: bool,
     pub read_only: bool,
+    // Filter rules are runtime-only. A filtered replica must continue to
+    // apply deltas after restart, even when its GTIDs equal the source's.
+    #[serde(default)]
+    pub projected: bool,
 }
 impl Link {
     pub fn follow(&mut self, source: Option<usize>) {
         self.source = source;
+        self.projected = false;
         self.options = SourceOptions {
             auto_position: source.is_some(),
             ..Default::default()
@@ -101,6 +106,24 @@ impl Storage {
                 node.link.running = link.running;
                 node.db.set_replica_role(link.read_only);
             }
+            for (i, link) in self.topology.links.iter().enumerate() {
+                if !link.projected {
+                    continue;
+                }
+                let id = link
+                    .source
+                    .ok_or_else(|| io::Error::other("Filtered channel without source"))?;
+                let src = &cluster.0[id];
+                // Without a shared checkpoint the existing missing-history
+                // checks must refuse catch-up rather than skip a transaction.
+                if cluster.0[i].ids == src.ids {
+                    let pos = src.position();
+                    let image = src.published().map_err(io::Error::other)?;
+                    let c = &mut cluster.0[i].link;
+                    c.cursor = Some((pos, image));
+                    c.received = pos;
+                }
+            }
         } else {
             self.topology.links = cluster
                 .0
@@ -114,6 +137,7 @@ impl Storage {
                     receiver: n.link.receiver,
                     running: n.link.running && n.link.until.is_none(),
                     read_only: i != 0 && !(dual && i == 1),
+                    projected: false,
                 })
                 .collect();
             self.store.save(&json!(self.topology))?;

@@ -419,6 +419,18 @@ impl Database {
         ddl: bool,
         rewrites: &[(String, String)],
     ) -> Result<(Self, bool)> {
+        self.project_channel_commit(base, target, accepts, ddl, rewrites, false)
+    }
+
+    pub fn project_channel_commit(
+        &self,
+        base: &Self,
+        target: &Self,
+        accepts: impl Fn(&str, &str) -> bool,
+        ddl: bool,
+        rewrites: &[(String, String)],
+        recovered: bool,
+    ) -> Result<(Self, bool)> {
         let mut skipped = false;
         let mut kept = false;
         let mut destinations = std::collections::BTreeSet::new();
@@ -507,8 +519,8 @@ impl Database {
                 continue;
             };
             let dest = target.tables.get(&name).ok_or(CONFLICT)?;
-            if !same(dest, old) && !ddl && &name != key {
-                // Independently created destination tables do not share a
+            if !same(dest, old) && !ddl && (recovered || &name != key) {
+                // Separately restored or created tables do not share a
                 // definition pointer. Compare their DDL after normalizing
                 // the database qualifier and preserve destination-only rows.
                 let mut normalized = old.clone();

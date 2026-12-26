@@ -148,7 +148,7 @@ impl Channel {
                 }) {
                     (target, true)
                 } else {
-                    image.project_mapped_commit(
+                    image.project_channel_commit(
                         base,
                         &target,
                         |db, table| {
@@ -157,6 +157,7 @@ impl Channel {
                         },
                         ddl.is_some(),
                         rewrites,
+                        n.db.has_table_store(),
                     )?
                 };
                 n.apply_event(Rc::new(Entry {
@@ -241,6 +242,18 @@ impl Cluster {
             delay,
             ..Default::default()
         };
+        if self.1.is_some() {
+            self.persist_links(|t| {
+                let saved = &mut t.links[i];
+                saved.projected = true;
+                saved.source = Some(id);
+                saved.options = link.options.clone();
+                saved.delay = delay;
+            })?;
+            self.0[i].link = link;
+            self.drain();
+            return Ok(());
+        }
         if n.link.source.is_none() {
             self.0[i].link = link;
             self.drain();
@@ -382,6 +395,7 @@ impl Cluster {
             let link = &mut t.links[i];
             link.delay = Duration::ZERO;
             if all {
+                link.projected = false;
                 link.source = None;
                 link.options = SourceOptions::default();
             }

@@ -348,7 +348,7 @@ The encoded logs share the 64 MiB snapshot budget with the tables. Rotate and pu
 
 Writing with capture disabled can invalidate a saved log. Reopening with capture enabled then advances the filename and treats the recovered set as purged. Unsupported binary log events still make their file unavailable for replay.
 
-The in-process SQL replication simulator still relies on its own in-memory transaction images. A replica missing transactions from before the source process restarted gets error 13114. Seed it with matching data and history, or use the wire log reader for retained events.
+The in-process SQL replication simulator still relies on its own in-memory transaction images. A replica missing transactions from before the source process restarted gets error 13114 unless its saved relay queue covers the gap. Seed it with matching data and history, or use the wire log reader for retained events.
 
 ### Reopening a native cluster
 
@@ -380,7 +380,9 @@ try {
 
 The cluster locks the directory, saves one snapshot per node and records the primary, node UUIDs, upstream links, channel settings, lag and requested receiver and applier states. Startup credentials come from the new launch. Use fresh connections because TCP ports may change. `initSql` runs only on first creation. Simulated partitions and crashes do not persist.
 
-Call `waitForReplication()` before shutdown when possible. Pending simulator transactions are lost on exit. A receiver missing prior GTIDs reports error 13114. Nodes with different saved data can also report divergent history even with equal GTIDs, for example after `sql_log_bin=0`. Inspect the affected nodes before [replacing an offline replica](#replication-and-recovery). Each file is replaced separately. A crash during a multi-file change can require manual recovery. Keep backups of fixtures you need to retain.
+Call `waitForReplication()` before shutdown when possible. With `clusterDir`, each receiver saves supported pending row transactions in the checksummed topology file (64 MiB total, including the encoded rows and binary log events). Keep this directory private. The SQL thread can replay those changes with the receiver stopped. Executed GTIDs prevent duplicate replay. Use GTID stop conditions for recovered transactions. Old source file positions are unavailable. `RESET REPLICA` discards the selected queue.
+
+Only the contiguous sequence of supported row transactions before the first unsupported change is saved. Pending DDL, account changes and transactions never received are excluded. A receiver missing prior GTIDs reports error 13114. Nodes with different saved data can also report divergent history even with equal GTIDs, for example after `sql_log_bin=0`. Inspect the affected nodes before [replacing an offline replica](#replication-and-recovery). Each file is replaced separately. A crash during a multi-file change can require manual recovery. Keep backups of fixtures you need to retain.
 
 ### Replication and recovery
 
@@ -743,7 +745,7 @@ START REPLICA SQL_THREAD FOR CHANNEL 'east';
 
 Each channel tracks received and applied transactions separately. Use different tables on the two sources. An incompatible change stops that channel’s applier. A GTID received twice is applied once. Unqualified start, stop and reset commands apply to all channels. Specify a channel when changing a source.
 
-Multi-source replication requires a shared starting history. A new source with transactions missing on the target is rejected. Reset all multi-source channels before promoting a node or resetting binary logs. A `clusterDir` cluster saves each channel’s source, delay, retry settings and requested thread states. After restart, channels whose source GTIDs are already present can receive new changes. A channel missing earlier transactions reports error 13114 while other channels can continue. Pending relay transactions do not survive a restart. Let each applier catch up before shutting down.
+Multi-source replication requires a shared starting history. A new source with transactions missing on the target is rejected. Reset all multi-source channels before promoting a node or resetting binary logs. A `clusterDir` cluster saves each channel’s source, delay, retry settings and requested thread states. After restart, channels whose source GTIDs are already present can receive new changes. A channel missing earlier transactions reports error 13114 while other channels can continue. See [cluster recovery](#reopening-a-native-cluster) for the limits on replaying queued row transactions.
 
 #### Filtering replicated tables
 

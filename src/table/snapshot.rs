@@ -62,7 +62,7 @@ const LIMIT: usize = 64 * 1024 * 1024;
 const INVALID: &str = "Invalid table snapshot";
 const UNSUPPORTED: &str = "1235 42000 Unsupported object in persistent table mode";
 
-fn encode(cell: &Cell) -> Result<Value> {
+pub(super) fn encode(cell: &Cell) -> Result<Value> {
     Ok(match cell {
         Null => Value::Null,
         Num(n) => json!(["i", n]),
@@ -80,7 +80,7 @@ fn encode(cell: &Cell) -> Result<Value> {
     })
 }
 
-fn decode(cell: &Value) -> Result<Cell> {
+pub(super) fn decode(cell: &Value) -> Result<Cell> {
     if cell.is_null() {
         return Ok(Null);
     }

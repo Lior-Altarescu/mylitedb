@@ -3,7 +3,7 @@
 use super::*;
 use std::{cmp::Reverse, rc::Rc};
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct RowChanges {
     pub schema: String,
     pub name: String,
@@ -620,5 +620,90 @@ impl Table {
         result.next = result.next.max(self.next);
         result.serial = result.serial.max(self.serial);
         Ok(result)
+    }
+}
+
+// Relay rows carry logical before/after images for the local applier and the
+// original wire events for replicas which also publish a binary log.
+impl Database {
+    pub fn relay_rows(&self, base: &Self) -> Result<Value> {
+        let log = self
+            .committed_row_changes(base)
+            .ok_or("Unsupported relay transaction")?;
+        let mut tables = vec![];
+        for (key, table) in self.tables.iter() {
+            let old = base.tables.get(key).ok_or("Missing relay table")?;
+            if table.rows.ptr_eq(&old.rows) && table.next == old.next && table.serial == old.serial
+            {
+                continue;
+            }
+            let changed = |from: &Table, to: &Table| -> Result<Vec<Value>> {
+                let mut rows = vec![];
+                for (id, row) in from.rows.iter() {
+                    if to.rows.get(id).is_some_and(|r| {
+                        r == row && r.iter().zip(row).all(|(a, b)| a.raw() == b.raw())
+                    }) {
+                        continue;
+                    }
+                    rows.push(json!([
+                        id,
+                        row.iter()
+                            .map(snapshot::encode)
+                            .collect::<Result<Vec<_>>>()?
+                    ]));
+                }
+                Ok(rows)
+            };
+            tables.push(json!({"key":key,"sql":table.definition_sql(),"next":table.next,"serial":table.serial,
+                "before":changed(old,table)?,"after":changed(table,old)?}));
+        }
+        Ok(json!({"tables":tables,"log":log.iter().map(Rc::as_ref).collect::<Vec<_>>()}))
+    }
+
+    pub fn replay_rows(&self, patch: &Value) -> Result<Self> {
+        const INVALID: &str = "Invalid relay transaction";
+        let mut out = self.fork();
+        for item in patch["tables"].as_array().ok_or(INVALID)? {
+            let key = item["key"].as_str().ok_or(INVALID)?;
+            let dest = self.tables.get(key).ok_or("Missing relay table")?;
+            require(
+                item["sql"] == dest.definition_sql(),
+                "Relay table definition mismatch",
+            )?;
+            let sparse = |field: &str| -> Result<Table> {
+                let mut t = dest.clone();
+                t.rows = Default::default();
+                for entry in item[field].as_array().ok_or(INVALID)? {
+                    let id = entry[0].as_u64().ok_or(INVALID)?;
+                    let row = entry[1]
+                        .as_array()
+                        .ok_or(INVALID)?
+                        .iter()
+                        .map(snapshot::decode)
+                        .collect::<Result<Row>>()?;
+                    require(
+                        row.len() == t.columns.len() && !t.rows.contains_key(&id),
+                        INVALID,
+                    )?;
+                    t.rows.insert_mut(id, row);
+                }
+                Ok(t)
+            };
+            let mut after = sparse("after")?;
+            after.next = item["next"].as_i64().ok_or(INVALID)?;
+            after.serial = item["serial"].as_u64().ok_or(INVALID)?;
+            out.tables.insert_mut(
+                key.to_owned(),
+                after.project_rows(&sparse("before")?, dest)?,
+            );
+        }
+        out.row_log = RowLog::default();
+        for (idx, event) in patch["log"].as_array().ok_or(INVALID)?.iter().enumerate() {
+            let change = serde_json::from_value(event.clone()).map_err(|_| INVALID)?;
+            out.row_log
+                .statements
+                .insert_mut((idx, Reverse(0)), Rc::new(change));
+        }
+        Ok(out)
     }
 }

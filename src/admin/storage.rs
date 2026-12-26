@@ -119,13 +119,14 @@ impl Database {
 
 // Keep one cluster lock while independent node stores replace their snapshots.
 pub struct ClusterStore(Store);
+const CLUSTER_LIMIT: usize = 64 * 1024 * 1024;
 const TOPOLOGY: &str = "mylitedb-cluster-v1.json";
 impl ClusterStore {
     pub fn open(path: &str) -> io::Result<(Self, Option<Value>)> {
         use sha2::{Digest, Sha256};
         let store = Store::open(path, "cluster")?;
         let saved = store
-            .read(TOPOLOGY, LIMIT)?
+            .read(TOPOLOGY, CLUSTER_LIMIT)?
             .map(|data| -> io::Result<Value> {
                 let invalid = || io::Error::other("Invalid cluster topology");
                 let (sum, body) = std::str::from_utf8(&data)
@@ -162,7 +163,7 @@ impl ClusterStore {
         use sha2::{Digest, Sha256};
         let body = topology.to_string();
         let bytes = format!("{:x}\n{body}", Sha256::digest(body.as_bytes()));
-        if bytes.len() > LIMIT {
+        if bytes.len() > CLUSTER_LIMIT {
             return Err(io::Error::other("Cluster topology too large"));
         }
         self.0.replace(TOPOLOGY, bytes.as_bytes())

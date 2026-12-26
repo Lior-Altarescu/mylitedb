@@ -1235,7 +1235,7 @@ test("clusterDir blocks only the channel with missing source history", async t =
     await target.query("START REPLICA FOR CHANNEL 'west'");
     await east.query("CREATE TABLE east_data(id INT PRIMARY KEY)");
     await west.query("CREATE TABLE west_data(id INT PRIMARY KEY)");
-    await target.query("STOP REPLICA SQL_THREAD FOR CHANNEL 'west'");
+    await target.query("STOP REPLICA FOR CHANNEL 'west'");
     await west.query("INSERT INTO west_data VALUES(1)");
   },opts);
   await withCluster(async ({nodes:[east,west,target]}) => {
@@ -1247,5 +1247,143 @@ test("clusterDir blocks only the channel with missing source history", async t =
     assert.equal(state.Last_IO_Errno,13114);
     assert.deepEqual(await target.query("SELECT * FROM west_data"),[]);
     assert.deepEqual(await target.query("SELECT * FROM east_data"),[{id:3}]);
+  },opts);
+});
+
+for (const binlog of [false,true]) {
+  test(`clusterDir replays received row transactions with the receiver stopped, binlog=${binlog}`, async t => {
+    const opts={executable,binlog,clusterDir:await clusterDirectory(t),replicas:1};
+    const rows = "SELECT * FROM pending_rows ORDER BY id";
+    let executed;
+    await withCluster(async ({primary,replicas:[r]})=>{
+      await primary.query("CREATE TABLE pending_rows(id INT PRIMARY KEY, v VARCHAR(20))");
+      await primary.query("INSERT INTO pending_rows VALUES(1,'old'),(2,'gone')");
+      await r.query("STOP REPLICA SQL_THREAD");
+      await primary.query("UPDATE pending_rows SET v='changed' WHERE id=1");
+      await primary.query("DELETE FROM pending_rows WHERE id=2");
+      await primary.query("INSERT INTO pending_rows VALUES(3,NULL)");
+      await r.query("STOP REPLICA IO_THREAD");
+      executed=(await r.query("SHOW REPLICA STATUS"))[0].Retrieved_Gtid_Set;
+      if(binlog) process.kill(primary.pid,"SIGKILL");
+    },opts);
+    await withCluster(async ({replicas:[r]})=>{
+      assert.deepEqual(await r.query(rows),[{id:1,v:"old"},{id:2,v:"gone"}]);
+      await r.query("START REPLICA SQL_THREAD");
+      const [status]=await r.query("SHOW REPLICA STATUS");
+      assert.equal(status.Last_SQL_Error,"");
+      assert.equal(status.Replica_IO_Running,"No");
+      assert.deepEqual(await r.query(rows),[{id:1,v:"changed"},{id:3,v:null}]);
+      assert.equal(status.Executed_Gtid_Set,executed);
+    },opts);
+    await withCluster(async ({primary,replicas:[r]})=>{
+      await r.query("START REPLICA IO_THREAD");
+      await primary.query("INSERT INTO pending_rows VALUES(4,'new')");
+      assert.deepEqual(await r.query(rows),[{id:1,v:"changed"},{id:3,v:null},{id:4,v:"new"}]);
+    },opts);
+  });
+}
+
+test("clusterDir resumes a partially applied relay across a second restart", async t => {
+  const opts={executable,clusterDir:await clusterDirectory(t),replicas:1};
+  let first;
+  await withCluster(async ({primary,replicas:[r]})=>{
+    await primary.query("CREATE TABLE staged(id INT PRIMARY KEY)");
+    await r.query("STOP REPLICA SQL_THREAD");
+    await primary.query("INSERT INTO staged VALUES(1)");
+    first=(await r.query("SHOW REPLICA STATUS"))[0].Retrieved_Gtid_Set;
+    await primary.query("INSERT INTO staged VALUES(2)");
+  },opts);
+  await withCluster(async ({primary,replicas:[r]})=>{
+    await r.query("START REPLICA SQL_THREAD UNTIL SQL_AFTER_GTIDS=?",[first]);
+    const [status]=await r.query("SHOW REPLICA STATUS");
+    assert.equal(status.Last_IO_Errno,0);
+    assert.equal(status.Replica_SQL_Running,"No");
+    assert.deepEqual(await r.query("SELECT * FROM staged"),[{id:1}]);
+    await primary.query("INSERT INTO staged VALUES(3)");
+  },opts);
+  await withCluster(async ({replicas:[r]})=>{
+    await r.query("START REPLICA SQL_THREAD");
+    assert.deepEqual(await r.query("SELECT * FROM staged ORDER BY id"),[{id:1},{id:2},{id:3}]);
+    assert.equal((await r.query("SHOW REPLICA STATUS"))[0].Last_IO_Errno,0);
+  },opts);
+});
+
+test("clusterDir preserves a delayed relay until RESET REPLICA discards it", async t => {
+  const opts={executable,clusterDir:await clusterDirectory(t),replicas:1};
+  await withCluster(async ({primary,replicas:[r]})=>{
+    await primary.query("CREATE TABLE delayed_rows(id INT PRIMARY KEY)");
+    await r.query("STOP REPLICA");
+    await r.query("CHANGE REPLICATION SOURCE TO SOURCE_DELAY=3600");
+    await r.query("START REPLICA");
+    await primary.query("INSERT INTO delayed_rows VALUES(1)");
+  },opts);
+  await withCluster(async ({replicas:[r]})=>{
+    assert.deepEqual(await r.query("SELECT * FROM delayed_rows"),[]);
+    assert.equal((await r.query("SHOW REPLICA STATUS"))[0].Last_IO_Errno,0);
+    await r.query("STOP REPLICA");
+    await r.query("RESET REPLICA");
+  },opts);
+  await withCluster(async ({replicas:[r]})=>{
+    await r.query("START REPLICA");
+    assert.equal((await r.query("SHOW REPLICA STATUS"))[0].Last_IO_Errno,13114);
+    assert.deepEqual(await r.query("SELECT * FROM delayed_rows"),[]);
+  },opts);
+});
+
+test("clusterDir replays independent source queues and republishes each row event once", async t => {
+  const opts={executable,binlog:true,clusterDir:await clusterDirectory(t),
+    nodes:[{alias:"east"},{alias:"west"},{alias:"target"}]};
+  await withCluster(async ({nodes:[east,west,target]})=>{
+    for (const node of [west,target]) {
+      await node.query("STOP REPLICA");
+      await node.query("RESET REPLICA ALL");
+    }
+    await west.query("SET GLOBAL read_only=0");
+    for (const name of ["east","west"]) {
+      await target.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST=?, SOURCE_AUTO_POSITION=1 FOR CHANNEL ?",[name,name]);
+    }
+    await target.query("START REPLICA");
+    await east.query("CREATE TABLE eastern(id INT PRIMARY KEY)");
+    await west.query("CREATE TABLE western(id INT PRIMARY KEY)");
+    await target.query("STOP REPLICA SQL_THREAD");
+    await east.query("INSERT INTO eastern VALUES(1)");
+    await west.query("INSERT INTO western VALUES(2)");
+  },opts);
+  await withCluster(async ({nodes:[,,target]})=>{
+    await target.query("START REPLICA SQL_THREAD FOR CHANNEL 'west'");
+    assert.deepEqual(await target.query("SELECT * FROM western"),[{id:2}]);
+    assert.deepEqual(await target.query("SELECT * FROM eastern"),[]);
+    await target.query("START REPLICA SQL_THREAD FOR CHANNEL 'east'");
+    assert.deepEqual(await target.query("SELECT * FROM eastern"),[{id:1}]);
+    const events=await target.query("SHOW BINLOG EVENTS IN 'binlog.000002'");
+    assert.equal(events.filter(e=>e.Event_type==="Write_rows").length,2);
+  },opts);
+});
+
+test("clusterDir skips an already committed relay after a stale topology save", async t => {
+  const {readFile,writeFile}=await import("node:fs/promises");
+  const {join}=await import("node:path");
+  const opts={executable,clusterDir:await clusterDirectory(t),replicas:1};
+  const topology=join(opts.clusterDir,"mylitedb-cluster-v1.json");
+  await withCluster(async ({primary,replicas:[r]})=>{
+    await primary.query("CREATE TABLE once_only(id INT PRIMARY KEY)");
+    await r.query("STOP REPLICA SQL_THREAD");
+    await primary.query("INSERT INTO once_only VALUES(1)");
+    await r.query("STOP REPLICA IO_THREAD");
+    await assert.rejects(primary.query("RESET BINARY LOGS AND GTIDS"),{errno:3081});
+  },opts);
+  const pending=await readFile(topology);
+  await withCluster(async ({replicas:[r]})=>{
+    await r.query("START REPLICA SQL_THREAD");
+    assert.deepEqual(await r.query("SELECT * FROM once_only"),[{id:1}]);
+  },opts);
+  // Model a crash after the replica snapshot but before relay cleanup.
+  await writeFile(topology,pending);
+  await withCluster(async ({replicas:[r]})=>{
+    await r.query("START REPLICA");
+    const [status]=await r.query("SHOW REPLICA STATUS");
+    assert.equal(status.Last_SQL_Errno,0);
+    assert.equal(status.Last_IO_Errno,0);
+    assert.deepEqual(await r.query("SELECT * FROM once_only"),[{id:1}]);
   },opts);
 });

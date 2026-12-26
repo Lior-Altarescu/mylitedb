@@ -15,6 +15,8 @@ pub(super) struct Link {
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(super) struct SavedChannel {
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub relay: VecDeque<relay::Pending>,
     pub source: Option<usize>,
     pub options: SourceOptions,
     pub delay: Duration,
@@ -34,6 +36,7 @@ impl SavedChannel {
             receiver: c.receiver,
             running: c.running && c.until.is_none(),
             projected: c.cursor.is_some(),
+            relay: c.relay.clone(),
         }
     }
 
@@ -47,12 +50,21 @@ impl SavedChannel {
             received: 4,
             ..Default::default()
         };
-        if self.projected {
+        if self.projected || !self.relay.is_empty() {
             let src = &cluster.0[self
                 .source
                 .ok_or_else(|| io::Error::other("Missing source"))?];
-            // At boot there is no retained suffix. Channel::advance checks
-            // restored GTIDs before accepting any new transactions.
+            c.relay = self.relay.clone();
+            let mut received = History::default();
+            for event in &c.relay {
+                if !src.ids.covers(&event.origin, event.seq, event.seq) {
+                    return Err(io::Error::other(
+                        "Relay transaction absent from source history",
+                    ));
+                }
+                received.insert(event.origin.clone(), event.seq);
+            }
+            c.received_set = received.text();
             c.received = src.position();
             c.cursor = Some((c.received, src.published().map_err(io::Error::other)?));
         }
@@ -96,7 +108,7 @@ pub(super) struct Topology {
 
 pub(crate) struct Storage {
     store: ClusterStore,
-    topology: Topology,
+    pub(super) topology: Topology,
 }
 impl Storage {
     pub(crate) fn open(config: &Value) -> io::Result<Option<Self>> {
@@ -156,7 +168,10 @@ impl Storage {
     }
     pub(crate) fn install(mut self, cluster: &mut Cluster, dual: bool) -> io::Result<usize> {
         if self.restored() {
-            for (i, link) in self.topology.links.iter().enumerate() {
+            for (i, link) in self.topology.links.iter_mut().enumerate() {
+                // Recovered queues use source cursors even after replay. The
+                // local log positions restart independently on each node.
+                link.first.projected |= !link.first.relay.is_empty();
                 let first = link.first.restore(cluster)?;
                 let extra = link
                     .extra

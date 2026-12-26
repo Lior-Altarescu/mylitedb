@@ -2,6 +2,7 @@ mod channels;
 mod filters;
 mod group;
 mod purged;
+mod relay;
 pub(crate) mod topology;
 use super::*;
 pub(super) use mylite::History;
@@ -37,6 +38,7 @@ struct Projection {
 }
 #[derive(Default)]
 struct Channel {
+    relay: VecDeque<relay::Pending>,
     filters: filters::Filters,
     cursor: Option<(usize, Database)>,
     read_coord: Option<binlog::Coordinate>,
@@ -127,6 +129,7 @@ impl Node {
             global_filters: Default::default(),
             extra: vec![],
             link: Channel {
+                relay: Default::default(),
                 filters: Default::default(),
                 cursor: None,
                 source,
@@ -490,6 +493,7 @@ impl Cluster {
                 break;
             }
         }
+        self.save_relays();
         // Receiver and applier can pause independently across file boundaries.
         for i in 0..self.0.len() {
             let n = &self.0[i];
@@ -566,7 +570,7 @@ impl Cluster {
                     receiver: c.connected(n, source),
                     running: c.running,
                     error: c.io_error.unwrap_or_default().into(),
-                    io_errno: if c.io_error.is_some() { 13114 } else { 0 },
+                    io_errno: c.io_errno(),
                     received: c.received_set.clone(),
                 }
             });
@@ -610,11 +614,11 @@ impl Cluster {
                 }
             }
         }
-        if self
-            .0
-            .iter()
-            .any(|n| n.online && n.channels().any(|c| c.running && c.applied(n) < c.received))
-        {
+        if self.0.iter().any(|n| {
+            n.online
+                && n.channels()
+                    .any(|c| c.running && (!c.relay.is_empty() || c.applied(n) < c.received))
+        }) {
             self.drain()
         }
     }
@@ -689,6 +693,7 @@ impl Cluster {
             n.checkpoints.clear();
             n.db.set_replica_role(true);
             n.extra.clear();
+            n.link.relay.clear();
             n.link.cursor = None;
             n.link.filters = Default::default();
             n.global_filters = Default::default();
@@ -1036,15 +1041,20 @@ impl Cluster {
                 } else {
                     1
                 };
-                if node
-                    .channels()
-                    .any(|c| c.running || c.receiver || c.cursor.is_some())
-                    || self.0.iter().any(|n| {
-                        n.channels().any(|c| {
-                            c.source == Some(i) && (c.receiver || c.running || c.cursor.is_some())
-                        })
+                if node.channels().any(|c| {
+                    c.running
+                        || c.receiver
+                        || c.cursor.is_some()
+                        || (self.1.is_some() && c.received > c.applied(node))
+                }) || self.0.iter().any(|n| {
+                    n.channels().any(|c| {
+                        c.source == Some(i)
+                            && (c.receiver
+                                || c.running
+                                || c.cursor.is_some()
+                                || (self.1.is_some() && c.received > c.applied(n)))
                     })
-                {
+                }) {
                     return Err("3081 HY000 Stop replication before resetting binary logs".into());
                 }
                 let n = &mut self.0[i];
@@ -1134,7 +1144,7 @@ impl Cluster {
                         c.error.as_deref().unwrap_or(""),
                         node.executed(),
                         c.received_set,
-                        source.position().saturating_sub(c.applied(node)),
+                        source.position().saturating_sub(c.applied(node)) + c.relay.len(),
                         source.uuid,
                         c.delay.as_secs(),
                         c.error.as_deref().unwrap_or(""),
@@ -1145,7 +1155,7 @@ impl Cluster {
                         c.options.connect_retry,
                         c.options.retry_count,
                         applied.name(),
-                        if c.io_error.is_some() { 13114 } else { 0 },
+                        c.io_errno(),
                         c.io_error.unwrap_or_default(),
                         condition,
                         file,
@@ -1313,6 +1323,7 @@ impl Cluster {
                 self.persist_links(|t| {
                     let link = &mut t.links[i].first;
                     link.source = Some(id);
+                    link.relay.clear();
                     link.projected = false;
                     link.delay = delay;
                     link.options = options.clone();

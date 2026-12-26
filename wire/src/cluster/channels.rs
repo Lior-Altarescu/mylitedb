@@ -83,8 +83,9 @@ impl Channel {
         name.is_none_or(|name| name == self.options.channel)
     }
     fn advance(&mut self, n: &mut Node, src: &Node) -> Result<bool> {
+        let replayed = self.replay_pending(n)?;
         if self.connected(n, src) {
-            if src.binlog.borrow().missing_history(self.received) || !src.restored.subset(&n.ids) {
+            if src.binlog.borrow().missing_history(self.received) || !self.has_history(n, src) {
                 self.receiver = false;
                 self.io_error = Some(
                     "The source has purged binary logs containing GTIDs that the replica requires.",
@@ -94,6 +95,9 @@ impl Channel {
                 self.received_set = src.executed();
                 self.read_coord = Some(src.binlog.borrow().coordinate(self.received));
             }
+        }
+        if !self.relay.is_empty() {
+            return Ok(replayed);
         }
         let (pos, base) = self.cursor.as_mut().unwrap();
         let start = *pos;
@@ -172,7 +176,7 @@ impl Channel {
             *pos += 1;
             self.exec_coord = Some(src.binlog.borrow().coordinate(*pos));
         }
-        Ok(start != *pos)
+        Ok(replayed || start != *pos)
     }
 }
 
@@ -220,6 +224,12 @@ impl Cluster {
     ) -> Result<()> {
         let n = &self.0[i];
         let old = n.channels().find(|c| c.options.channel == options.channel);
+        if old.is_some_and(|c| !c.relay.is_empty()) {
+            return Err(
+                "1235 42000 Apply or reset pending relay transactions before changing source"
+                    .into(),
+            );
+        }
         let src = &self.0[id];
         // A compacted snapshot from an unrelated history cannot be merged
         // safely. Require a common starting point for a new input.
@@ -417,6 +427,7 @@ impl Cluster {
             } else {
                 for c in std::iter::once(&mut link.first).chain(&mut link.extra) {
                     if selected(c) {
+                        c.relay.clear();
                         c.delay = Duration::ZERO;
                     }
                 }
@@ -428,6 +439,7 @@ impl Cluster {
         } else {
             for c in n.channels_mut().filter(|c| c.matches(name)) {
                 c.delay = Duration::ZERO;
+                c.relay.clear();
                 c.received = c.cursor.as_ref().map_or(pos, |(p, _)| *p);
                 c.received_set.clear();
                 c.read_coord = None;

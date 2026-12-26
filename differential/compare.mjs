@@ -1,3 +1,4 @@
+import { temporaryTables } from "./temporary.mjs";
 import {describeAccess} from "./describe-access.mjs";
 import {grantReports} from "./grant-reports.mjs";
 import { createHash } from "node:crypto";
@@ -55,6 +56,11 @@ try {
   });
   candidate = await server.connect(options);
   const results = await runCases(reference, candidate, release);
+  results.push({
+    name: "temporary tables across concurrent sessions and rollback",
+    expected: await temporaryTables(() => mysql.createConnection({socketPath, user: "root", database: "ddl_test"})),
+    actual: await temporaryTables(() => server.connect()),
+  });
   const largeRepeat = async connection => {
     const [[{ v }], [field]] = await connection.query("SELECT REPEAT('a',67108864) AS v");
     const [[{ n }]] = await connection.query("SELECT 1 AS n");

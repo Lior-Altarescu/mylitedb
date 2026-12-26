@@ -773,12 +773,12 @@ impl Database {
                             .retain(|opt| !matches!(opt.option, ColumnOption::ForeignKey { .. }));
                     }
                 }
-                require(
-                    !self.views.contains_key(&self.table_key(&c.name)?),
-                    "1050 42S01 view exists",
-                )?;
+                let mut n = self.table_key(&c.name)?;
+                if c.temporary && self.shared.is_some() && !self.temporary.contains(&n) {
+                    n.insert_str(0, schema::PRIVATE);
+                }
+                require(!self.views.contains_key(&n), "1050 42S01 view exists")?;
 
-                let n = self.table_key(&c.name)?;
                 if self.tables.contains_key(&n) {
                     require(c.if_not_exists, "1050 42S01 table exists")?;
                 } else {
@@ -792,7 +792,9 @@ impl Database {
                     } else {
                         Table::create(c, options)?
                     };
-                    self.validate_constraint_names(&n, &t)?;
+                    if !temporary {
+                        self.validate_constraint_names(&n, &t)?;
+                    }
                     if temporary {
                         self.temporary.insert_mut(n.clone());
                         if let Some(tx) = &mut self.transaction {

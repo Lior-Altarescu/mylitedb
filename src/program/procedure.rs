@@ -1185,7 +1185,7 @@ impl Program {
                                         }
                                         #[cfg(not(target_arch = "wasm32"))]
                                         if progress.capture_commits {
-                                            progress.commits.push(db.fork());
+                                            progress.commits.push(db.commit_image());
                                         }
                                     }
                                 } else {

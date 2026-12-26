@@ -867,7 +867,9 @@ impl Database {
             }
             Query(_) => "SELECT",
             Insert(i) => {
-                if i.replace_into || i.on.is_some() {
+                if (i.replace_into || i.on.is_some())
+                    && !self.temporary.contains(&self.table_key(&i.table_name)?)
+                {
                     let key = self.table_key(&i.table_name)?;
                     let (db, name) = schema::parts(&key);
                     require(
@@ -880,6 +882,29 @@ impl Database {
             }
             Update { .. } => "UPDATE",
             Delete(_) => "DELETE",
+            CreateTable(t) if t.temporary => {
+                if admin {
+                    return Ok(());
+                }
+                let key = self.table_key(&t.name)?;
+                let (schema, _) = schema::parts(&key);
+                require(
+                    s.permits("CREATE TEMPORARY TABLES", schema, "*"),
+                    "1044 42000 Access denied for database",
+                )?;
+                if let Some(source) = &t.like {
+                    let key = self.table_key(source)?;
+                    let (db, name) = schema::parts(&key);
+                    require(
+                        self.temporary.contains(&key) || s.permits("SELECT", db, name),
+                        "1142 42000 SELECT command denied for table",
+                    )?;
+                }
+                return require(
+                    t.query.is_none(),
+                    "1235 42000 CREATE TEMPORARY TABLE AS SELECT unsupported",
+                );
+            }
             CreateTable(_) => "CREATE",
             AlterTable { .. } => "ALTER",
             Drop {
@@ -896,6 +921,17 @@ impl Database {
                         "1142 42000 DROP command denied for view",
                     )?;
                 }
+                return Ok(());
+            }
+            Drop {
+                object_type: ObjectType::Table,
+                names,
+                ..
+            } if !names.is_empty()
+                && names
+                    .iter()
+                    .all(|n| self.table_key(n).is_ok_and(|k| self.temporary.contains(&k))) =>
+            {
                 return Ok(());
             }
             Drop { .. } | Truncate { .. } => "DROP",
@@ -955,6 +991,13 @@ impl Database {
         let mut count = 0;
         let check = visit_relations(stmt, |n| {
             count += 1;
+            if matches!(stmt, Query(_) | Insert(_) | Update { .. } | Delete(_))
+                && self
+                    .table_key(n)
+                    .is_ok_and(|key| self.temporary.contains(&key))
+            {
+                return ControlFlow::Continue(());
+            }
             let d = if n.0.len() == 2 {
                 &n.0[0].value
             } else {
@@ -1303,8 +1346,8 @@ impl Database {
                 return self.role_command(&set);
             }
         }
-        let administrator = self.is_admin()
-            || kind == "USER" && self.has_global_privilege("CREATE USER");
+        let administrator =
+            self.is_admin() || kind == "USER" && self.has_global_privilege("CREATE USER");
         require(
             administrator || delegate || self.server.changes_own_password(t),
             DENIED,
@@ -1383,6 +1426,7 @@ impl Database {
                             | "CREATE"
                             | "ALTER"
                             | "DROP"
+                            | "CREATE TEMPORARY TABLES"
                             | "LOCK TABLES"
                             | "REFERENCES"
                             | "CREATE VIEW"
@@ -1418,7 +1462,7 @@ impl Database {
                     INVALID,
                 )?;
                 require(
-                    p != "EVENT" || scope.1 == "*",
+                    !matches!(p.as_str(), "EVENT" | "CREATE TEMPORARY TABLES") || scope.1 == "*",
                     "1144 42000 Illegal GRANT/REVOKE command",
                 )?;
                 if matches!(

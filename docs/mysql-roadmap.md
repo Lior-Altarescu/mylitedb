@@ -31,7 +31,7 @@ npm run test:differential -- /opt/mysql
 
 The second command requires all four releases. Each run builds the current Rust wire server, checks the requested MySQL version and initializes disposable private data directories. The SQL suites use private Unix sockets. Replication starts a separate disposable pair bound to loopback with generated credentials. The runner exits on any comparison failure. The [workflow](../.github/workflows/differential.yml) runs each release independently on relevant pull requests, weekly and on manual dispatch.
 
-Local runs on 8.4.10, 9.7.4, 26.7.0 and 26.10.0 each matched 79 server cases, 952 prepared GTID and application checks, 85 concurrency checks, 51 wire checks and 1,493 scenarios in the [comparison suite](../differential/compare.mjs). These scenarios include SQL, field metadata, classic protocol commands, session ownership, binary data, local imports, TLS, connection limits and replication privileges. The [SQL scenarios](../differential/cases.mjs) compare returned row values, affected rows, insert IDs, warning counts and error numbers and SQLSTATEs. An unexpected failure on the reference side fails the run. Add a deterministic regression for each discrepancy and check it on the affected versions.
+Local runs on 8.4.10, 9.7.4, 26.7.0 and 26.10.0 each matched 79 server cases, 952 prepared GTID and application checks, 85 concurrency checks, 51 wire checks and 1,494 scenarios in the [comparison suite](../differential/compare.mjs). These scenarios include SQL, field metadata, classic protocol commands, session ownership, binary data, local imports, TLS, connection limits and replication privileges. The [SQL scenarios](../differential/cases.mjs) compare returned row values, affected rows, insert IDs, warning counts and error numbers and SQLSTATEs. An unexpected failure on the reference side fails the run. Add a deterministic regression for each discrepancy and check it on the affected versions.
 
 ## Phase 80
 
@@ -153,7 +153,7 @@ The server negotiates `CLIENT_CONNECT_ATTRS` and records complete pairs within t
 
 ## Phase 86
 
-In standalone embedded sessions, creating or dropping a temporary table leaves the current transaction open. Rollback and rollback to a savepoint retain the changed definition while undoing later row writes. Shared sessions still reject temporary tables.
+Creating or dropping a temporary table with the TEMPORARY keyword leaves the current transaction open. Rollback and rollback to a savepoint retain the changed definition while undoing later row writes. The [three-session comparison](../differential/temporary.mjs) matched MySQL 8.4.10, 9.7.4, 26.7.0 and 26.10.0 with two private tables shadowing a permanent table, concurrent writes, a locking read and a READ UNCOMMITTED observer. Native tests check private row isolation across user changes, GTIDs, replication and process restarts. Shared sessions reject mixed permanent and temporary drops, ALTER and TRUNCATE on temporary tables. Read-only mode and explicit LOCK TABLES interactions need further comparison.
 
 The [two-session fixture](../differential/isolation.mjs) exercises snapshot timing, session defaults, one-transaction overrides, access modes, read-only protocol flags and chained transactions. MySQL 8.4.10, 9.7.4, 26.7.0 and 26.10.0 matched all 85 concurrency observations, including the existing lock queue and timeout cases. A scalar `SELECT 1` leaves the first consistent read pending. Under repeatable read, `WITH CONSISTENT SNAPSHOT` fixes the view immediately. Under read committed it produces warning 138. A session-level change during a transaction updates the reported default while preserving the active transaction’s isolation. [Rust tests](../tests/locks.rs) check predicate locks, one-shot read-only enforcement, rollback chaining and connection reset.
 
@@ -163,7 +163,7 @@ The [deadlock fixture](../differential/deadlock.mjs) compares five cycles with u
 
 The same fixture checks two shared readers blocking a writer on one row. A monitor with SELECT access sees both dependencies in `performance_schema.data_lock_waits`. In the tested cases the deadlock detector follows the newer reader first. A cycle through the older reader becomes actionable when the newer reader releases its lock. The simulator collects holders on the first conflicting row and chooses one dependency per retry for cycle detection.
 
-Serializable reads use the existing single-table locking path. Multi-table locking reads, complete InnoDB index and gap lock semantics, temporary tables in shared sessions, wait queue fairness, detailed lock identifiers and page-level lock accounting remain open. The read-only checks cover ordinary DML, locking reads, supported procedure writes and persistent DDL. More complex transaction boundaries still need comparisons.
+Serializable reads use the existing single-table locking path. Multi-table locking reads, complete InnoDB index and gap lock semantics, wait queue fairness, detailed lock identifiers and page-level lock accounting remain open. The read-only checks cover ordinary DML, locking reads, supported procedure writes and persistent DDL. More complex transaction boundaries still need comparisons.
 
 ## Phase 87
 

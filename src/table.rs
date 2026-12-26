@@ -64,7 +64,12 @@ pub(super) fn union_source<'a>(
     table: Option<&'a Table>,
 ) -> Option<(&'a str, &'a DataType, bool, &'a str)> {
     let column = expression_column(expr, table)?;
-    Some((&column.name, &column.kind, column.required, &column.collation))
+    Some((
+        &column.name,
+        &column.kind,
+        column.required,
+        &column.collation,
+    ))
 }
 
 pub(super) fn union_number(expr: &Expr, table: Option<&Table>) -> Option<numeric::NumericField> {
@@ -374,6 +379,8 @@ impl Table {
             .contains(&self.columns[i].name.to_ascii_lowercase())
     }
     pub fn scope(&self, alias: &str) -> Scope {
+        // Private storage keys must not be mistaken for hidden USING fields.
+        let alias = alias.strip_prefix(schema::PRIVATE).unwrap_or(alias);
         self.columns
             .iter()
             .map(|c| (alias.to_owned(), c.name.clone()))
@@ -399,6 +406,14 @@ impl Table {
             }
         }
         let candidates = foreign::prepare(&mut c, &mut options, retained)?;
+        require(
+            !c.temporary
+                || !c
+                    .constraints
+                    .iter()
+                    .any(|constraint| matches!(constraint, TableConstraint::ForeignKey { .. })),
+            "1215 HY000 Cannot add foreign key constraint",
+        )?;
         constraints::prepare(&mut c, &mut options)?;
         require(c.columns.len() <= 1017, "too many columns")?;
         let mut t = Self {

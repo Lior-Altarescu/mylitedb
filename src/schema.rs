@@ -1,7 +1,12 @@
 use super::*;
 pub(super) const DEFAULT: &str = "ddl_test";
+// Two NULs distinguish private keys from the single NUL used for hidden
+// fields and incoming row aliases during ON DUPLICATE KEY UPDATE.
+pub(super) const PRIVATE: &str = "\0\0";
 // NUL is forbidden in MySQL identifiers. Keep legacy keys for the default schema.
 pub(super) fn parts(key: &str) -> (&str, &str) {
+    // An empty schema prefix is reserved for private session tables.
+    let key = key.strip_prefix(PRIVATE).unwrap_or(key);
     key.split_once('\0').unwrap_or((DEFAULT, key))
 }
 pub(super) fn key(schema: &str, table: &str) -> String {
@@ -102,7 +107,18 @@ impl Database {
             schema == DEFAULT || self.schemas.contains(schema),
             "1049 42000 Unknown database",
         )?;
-        Ok(key(schema, &name.value))
+        require(
+            !name.value.contains('\0'),
+            "1103 42000 Incorrect table name",
+        )?;
+        let key = key(schema, &name.value);
+        if !self.temporary.is_empty() {
+            let private = format!("{PRIVATE}{key}");
+            if self.temporary.contains(&private) {
+                return Ok(private);
+            }
+        }
+        Ok(key)
     }
     pub(super) fn resolve_table(&self, f: &TableFactor) -> Result<(String, String)> {
         let (_, alias) = relation(f)?;

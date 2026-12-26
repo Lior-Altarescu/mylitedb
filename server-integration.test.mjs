@@ -3303,3 +3303,103 @@ test("recursive CTE preparation describes the seed without executing the step", 
       await c.end();
     }
   }));
+
+import { temporaryTables } from "./differential/temporary.mjs";
+
+test("temporary tables are private across savepoints, rebases and dirty reads", () =>
+  withServer(async server => {
+    assert.deepEqual(await temporaryTables(() => server.connect()), {
+      before: [1], rolled: [],
+      during: [[2], [2, 3], [10, 11]],
+      after: [[2], [10, 11], [10, 11]],
+      visible: [10, 11],
+    });
+  }));
+
+test("temporary tables use a database privilege and never grant persistent access", () =>
+  withServer(async server => {
+    const user = "temp_only";
+    const account = "'temp_only'@'localhost'";
+    await server.query("CREATE TABLE durable_only(id INT PRIMARY KEY)");
+    await server.query("CREATE USER " + account);
+    await server.query("GRANT CREATE TEMPORARY TABLES ON ddl_test.* TO " + account);
+    const c = await server.connect({user, password:""});
+    try {
+      await assert.rejects(c.query("CREATE TABLE no_access (id INT)"), {errno:1142});
+      await assert.rejects(c.query("CREATE TEMPORARY TABLE leaked LIKE durable_only"), {errno:1142});
+      await c.query("CREATE TEMPORARY TABLE durable_only(id INT PRIMARY KEY)");
+      await c.query("INSERT INTO durable_only VALUES(3)");
+      await c.query("UPDATE durable_only SET id=id+1");
+      await c.execute("INSERT INTO durable_only VALUES(?) AS proposed ON DUPLICATE KEY UPDATE id=proposed.id", [4]);
+      assert.deepEqual((await c.query("SELECT * FROM durable_only"))[0], [{id:4}]);
+      await c.query("DROP TEMPORARY TABLE durable_only");
+      await assert.rejects(c.query("SELECT * FROM durable_only"), {errno:1142});
+    } finally {
+      await c.end();
+    }
+    assert.deepEqual(await server.query("SELECT * FROM durable_only"), []);
+  }));
+
+test("temporary tables are excluded from GTIDs, relay images and mixed commits", () =>
+  withCluster(async ({primary, replicas:[replica]}) => {
+    const c = await primary.connect();
+    try {
+      const ids = async () => (await c.query("SELECT @@global.gtid_executed AS ids"))[0][0].ids;
+      await c.query("CREATE TABLE public_rows(id INT PRIMARY KEY)");
+      const before = await ids();
+      await c.query("CREATE TEMPORARY TABLE private_rows(id INT PRIMARY KEY)");
+      await c.query("INSERT INTO private_rows VALUES(1)");
+      assert.equal(await ids(), before);
+      await c.query("BEGIN");
+      await c.query("INSERT INTO private_rows VALUES(2)");
+      await c.query("INSERT INTO public_rows VALUES(3)");
+      await c.query("COMMIT");
+      assert.notEqual(await ids(), before);
+      assert.deepEqual((await c.query("SELECT * FROM private_rows ORDER BY id"))[0], [{id:1},{id:2}]);
+      for (const server of [primary,replica]) {
+        assert.deepEqual(await server.query("SELECT * FROM public_rows"), [{id:3}]);
+        await assert.rejects(server.query("SELECT * FROM private_rows"), {errno:1146});
+      }
+    } finally {
+      await c.end();
+    }
+  }, {binlog:true, replicas:1}));
+
+test("temporary tables stay out of durable row and account commits", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dataDir = await mkdtemp(join(tmpdir(), "mylitedb-private-"));
+  const options = { dataDir, binlog: true };
+  try {
+    await withServer(async server => {
+      const c = await server.connect();
+      try {
+        await c.query("CREATE TEMPORARY TABLE ephemeral(id INT PRIMARY KEY)");
+        await c.query("CREATE TABLE retained(id INT PRIMARY KEY)");
+        await c.query("BEGIN");
+        await c.query("INSERT INTO ephemeral VALUES(1)");
+        await c.query("INSERT INTO retained VALUES(2)");
+        await c.query("COMMIT");
+        await c.query("CREATE USER 'scratch_user'@'localhost'");
+        await c.query("GRANT CREATE TEMPORARY TABLES ON ddl_test.* TO 'scratch_user'@'localhost'");
+        assert.deepEqual((await c.query("SELECT * FROM ephemeral"))[0], [{id:1}]);
+      } finally {
+        await c.end();
+      }
+    }, options);
+    await withServer(async server => {
+      assert.deepEqual(await server.query("SELECT * FROM retained"), [{id:2}]);
+      await assert.rejects(server.query("SELECT * FROM ephemeral"), {errno:1146});
+      const c = await server.connect({user:"scratch_user", password:""});
+      try {
+        await c.query("CREATE TEMPORARY TABLE ephemeral(id INT)");
+        assert.deepEqual((await c.query("SELECT * FROM ephemeral"))[0], []);
+      } finally {
+        await c.end();
+      }
+    }, options);
+  } finally {
+    await rm(dataDir, { recursive:true, force:true });
+  }
+});

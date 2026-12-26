@@ -259,7 +259,7 @@ impl Database {
                 &projected
             };
             let (db, name) = schema::parts(&key);
-            let full = self.server.permits("SELECT", db, name);
+            let full = self.temporary.contains(&key) || self.server.permits("SELECT", db, name);
             let grants = if full {
                 None
             } else {
@@ -357,6 +357,9 @@ impl Database {
             }
             return None;
         };
+        if self.temporary.contains(key) {
+            return Some(Ok(()));
+        }
         let projected;
         let table = if let Some(base) = self.tables.get(key) {
             base

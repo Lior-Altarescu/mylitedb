@@ -12,12 +12,14 @@ test("changeUser checks new credentials, rolls back, resets privileges and keeps
     const client = await server.connect();
     try {
       await client.query("SET SESSION max_execution_time=123");
+      await client.query("CREATE TEMPORARY TABLE private_before_change(id INT)");
       await client.beginTransaction();
       await client.query("INSERT INTO ledger VALUES(1)");
       await client.changeUser({ user: "reader", password: "fixture", database: "ddl_test" });
       assert.deepEqual((await client.query("SELECT CURRENT_USER() AS u, CONNECTION_ID() AS id, @@max_execution_time AS ms"))[0],
         [{ u: "reader@%", id: client.threadId, ms: 0 }]);
       assert.deepEqual((await client.query("SELECT * FROM ledger"))[0], []);
+      await assert.rejects(client.query("SELECT * FROM private_before_change"), { errno: 1146 });
       await assert.rejects(client.query("INSERT INTO ledger VALUES(2)"), { errno: 1142 });
       await client.changeUser({ user: server.getUsername(), password: server.getPassword(), database: "ddl_test" });
       await client.query("INSERT INTO ledger VALUES(3)");

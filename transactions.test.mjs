@@ -65,3 +65,17 @@ try {
   db.close();
   await ref?.close();
 }
+
+const owner = new MyLiteDB();
+const peer = owner.session();
+try {
+  owner.exec('CREATE TABLE shared_items(id INT); INSERT INTO shared_items VALUES(7)');
+  peer.exec('CREATE TEMPORARY TABLE shared_items(id INT); INSERT INTO shared_items VALUES(8)');
+  owner.query('INSERT INTO shared_items VALUES(9)');
+  assert.deepEqual(peer.query('SELECT * FROM shared_items').rows, [{id:8}]);
+  peer.reset();
+  assert.deepEqual(peer.query('SELECT * FROM shared_items ORDER BY id').rows, [{id:7},{id:9}]);
+} finally {
+  peer.close();
+  owner.close();
+}

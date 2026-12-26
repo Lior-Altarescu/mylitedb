@@ -681,3 +681,41 @@ fn derived_metadata_sources_are_not_catalog_tables() {
         .unwrap();
     assert_eq!(tables["rows"], json!([{"name":"items"}]));
 }
+
+#[test]
+fn session_private_rows_survive_other_commits_but_not_reset() {
+    let mut a = Database::new();
+    let mut b = a.session().unwrap();
+    a.exec(
+        "CREATE TEMPORARY TABLE scratch(id INT PRIMARY KEY);
+        INSERT INTO scratch VALUES(1); CREATE TABLE ledger(id INT PRIMARY KEY);
+        BEGIN; INSERT INTO ledger VALUES(1); INSERT INTO scratch VALUES(2);
+        SAVEPOINT checkpoint; INSERT INTO scratch VALUES(3)",
+        false,
+    )
+    .unwrap();
+    b.exec(
+        "SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        b.execute("SELECT * FROM ledger", &[]).unwrap()["rows"],
+        json!([{"id":1}])
+    );
+    assert!(b.execute("SELECT * FROM scratch", &[]).is_err());
+    b.exec("INSERT INTO ledger VALUES(4)", false).unwrap();
+    a.exec("ROLLBACK TO checkpoint; COMMIT", false).unwrap();
+    assert_eq!(
+        a.execute("SELECT * FROM scratch ORDER BY id", &[]).unwrap()["rows"],
+        json!([{"id":1},{"id":2}])
+    );
+    assert_eq!(
+        b.execute("SELECT * FROM ledger ORDER BY id", &[]).unwrap()["rows"],
+        json!([{"id":1},{"id":4}])
+    );
+    let mut c = a.session().unwrap();
+    assert!(c.execute("SELECT * FROM scratch", &[]).is_err());
+    a.reset();
+    assert!(a.execute("SELECT * FROM scratch", &[]).is_err());
+}

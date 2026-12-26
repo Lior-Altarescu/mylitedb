@@ -989,7 +989,7 @@ try {
 }
 ```
 
-The Rust API uses `Database::session()`. Open shared sessions outside transactions without temporary tables. Use `SET SESSION TRANSACTION ISOLATION LEVEL` followed by `READ UNCOMMITTED`, `READ COMMITTED`, `REPEATABLE READ` or `SERIALIZABLE` to change the default for future transactions. Omit `SESSION` for a one-transaction override before `BEGIN`. A shared repeatable-read transaction establishes its snapshot on its first consistent table read. Use `START TRANSACTION WITH CONSISTENT SNAPSHOT` to establish it immediately. Under read committed, MySQL ignores this option and emits warning 138.
+The Rust API uses `Database::session()`. Open the first shared session outside transactions and before creating temporary tables. Use `SET SESSION TRANSACTION ISOLATION LEVEL` followed by `READ UNCOMMITTED`, `READ COMMITTED`, `REPEATABLE READ` or `SERIALIZABLE` to change the default for future transactions. Omit `SESSION` for a one-transaction override before `BEGIN`. A shared repeatable-read transaction establishes its snapshot on its first consistent table read. Use `START TRANSACTION WITH CONSISTENT SNAPSHOT` to establish it immediately. Under read committed, MySQL ignores this option and emits warning 138.
 
 Use `START TRANSACTION READ ONLY` to reject writes and `FOR UPDATE` with error 1792. Shared locking reads with `FOR SHARE` remain available. `SET SESSION TRANSACTION READ ONLY` changes the connection default. `START TRANSACTION READ WRITE` overrides it for one transaction. Chaining with `COMMIT AND CHAIN` or `ROLLBACK AND CHAIN` preserves the previous transaction’s characteristics.
 
@@ -1001,7 +1001,20 @@ Locking reads and writes use current committed rows. Disjoint updates can merge 
 
 Inspect `information_schema.innodb_trx` for `trx_weight`, `trx_rows_modified`, `trx_rows_locked`, `trx_lock_structs`, `trx_isolation_level` and `trx_is_read_only`. Lock counts approximate small tables and can differ from InnoDB on multi-page scans and secondary indexes.
 
-Commit, full rollback, reset and close release locks. A new BEGIN and ordinary non-temporary table DDL commit pending shared writes. Locking reads support LIMIT with simple column ordering. Shared handles do not support temporary tables.
+Commit, full rollback, reset and close release locks. A new BEGIN and ordinary non-temporary table DDL commit pending shared writes. Locking reads support LIMIT with simple column ordering.
+
+Shared sessions and TCP connections can each create a private table with the same name. Keep using the same connection for all statements that need that table. Grant `CREATE TEMPORARY TABLES` on the database to let a user create temporary tables without granting permanent table creation.
+
+```sql
+CREATE TEMPORARY TABLE staged (id INT PRIMARY KEY);
+START TRANSACTION;
+INSERT INTO staged VALUES (1);
+ROLLBACK;
+SELECT * FROM staged;
+DROP TEMPORARY TABLE staged;
+```
+
+The SELECT returns no rows. The table survives rollback until it is dropped, the connection is reset or closed, or the user changes. A temporary table hides a permanent table with the same name in that session. Private rows stay out of durable storage and replication. Use separate DROP statements for permanent and temporary tables. ALTER and TRUNCATE of shared-session temporary tables are unsupported.
 
 ### Column permissions
 

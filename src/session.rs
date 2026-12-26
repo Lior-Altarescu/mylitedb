@@ -81,10 +81,45 @@ impl Session {
         }
     }
 }
+// Private definitions live in the session's ordinary snapshot so row edits
+// follow transaction and savepoint semantics. Only permanent roots cross the hub.
+fn public_tables(
+    tables: &Tree<String, Table>,
+    private: &rpds::RedBlackTreeSet<String>,
+) -> Tree<String, Table> {
+    let mut result = tables.clone();
+    for name in private.iter() {
+        result.remove_mut(name);
+    }
+    result
+}
+
+fn with_private_tables(
+    committed: &Tree<String, Table>,
+    local: &Tree<String, Table>,
+    private: &rpds::RedBlackTreeSet<String>,
+) -> Tree<String, Table> {
+    let mut result = committed.clone();
+    for name in private.iter() {
+        if let Some(table) = local.get(name) {
+            result.insert_mut(name.clone(), table.clone());
+        }
+    }
+    result
+}
+
 impl Database {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn commit_image(&self) -> Self {
+        let mut image = self.fork();
+        image.tables = public_tables(&image.tables, &image.temporary);
+        image.temporary = Default::default();
+        image
+    }
+
     pub(super) fn connect(&mut self) -> Result<Self> {
         require(
-            self.transaction.is_none() && self.temporary.is_empty(),
+            self.transaction.is_none() && (self.shared.is_some() || self.temporary.is_empty()),
             "connect outside transactions and temporary tables",
         )?;
         let hub = if let Some(s) = &self.shared {
@@ -152,7 +187,7 @@ impl Database {
             let hub = s.hub.borrow();
             self.schemas = hub.committed.schemas.clone();
             self.schema_defaults = hub.committed.schema_defaults.clone();
-            self.tables = hub.committed.tables.clone();
+            self.tables = with_private_tables(&hub.committed.tables, &self.tables, &self.temporary);
             self.views = hub.committed.views.clone();
             self.routines = hub.committed.routines.clone();
             self.procedures = hub.committed.procedures.clone();
@@ -398,10 +433,14 @@ impl Database {
                         if self.diag_records.last().is_none_or(|r| {
                             r.errno != code || r.state != state || r.message != message
                         }) {
-                            self.diag_records = vec![program::Record::generated(code, state, message)];
+                            self.diag_records =
+                                vec![program::Record::generated(code, state, message)];
                         }
-                        self.warnings = self.diag_records.iter()
-                            .map(|r| (r.errno, r.message.clone())).collect();
+                        self.warnings = self
+                            .diag_records
+                            .iter()
+                            .map(|r| (r.errno, r.message.clone()))
+                            .collect();
                     }
                 }
             }
@@ -560,7 +599,7 @@ impl Database {
                         None
                     };
                     if self.table_store.is_some() {
-                        let image = self.fork();
+                        let image = self.commit_image();
                         let hub = self.shared.as_ref().unwrap().hub.borrow();
                         if let Err(e) = self.save_session_commit(&image, &hub, query.as_ref()) {
                             self.server.rollback_accounts(&before);
@@ -570,7 +609,7 @@ impl Database {
                     // Keep the pre-DDL commit distinct even if account capture
                     // is disabled and the account statement has no query event.
                     let prior = if pending {
-                        let mut image = self.fork();
+                        let mut image = self.commit_image();
                         image.server = before;
                         Some(Box::new(image))
                     } else {
@@ -603,7 +642,8 @@ impl Database {
         self.function_warnings.get_mut().clear();
         let definer_note = self.server.definer_note(&c);
         let grants = self.routine_grant_change(&c);
-        let (result, warnings) = diagnostics::command_warnings(prepared, || self.execute_command(c, args, arrays));
+        let (result, warnings) =
+            diagnostics::command_warnings(prepared, || self.execute_command(c, args, arrays));
         if result.is_ok() {
             self.apply_routine_grants(grants);
             if let Some(message) = definer_note {
@@ -731,7 +771,7 @@ impl Database {
             self.finish_pending()?;
             #[cfg(not(target_arch = "wasm32"))]
             if split {
-                preceding_commit = Some(Box::new(self.fork()));
+                preceding_commit = Some(Box::new(self.commit_image()));
             }
         }
         let mut table_read = false;
@@ -774,7 +814,12 @@ impl Database {
         functions::uuid::set_server(self.server.variable("server_id"));
         collation::begin_statement(self.connection_collation);
         numbers::begin_statement(self.mode.as_deref());
-        temporal::begin_statement(self.zone.as_deref(), self.mode.as_deref(), self.week_format, self.version);
+        temporal::begin_statement(
+            self.zone.as_deref(),
+            self.mode.as_deref(),
+            self.week_format,
+            self.version,
+        );
         // CALL itself is not an atomic DML statement. Each body write needs
         // its own draft, locks and (in autocommit) publication boundary.
         if matches!(&c, Command::Sql(Call(_), _)) {
@@ -855,11 +900,10 @@ impl Database {
             if let Some(session) = &draft.shared {
                 let hub = session.hub.borrow();
                 if session.revision != hub.revision {
-                    draft
-                        .transaction
-                        .as_mut()
-                        .unwrap()
-                        .rebase(&mut draft.tables, &hub.committed.tables)?;
+                    let tx = draft.transaction.as_mut().unwrap();
+                    let latest =
+                        with_private_tables(&hub.committed.tables, &tx.start, &draft.temporary);
+                    tx.rebase(&mut draft.tables, &latest)?;
                     draft.views = hub.committed.views.clone();
                     draft.triggers = hub.committed.triggers.clone();
                     draft.events = hub.committed.events.clone();
@@ -880,11 +924,10 @@ impl Database {
             Some(std::mem::replace(&mut draft.tables, view))
         } else if consistent {
             let tables = draft.tables.clone();
-            draft.tables = draft
-                .transaction
-                .as_mut()
-                .unwrap()
-                .consistent(&tables, draft.shared.as_ref().is_some_and(|s| s.dirty))?;
+            draft.tables = draft.transaction.as_mut().unwrap().consistent(
+                &tables,
+                !draft.temporary.is_empty() || draft.shared.as_ref().is_some_and(|s| s.dirty),
+            )?;
             Some(tables)
         } else if locking {
             Some(draft.tables.clone())
@@ -897,34 +940,74 @@ impl Database {
                 (nowait, range) = draft.locking_read(q, args)?;
             }
         }
-        let ddl = !matches!(
-            &c,
-            Command::Sql(
-                Query(_)
-                    | Use(_)
-                    | ExplainTable { .. }
-                    | ShowColumns { .. }
-                    | ShowVariable { .. }
-                    | SetNames { .. }
-                    | SetNamesDefault {}
-                    | ShowVariables { .. }
-                    | ShowDatabases { .. }
-                    | ShowTables { .. }
-                    | ShowCreate { .. }
-                    | SetTransaction { .. }
-                    | SetVariable { .. }
-                    | Insert(_)
-                    | Update { .. }
-                    | Delete(_)
-                    | Call(_)
-                    | StartTransaction { .. }
-                    | Commit { .. }
-                    | Rollback { .. }
-                    | Savepoint { .. }
-                    | ReleaseSavepoint { .. },
-                _
-            )
-        );
+        // An ordinary DROP still commits before execution. Once resolved to
+        // private tables it must not publish a DROP for a permanent namesake.
+        if !draft.temporary.is_empty() {
+            if let Command::Sql(
+                Drop {
+                    object_type: ObjectType::Table,
+                    names,
+                    temporary,
+                    ..
+                },
+                _,
+            ) = &mut c
+            {
+                let private_count = names
+                    .iter()
+                    .filter(|n| {
+                        draft
+                            .table_key(n)
+                            .is_ok_and(|k| draft.temporary.contains(&k))
+                    })
+                    .count();
+                require(
+                    *temporary || private_count == 0 || private_count == names.len(),
+                    "1235 42000 Mixed permanent and temporary DROP unsupported",
+                )?;
+                *temporary |= private_count == names.len();
+            }
+        }
+        let private_ddl = matches!(&c, Command::Sql(CreateTable(t), _) if t.temporary)
+            || matches!(
+                &c,
+                Command::Sql(
+                    Drop {
+                        temporary: true,
+                        ..
+                    },
+                    _
+                )
+            );
+        let ddl = !private_ddl
+            && !matches!(
+                &c,
+                Command::Sql(
+                    Query(_)
+                        | Use(_)
+                        | ExplainTable { .. }
+                        | ShowColumns { .. }
+                        | ShowVariable { .. }
+                        | SetNames { .. }
+                        | SetNamesDefault {}
+                        | ShowVariables { .. }
+                        | ShowDatabases { .. }
+                        | ShowTables { .. }
+                        | ShowCreate { .. }
+                        | SetTransaction { .. }
+                        | SetVariable { .. }
+                        | Insert(_)
+                        | Update { .. }
+                        | Delete(_)
+                        | Call(_)
+                        | StartTransaction { .. }
+                        | Commit { .. }
+                        | Rollback { .. }
+                        | Savepoint { .. }
+                        | ReleaseSavepoint { .. },
+                    _
+                )
+            );
         let rollback = matches!(
             &c,
             Command::Sql(
@@ -948,10 +1031,39 @@ impl Database {
             )
         );
         if draft.shared.is_some() {
-            require(
-                !matches!(&c,Command::Sql(CreateTable(t),_) if t.temporary),
-                "shared temporary tables unsupported",
-            )?;
+            if ddl && !draft.temporary.is_empty() {
+                if let Command::Sql(stmt, _) = &c {
+                    use std::ops::ControlFlow;
+                    let targets_private = match stmt {
+                        AlterTable { name, .. } => draft
+                            .table_key(name)
+                            .is_ok_and(|k| draft.temporary.contains(&k)),
+                        CreateIndex(i) => draft
+                            .table_key(&i.table_name)
+                            .is_ok_and(|k| draft.temporary.contains(&k)),
+                        Truncate { table_names, .. } => table_names.iter().any(|t| {
+                            draft
+                                .table_key(&t.name)
+                                .is_ok_and(|k| draft.temporary.contains(&k))
+                        }),
+                        _ => false,
+                    };
+                    let private = visit_relations(stmt, |name| {
+                        if draft
+                            .table_key(name)
+                            .is_ok_and(|k| draft.temporary.contains(&k))
+                        {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        }
+                    });
+                    require(
+                        !targets_private && private.is_continue(),
+                        "1235 42000 Persistent DDL referencing a temporary table is unsupported",
+                    )?;
+                }
+            }
             require(
                 !active || !(ddl || matches!(&c, Command::Sql(StartTransaction { .. }, _))),
                 "commit before shared DDL or BEGIN",
@@ -1001,6 +1113,10 @@ impl Database {
             draft.tables = original;
         }
         if let Some(s) = &mut draft.shared {
+            draft
+                .touched
+                .retain(|(name, _)| !draft.temporary.contains(name));
+            range = range.filter(|(name, _)| !draft.temporary.contains(name));
             let mut hub = s.hub.borrow_mut();
             hub.readers.retain(|_, readers| {
                 readers.retain(|o| o.strong_count() > 0);
@@ -1073,7 +1189,7 @@ impl Database {
                     let mut next = hub.committed.fork();
                     next.schemas = draft.schemas.clone();
                     next.schema_defaults = draft.schema_defaults.clone();
-                    next.tables = draft.tables.clone();
+                    next.tables = public_tables(&draft.tables, &draft.temporary);
                     next.views = draft.views.clone();
                     next.routines = draft.routines.clone();
                     next.procedures = draft.procedures.clone();
@@ -1116,8 +1232,8 @@ impl Database {
                         .is_none_or(|p| !p.rows.ptr_eq(&draft.tables) || !p.base.ptr_eq(&tx.start))
                     {
                         let image = Rc::new(Pending {
-                            base: tx.start.clone(),
-                            rows: draft.tables.clone(),
+                            base: public_tables(&tx.start, &draft.temporary),
+                            rows: public_tables(&draft.tables, &draft.temporary),
                         });
                         hub.pending.retain(|p| p.strong_count() > 0);
                         hub.pending.push(Rc::downgrade(&image));

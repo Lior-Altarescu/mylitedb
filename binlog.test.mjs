@@ -2238,3 +2238,37 @@ test("additive schema replay handles grouped columns, choice types and prefix in
     await assert.rejects(target.query("INSERT INTO colors(id,name) VALUES(2,'hella')"), {errno:1062});
   }, {executable}), {executable,binlog:true});
 });
+
+test("followBinlog cancels pending source I/O and closes late connections", {timeout: 5000}, async () => {
+  const {followBinlog} = await import("./binlog-import.mjs");
+  for (const stage of ["connect", "identity", "checksum", "download"]) {
+    const controller = new AbortController();
+    let closed = 0, attempts = 0, release, started;
+    const pending = new Promise(resolve => { release = resolve; });
+    const ready = new Promise(resolve => { started = resolve; });
+    const wait = () => { started(); return pending; };
+    const source = {
+      async query(sql) {
+        if (typeof sql === "object") return stage === "identity" ? wait() : [[{uuid:"first"}]];
+        if (stage === "checksum") return wait();
+      },
+      connection: {addCommand() { started(); }},
+      destroy() { closed++; },
+    };
+    const connect = async () => {
+      attempts++;
+      return stage === "connect" ? wait() : source;
+    };
+    const stream = followBinlog({}, connect, {gtidSet:""}, {
+      sourceRetries:3, signal:controller.signal,
+    });
+    const result = stream.next();
+    await ready;
+    controller.abort();
+    assert.equal((await result).done, true, stage);
+    release(source);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, 1, stage);
+    assert.equal(attempts, 1, stage);
+  }
+});

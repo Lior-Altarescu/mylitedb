@@ -744,6 +744,30 @@ export function pullBinlog(server, source, start, options) {
   return pull(server, source, start, options);
 }
 
+// mysql2 may leave an outstanding command pending after destroy(). Race only
+// source I/O against cancellation. A target commit must always finish.
+const cancelled = Symbol("cancelled source read");
+async function sourceRead(signal, operation, lateResult) {
+  if (!signal) return operation;
+  let abort;
+  const stopped = new Promise(resolve => {
+    abort = () => resolve(cancelled);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+  });
+  try {
+    const result = await Promise.race([operation, stopped]);
+    if (result === cancelled) {
+      // A user-supplied connector can finish after the iterator has closed.
+      if (lateResult) Promise.resolve(operation).then(lateResult, () => {});
+      throw cancelled;
+    }
+    return result;
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 async function pull(server, source, start, options, follow) {
   let cursor, events, executed, ddlSchema, checkpoint;
   try {
@@ -805,12 +829,16 @@ async function pull(server, source, start, options, follow) {
     for (let attempt = 0; ; attempt++) {
       if (follow?.signal?.aborted) return;
       try {
-        if (follow) source = await follow.connect();
+        const signal = follow?.signal;
+        if (follow) {
+          source = await sourceRead(signal, follow.connect(), conn => conn.destroy());
+        }
         if (follow?.signal?.aborted) return;
-        const [[identity]] = await source.query({
+        const [[identity]] = await sourceRead(signal, source.query({
           sql: "SELECT @@server_uuid AS uuid",
           rowsAsArray: false,
-        });
+        }));
+        if (signal?.aborted) return;
         check(
           typeof identity.uuid === "string" && identity.uuid.length > 0 &&
             (!expectedUuid || identity.uuid === expectedUuid),
@@ -819,13 +847,16 @@ async function pull(server, source, start, options, follow) {
         // Pin the first identity even if the first dump disconnects.
         expectedUuid = identity.uuid;
         cursor = { file, position, uuid: expectedUuid };
-        await source.query("SET @source_binlog_checksum='CRC32'");
-        events = await download(
+        await sourceRead(signal, source.query("SET @source_binlog_checksum='CRC32'"));
+        if (signal?.aborted) return;
+        events = await sourceRead(signal, download(
           source,
           executed ? executed.request() : fileRequest(cursor),
-        );
+        ));
+        if (signal?.aborted) return;
         break;
       } catch (error) {
+        if (error === cancelled) return;
         if (!follow || !retryableSourceErrors.has(error?.code)) throw error;
         if (follow.signal?.aborted) return;
         if (attempt >= follow.sourceRetries) throw error;

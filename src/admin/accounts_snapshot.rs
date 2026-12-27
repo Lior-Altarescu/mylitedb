@@ -14,7 +14,7 @@ impl User {
         };
         // Tuple keys cannot be JSON object keys. Store ordered pairs.
         json!({
-            "account":key,"verifier":self.verifier,"locked":self.locked,
+            "account":key,"native":self.native,"verifier":self.verifier,"locked":self.locked,
             "connections":self.max_user_connections,"transport":policy,
             "max_questions":self.max_questions,"max_updates":self.max_updates,
             "max_connections":self.max_connections,
@@ -109,6 +109,9 @@ impl User {
         };
         let mut user = Self {
             transport,
+            native: v
+                .get("native")
+                .map_or(Ok(false), |flag| flag.as_bool().ok_or(BAD))?,
             verifier: serde_json::from_value(v.get("verifier").ok_or(BAD)?.clone())
                 .map_err(|_| BAD)?,
             locked: v["locked"].as_bool().ok_or(BAD)?,
@@ -180,6 +183,9 @@ impl Server {
         }
         for entry in image["users"].as_array().ok_or(BAD)? {
             let (key, user) = User::from_snapshot(entry)?;
+            if user.native {
+                require(user.verifier.is_some_and(|v| v[20..] == [0; 12]), BAD)?;
+            }
             require(users.insert(key, user).is_none(), BAD)?;
         }
         for (key, user) in &users {

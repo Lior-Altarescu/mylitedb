@@ -15,8 +15,9 @@ fn account_name((user, host): &Account) -> String {
 impl User {
     fn create_statement(&self, key: &Account) -> String {
         let mut parts = vec![format!(
-            "CREATE USER {} IDENTIFIED WITH 'caching_sha2_password'",
-            account_name(key)
+            "CREATE USER {} IDENTIFIED WITH '{}'",
+            account_name(key),
+            self.plugin()
         )];
         // The fast-login verifier is not a MySQL authentication string.
         // Never expose it, including to a privileged caller.

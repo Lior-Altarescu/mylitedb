@@ -61,17 +61,30 @@ impl State {
             if identified {
                 require(!drop_users, INVALID)?;
                 tail = &tail[1..];
+                let native = kw(tail, 0) == "WITH" && kw(tail, 1) == "MYSQL_NATIVE_PASSWORD";
                 if kw(tail, 0) == "WITH" {
-                    if kw(tail, 1) == "MYSQL_NATIVE_PASSWORD" {
+                    if native && !self.native_password {
                         return Err("1524 HY000 Plugin 'mysql_native_password' is not loaded".into());
                     }
                     require(
-                        kw(tail, 1) == "CACHING_SHA2_PASSWORD",
+                        native || kw(tail, 1) == "CACHING_SHA2_PASSWORD",
                         "1524 HY000 Plugin unavailable",
                     )?;
                     tail = &tail[2..]
                 }
-                require(kw(tail, 0) == "BY" && tail.len() >= 2, INVALID)?;
+                require(
+                    kw(tail, 0) == (if native { "AS" } else { "BY" }) && tail.len() >= 2,
+                    INVALID,
+                )?;
+                if native {
+                    require(
+                        matches!(
+                            &tail[1],
+                            Token::SingleQuotedString(_) | Token::DoubleQuotedString(_)
+                        ),
+                        INVALID,
+                    )?;
+                }
                 let password = atom(&tail[1])?;
                 tail = &tail[2..];
                 let own = db.server.account.as_ref() == Some(&key);
@@ -85,7 +98,11 @@ impl State {
                     require(!user.password_require_current.unwrap_or(inherited),
                             "3892 HY000 Current password needs to be specified in the REPLACE clause in order to change it.")?;
                 }
-                user.password(&password);
+                if native {
+                    user.set_native_hash(&password)?;
+                } else {
+                    user.password(&password);
+                }
             }
 
             if !conflict {

@@ -9,6 +9,7 @@ mod foreign_keys;
 mod group;
 mod history;
 mod lockout;
+mod native;
 mod quotas;
 mod replication;
 mod restart;
@@ -133,6 +134,7 @@ pub struct PeerCertificate {
 struct User {
     roles: BTreeMap<Account, bool>,
     defaults: BTreeSet<Account>,
+    native: bool,
     verifier: Option<[u8; 32]>,
     metadata: Option<Value>,
     locked: bool,
@@ -158,6 +160,7 @@ impl User {
     fn password(&mut self, p: &str) {
         self.password_changed = expiration::now();
         self.password_expired = false;
+        self.native = false;
         self.verifier = Self::password_verifier(p);
     }
     fn password_verifier(p: &str) -> Option<[u8; 32]> {
@@ -213,6 +216,7 @@ struct QueryWait {
 }
 #[derive(Default)]
 struct State {
+    native_password: bool,
     failed_logins: BTreeMap<Account, lockout::Failures>,
     usage: BTreeMap<Account, quotas::Usage>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -294,6 +298,7 @@ impl Server {
         let s = self.state.borrow();
         Self {
             state: Rc::new(RefCell::new(State {
+                native_password: s.native_password,
                 group: s.group.clone(),
                 vars: s.vars.clone(),
                 persisted: s.persisted.clone(),
@@ -2560,7 +2565,7 @@ impl Database {
                             let mut r = vec![
                                 Text(h.clone()),
                                 Text(u.clone()),
-                                Text("caching_sha2_password".into()),
+                                Text(a.plugin().into()),
                                 Text(if a.locked { "Y" } else { "N" }.into()),
                                 a.attributes(),
                                 Text(if a.password_expired { "Y" } else { "N" }.into()),
@@ -3230,7 +3235,11 @@ impl Database {
         use subtle::ConstantTimeEq;
         let mut s = self.server.state.borrow_mut();
         let denied = "1045 28000 Access denied";
+        let enabled = s.native_password;
         let key = s.login_account(name, |u| {
+            if u.native {
+                return require(enabled && u.verify_native(salt, response), denied);
+            }
             if let Some(hash) = u.verifier {
                 if let Some(salt) = salt {
                     require(response.len() == 32, denied)?;
@@ -3379,7 +3388,14 @@ impl Database {
         let mut s = self.server.state.borrow_mut();
         let mut candidate = User::default();
         candidate.password(password);
+        let enabled = s.native_password;
         let key = s.login_account(name, |user| {
+            if user.native {
+                return require(
+                    enabled && user.verify_native(None, password.as_bytes()),
+                    "1045 28000 Replication source access denied",
+                );
+            }
             let matches = match (&user.verifier, &candidate.verifier) {
                 (None, None) => true,
                 (Some(a), Some(b)) => bool::from(a.ct_eq(b)),

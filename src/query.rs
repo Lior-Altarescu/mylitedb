@@ -1,5 +1,7 @@
 mod concat;
 mod explain;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use explain::EXPLAIN_COLUMNS;
 mod sleep;
 mod grouped;
 pub(crate) mod positions;
@@ -988,21 +990,7 @@ impl Database {
         let visible = outputs.len();
         let mut having = s.having.clone();
         let having = if let Some(e) = &mut having {
-            grouped::check_filter(e, &outputs)?;
-            bind_aggregates(e, &mut outputs, &scope, self, args)?;
-            for &i in &keys.fields {
-                let name = &scope[i].1;
-                if !outputs.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
-                    outputs.push((name.clone(), Output::Field(i)));
-                }
-            }
-            let projected = outputs
-                .iter()
-                .map(|(n, o)| match o {
-                    Output::Field(i) if scope[*i].1.eq_ignore_ascii_case(n) => scope[*i].clone(),
-                    _ => (String::new(), n.clone()),
-                })
-                .collect();
+            let projected = having_scope(e, &mut outputs, &scope, &keys, self, args)?;
             Some(self.subterm(e, &projected, args)?)
         } else {
             None
@@ -1343,6 +1331,31 @@ pub(super) fn paginate(q: &Query, args: &mut Args, results: &mut Vec<Row>) -> Re
     results.drain(..offset.min(results.len()));
     results.truncate(limit);
     Ok(())
+}
+
+fn having_scope(
+    e: &mut Expr,
+    outputs: &mut Vec<(String, Output)>,
+    scope: &Scope,
+    keys: &positions::Keys,
+    db: &Database,
+    args: &mut Args,
+) -> Result<Scope> {
+    grouped::check_filter(e, outputs)?;
+    bind_aggregates(e, outputs, scope, db, args)?;
+    for &i in &keys.fields {
+        let name = &scope[i].1;
+        if !outputs.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            outputs.push((name.clone(), Output::Field(i)));
+        }
+    }
+    Ok(outputs
+        .iter()
+        .map(|(n, o)| match o {
+            Output::Field(i) if scope[*i].1.eq_ignore_ascii_case(n) => scope[*i].clone(),
+            _ => (String::new(), n.clone()),
+        })
+        .collect())
 }
 
 fn bind_aggregates(

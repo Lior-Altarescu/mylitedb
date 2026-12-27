@@ -815,8 +815,10 @@ pub(super) fn compile(
     let mut conditions = Conditions::default();
     let mut blocks = Vec::new();
     let mut body = body;
+    let mut empty_block = false;
     if let [start, inner @ .., end] = body {
         if word(start) == "BEGIN" && word(end) == "END" {
+            empty_block = inner.is_empty();
             body = inner;
         }
     }
@@ -995,7 +997,7 @@ pub(super) fn compile(
     }
     require(blocks.is_empty(), UNBALANCED)?;
     close_declarations(&mut steps, 0);
-    require(!steps.is_empty(), "empty routine")?;
+    require(empty_block || !steps.is_empty(), "empty routine")?;
     Ok(Program {
         security,
         steps,

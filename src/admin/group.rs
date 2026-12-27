@@ -119,6 +119,7 @@ impl Group {
                     && matches!(u.transport, TransportPolicy::None)
                     && u.permits("REPLICATION SLAVE", "*", "*")
                     && u.permits("GROUP_REPLICATION_STREAM", "*", "*")
+                    && !u.native
                     && match (&u.verifier, verifier) {
                         (Some(a), Some(b)) => bool::from(a.ct_eq(b)),
                         (None, None) => true,

@@ -92,7 +92,8 @@ impl Client {
     fn request(&mut self, data: &[u8], cluster: &mut Cluster, more: bool) -> Result<Packets> {
         let mut input = Reader(data);
         if let Some((name, schema, charset, full)) = self.switched.take() {
-            if !full && self.db.encrypted_transport() && !data.is_empty() {
+            let native = self.db.uses_native_password(&name);
+            if !full && !native && self.db.encrypted_transport() && !data.is_empty() {
                 return Ok(self.request_full_auth(&name, &schema, charset));
             }
             if self.ready {
@@ -106,7 +107,7 @@ impl Client {
             self.use_schema(&schema)?;
             self.ready = true;
             let success = ok(0, 0, self.status());
-            return Ok(if full {
+            return Ok(if full || native {
                 vec![success]
             } else {
                 vec![vec![1, 3], success]
@@ -145,7 +146,7 @@ impl Client {
                 if flags & CLIENT_PLUGIN_AUTH == 0 {
                     return Err("1251 08004 Client does not support authentication protocol requested by server; consider upgrading MySQL client".into());
                 }
-                if size == 20 {
+                if size == 20 || self.db.uses_native_password(name) {
                     return Ok(self.switch_auth(name, schema, charset));
                 }
                 if size != 0 && password != [0] && self.db.encrypted_transport() {
@@ -572,7 +573,11 @@ impl Client {
     }
     fn switch_auth(&mut self, name: &str, schema: &str, charset: u8) -> Packets {
         self.switched = Some((name.into(), schema.into(), charset, false));
-        let mut switch = b"\xfecaching_sha2_password\0".to_vec();
+        let mut switch = if self.db.uses_native_password(name) {
+            b"\xfemysql_native_password\0".to_vec()
+        } else {
+            b"\xfecaching_sha2_password\0".to_vec()
+        };
         switch.extend(self.salt);
         switch.push(0);
         vec![switch]
@@ -609,7 +614,7 @@ impl Client {
         self.statements.clear();
         self.registration = None;
         let mut packets = vec![];
-        if !full && !response.is_empty() {
+        if !full && !response.is_empty() && !self.db.uses_native_password(name) {
             packets.push(vec![1, 3]);
         }
         packets.push(ok(0, 0, self.status()));
@@ -897,6 +902,11 @@ fn add_nodes(
     }
     let mut seed = Database::for_version(get("version")?).map_err(io::Error::other)?;
     seed.configure_server(user, password, 0, 1);
+    if let Some(value) = config.get("mysqlNativePassword") {
+        if value.as_bool().ok_or_else(|| io::Error::other("Invalid mysqlNativePassword"))? {
+            seed.enable_native_password().map_err(io::Error::other)?;
+        }
+    }
     if let Some(value) = config.get("disconnectOnExpiredPassword") {
         let enabled = value.as_bool().ok_or_else(|| io::Error::other("Invalid disconnectOnExpiredPassword"))?;
         seed.configure_expired_disconnect(enabled);

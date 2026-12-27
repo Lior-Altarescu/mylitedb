@@ -48,15 +48,19 @@ impl Failures {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl State {
+    pub(super) fn login_user(&self, name: &str) -> Option<(&Account, &User)> {
+        ["localhost", "127.0.0.1", "%"]
+            .iter()
+            .find_map(|h| self.users.get_key_value(&(name.into(), h.to_string())))
+    }
+
     pub(super) fn login_account(
         &mut self,
         name: &str,
         verify: impl FnOnce(&User) -> Result<()>,
     ) -> Result<Account> {
-        let (key, user) = ["localhost", "127.0.0.1", "%"]
-            .iter()
-            .find_map(|h| self.users.get_key_value(&(name.into(), h.to_string())))
-            .ok_or("1045 28000 Access denied")?;
+        let (key, user) = self.login_user(name).ok_or("1045 28000 Access denied")?;
+        let key = key.clone();
         let check = verify(user);
         let (limit, days) = user.locking();
         if limit == 0 || days == 0 {
@@ -66,7 +70,7 @@ impl State {
         let failures = self.failed_logins.entry(key.clone()).or_default();
         if !failures.blocked(now, days) {
             if check.is_ok() {
-                self.failed_logins.remove(key);
+                self.failed_logins.remove(&key);
                 return Ok(key.clone());
             }
             failures.count += 1;

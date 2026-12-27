@@ -4,7 +4,7 @@ import { accountFields, passwordChangeMetadata, passwordDefaults, passwordExpira
 import { projectedViewPrivileges, viewColumnPrivileges, viewDefinerReads, viewDefinerWrites, writableViewPrivileges } from "./differential/column-privileges.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { MyLiteDBServer } from "mylitedb/server";
 import * as helpers from "mylitedb/testing";
 const executable = process.env.MYLITEDB_TEST_BINARY;
@@ -3638,15 +3638,70 @@ test("FLUSH_TABLES privilege, metadata timeout and disconnect release", () =>
     assert.deepEqual(await server.query("SELECT * FROM backup_target"),[{id:2}]);
   }, {version:"8.4"}));
 
-test("legacy authentication fails with the unloaded plugin error and leaves no account", () =>
-  withServer(async server => {
+function referenceCredentials() {
+  const password = randomBytes(24).toString("hex");
+  const sha1 = value => createHash("sha1").update(value).digest();
+  const verifier = "*" + sha1(sha1(password)).toString("hex").toUpperCase();
+  return { password, verifier };
+}
+
+test("native password imports are disabled by default and limited to 8.4", async () => {
+  await assert.rejects(MyLiteDBServer.start({version:"9.7", mysqlNativePassword:true}),
+    /requires MySQL 8.4/);
+  await withServer(async server => {
+    const { password, verifier } = referenceCredentials();
     await assert.rejects(
-      server.query("CREATE USER 'legacy'@'%' IDENTIFIED WITH mysql_native_password AS '*0123456789012345678901234567890123456789'"),
+      server.query("CREATE USER 'reference_user'@'%' IDENTIFIED WITH mysql_native_password AS ?", [verifier]),
       {errno:1524,sqlState:"HY000",sqlMessage:"Plugin 'mysql_native_password' is not loaded"});
-    await server.query("CREATE USER 'legacy'@'%' IDENTIFIED WITH caching_sha2_password BY 'fixture'");
-    const client = await server.connect({user:"legacy",password:"fixture",database:undefined});
+    await server.query("CREATE USER 'reference_user'@'%' IDENTIFIED WITH caching_sha2_password BY ?", [password]);
+    const client = await server.connect({user:"reference_user",password,database:undefined});
     await client.end();
-  }, {version:"8.4"}));
+  }, {version:"8.4", database:"reference_db"});
+});
+
+test("native password imports verify credentials and preserve account restrictions", async () => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dataDir = await mkdtemp(join(tmpdir(), "mylitedb-reference-"));
+  const options = {version:"8.4", database:"reference_db", mysqlNativePassword:true, dataDir};
+  const { password, verifier } = referenceCredentials();
+  const login = (server, value = password) =>
+    server.connect({user:"reference_user", password:value, database:undefined});
+  try {
+    await withServer(async server => {
+      const create = "CREATE USER 'reference_user'@'%' IDENTIFIED WITH mysql_native_password AS ?";
+      await assert.rejects(server.query(create, [verifier.slice(0, -1)]), {errno:1827});
+      await server.query(create, [verifier]);
+      const shown = JSON.stringify(await server.query("SHOW CREATE USER 'reference_user'@'%'"));
+      assert.match(shown, /mysql_native_password/);
+      assert.ok(!shown.includes(verifier));
+      assert.deepEqual(await server.query("SELECT plugin FROM mysql.user WHERE User='reference_user'"),
+        [{ plugin:"mysql_native_password" }]);
+      await assert.rejects(login(server, randomBytes(24).toString("hex")), {errno:1045});
+      await assert.rejects(login(server, ""), {errno:1045});
+      const client = await login(server);
+      await client.end();
+      await server.query("ALTER USER 'reference_user'@'%' ACCOUNT LOCK");
+      await assert.rejects(login(server), {errno:3118});
+      await server.query("ALTER USER 'reference_user'@'%' ACCOUNT UNLOCK");
+    }, options);
+    await withServer(async server => {
+      await assert.rejects(login(server), {errno:1045});
+    }, {...options, mysqlNativePassword:false});
+    await withServer(async server => {
+      const client = await login(server);
+      await client.end();
+      const replacement = referenceCredentials().password;
+      await server.query("ALTER USER 'reference_user'@'%' IDENTIFIED WITH caching_sha2_password BY ?", [replacement]);
+      await assert.rejects(login(server), {errno:1045});
+      const next = await login(server, replacement);
+      await next.end();
+    }, options);
+  } finally {
+    await rm(dataDir, { recursive:true, force:true });
+  }
+});
 
 test("EXPLAIN FORMAT=JSON respects table privileges and works over the prepared protocol", () =>
   withServer(async server => {

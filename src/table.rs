@@ -117,6 +117,9 @@ impl Column {
                 | DataType::MediumText
                 | DataType::LongText
         ) {
+            if matches!(v, Num(_) | Unsigned(_) | Wide(_) | Fixed(_) | Real(_)) {
+                *v = Text(functions::string(v));
+            }
             if let Text(s) = v {
                 if self.collation.starts_with("ascii_") {
                     require(s.is_ascii(), "1366 HY000 incorrect string value")?;

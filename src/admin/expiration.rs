@@ -41,6 +41,14 @@ impl User {
     pub(super) fn verify_replacement<'a>(&self, t: &'a [Token]) -> Result<&'a [Token]> {
         use subtle::ConstantTimeEq;
         let old = t.get(1).and_then(literal).ok_or(INVALID)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.native {
+            require(
+                self.verify_native(None, old.as_bytes()),
+                "3891 HY000 Incorrect current password.",
+            )?;
+            return Ok(&t[2..]);
+        }
         let correct = match (self.verifier, Self::password_verifier(old)) {
             (None, None) => true,
             (Some(expected), Some(given)) => bool::from(expected.ct_eq(&given)),

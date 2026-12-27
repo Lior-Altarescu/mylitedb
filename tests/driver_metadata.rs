@@ -5,41 +5,56 @@ use serde_json::json;
 fn schema_qualified_discovery_and_show_create_round_trip() {
     let mut db = Database::new();
     db.exec(
-        "CREATE DATABASE shop;
-         CREATE TABLE shop.items (id INTEGER NOT NULL AUTO_INCREMENT,
+        "CREATE DATABASE reference_db;
+         CREATE TABLE reference_db.reference_table (id INTEGER NOT NULL AUTO_INCREMENT,
            label VARCHAR(80) DEFAULT 'a, b', price NUMERIC(9,2), PRIMARY KEY(id))",
         false,
     )
     .unwrap();
-    let listing = db.execute("SHOW FULL TABLES FROM `shop`", &[]).unwrap();
+    let listing = db
+        .execute("SHOW FULL TABLES FROM `reference_db`", &[])
+        .unwrap();
     assert_eq!(
         listing["rows"],
-        json!([{"Tables_in_shop":"items","Table_type":"BASE TABLE"}])
+        json!([{"Tables_in_reference_db":"reference_table","Table_type":"BASE TABLE"}])
     );
     let filtered = db
-        .execute("SHOW FULL TABLES FROM shop LIKE 'it_ms'", &[])
+        .execute(
+            "SHOW FULL TABLES FROM reference_db LIKE 'reference_t_ble'",
+            &[],
+        )
         .unwrap();
     assert_eq!(
         filtered["rows"],
-        json!([{"Tables_in_shop (it_ms)":"items","Table_type":"BASE TABLE"}])
+        json!([{"Tables_in_reference_db (reference_t_ble)":"reference_table","Table_type":"BASE TABLE"}])
     );
     assert_eq!(
-        db.execute("SHOW TABLES IN shop LIKE 'other%'", &[])
+        db.execute("SHOW TABLES IN reference_db LIKE 'other%'", &[])
             .unwrap()["rows"],
         json!([])
     );
     assert!(db.execute("SHOW TABLES IN missing_db", &[]).is_err());
-    let ddl = db.execute("SHOW CREATE TABLE shop.items", &[]).unwrap();
+    let ddl = db
+        .execute("SHOW CREATE TABLE reference_db.reference_table", &[])
+        .unwrap();
     assert_eq!(ddl["columns"], json!(["Table", "Create Table"]));
     let sql = ddl["rows"][0]["Create Table"].as_str().unwrap();
     assert!(sql.contains("\n  `price` decimal(9,2)"));
     assert!(sql.contains("\n  PRIMARY KEY (`id`)"));
-    db.execute("DROP TABLE shop.items", &[]).unwrap();
-    db.execute(sql, &[]).unwrap();
-    db.execute("INSERT INTO shop.items(price) VALUES (2.30)", &[])
+    db.execute("DROP TABLE reference_db.reference_table", &[])
         .unwrap();
-    let items = db.execute("SELECT label FROM shop.items", &[]).unwrap();
-    assert_eq!(items["rows"], json!([{"label":"a, b"}]));
+    assert!(sql.starts_with("CREATE TABLE `reference_table`"));
+    db.execute("USE reference_db", &[]).unwrap();
+    db.execute(sql, &[]).unwrap();
+    db.execute(
+        "INSERT INTO reference_db.reference_table(price) VALUES (2.30)",
+        &[],
+    )
+    .unwrap();
+    let reference_table = db
+        .execute("SELECT label FROM reference_db.reference_table", &[])
+        .unwrap();
+    assert_eq!(reference_table["rows"], json!([{"label":"a, b"}]));
 }
 
 #[test]
@@ -123,4 +138,41 @@ fn compound_index_cardinality_counts_distinct_prefixes() {
     let show = db.execute("SHOW INDEX FROM groups_idx", &[]).unwrap();
     assert_eq!(show["rows"][0]["Cardinality"], 2);
     assert_eq!(show["rows"][1]["Cardinality"], 3);
+}
+
+#[test]
+fn wildcard_view_definition_quotes_visible_columns() {
+    let mut db = Database::new();
+    db.exec(
+        "CREATE DATABASE reference_db;
+         CREATE TABLE reference_db.reference_table (id INT, label VARCHAR(10), skip_id INT INVISIBLE);
+         CREATE VIEW reference_db.reference_view AS SELECT * FROM reference_db.reference_table",
+        false,
+    )
+    .unwrap();
+    let rows = db.execute(
+        "SELECT VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = 'reference_db'",
+        &[],
+    ).unwrap();
+    assert_eq!(
+        rows["rows"][0]["VIEW_DEFINITION"],
+        "select `reference_db`.`reference_table`.`id` AS `id`,`reference_db`.`reference_table`.`label` AS `label` from `reference_db`.`reference_table`"
+    );
+}
+
+#[test]
+fn alter_table_reports_duplicate_and_missing_column_codes() {
+    let mut db = Database::new();
+    db.execute("CREATE TABLE reference_table (id INT)", &[])
+        .unwrap();
+    for (change, expected) in [
+        ("ADD COLUMN ID INT", "1060 42S21 Duplicate column name 'ID'"),
+        (
+            "DROP COLUMN absent",
+            "1091 42000 Can't DROP 'absent'; check that column/key exists",
+        ),
+    ] {
+        let sql = format!("ALTER TABLE reference_table {change}");
+        assert_eq!(db.execute(&sql, &[]).unwrap_err(), expected);
+    }
 }

@@ -465,14 +465,14 @@ impl Database {
             Statement::Explain {
                 analyze: false,
                 verbose: false,
-                format: Some(AnalyzeFormat::JSON),
+                format: format @ (None | Some(AnalyzeFormat::JSON)),
                 statement,
                 ..
             } => {
                 let Statement::Query(query) = *statement else {
                     return Err("unsupported EXPLAIN statement".into());
                 };
-                self.explain_json(&query, args, arrays)
+                self.explain_select(&query, args, arrays, format.is_some())
             }
             Statement::ExplainTable { table_name, .. } => {
                 self.describe_relation(&table_name, arrays, false)

@@ -12,12 +12,7 @@ impl Table {
     }
 
     fn render_definition(&self, display: bool) -> String {
-        if let Some(original) = self
-            .options
-            .original
-            .as_ref()
-            .filter(|_| !display || self.options.row_format.is_some())
-        {
+        if let Some(original) = self.options.original.as_ref().filter(|_| !display) {
             return original.clone();
         }
         let mut definition = self.ddl().clone();
@@ -48,6 +43,11 @@ impl Table {
             }
         }
         if display {
+            // SHOW CREATE is relative to the selected schema. Keep qualified
+            // names in definition_sql for snapshots and replay.
+            if definition.name.0.len() == 2 {
+                definition.name.0.remove(0);
+            }
             self.display_definition(&mut definition);
             for ident in &mut definition.name.0 {
                 ident.quote_style = Some('`');
@@ -216,6 +216,12 @@ impl Table {
                 .join(separator);
             if let Some(start) = sql.rfind(&raw) {
                 sql.replace_range(start..start + raw.len(), &rendered);
+            }
+        }
+        if display {
+            if let Some(format) = &self.options.row_format {
+                sql.push_str(" ROW_FORMAT=");
+                sql.push_str(format);
             }
         }
         if !self.options.partition.is_empty() {
@@ -395,6 +401,35 @@ impl Database {
             return Ok(view.describe(arrays, full, privileges));
         }
         Ok(self.table(&key)?.describe(arrays, full, privileges))
+    }
+
+    // Render simple wildcard views from catalog metadata, never by running
+    // the view as the caller. Preserve complex queries and invalid views.
+    fn wildcard_definition(&self, key: &str, query: &Query, sql: &str) -> Option<String> {
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            return None;
+        };
+        let TableFactor::Table { name, .. } = &select.from.first()?.relation else {
+            return None;
+        };
+        if sql != format!("SELECT * FROM {name}") {
+            return None;
+        }
+        let source = schema::parent(schema::parts(key).0, name).ok()?;
+        let (db, table) = schema::parts(&source);
+        let quote = |name: &str| Ident::with_quote('`', name).to_string();
+        let from = format!("{}.{}", quote(db), quote(table));
+        let fields = self
+            .view_columns(key)?
+            .columns
+            .iter()
+            .map(|field| {
+                let column = quote(&field.name);
+                format!("{from}.{column} AS {column}")
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        Some(format!("select {fields} from {from}"))
     }
 
     // Resolve declarations without evaluating view bodies or stored functions.
@@ -778,7 +813,10 @@ impl Database {
                     rows.push(vec![
                         Text(schema::parts(name).0.into()),
                         Text(schema::parts(name).1.into()),
-                        Text(definition),
+                        Text(
+                            self.wildcard_definition(name, &view.query, &definition)
+                                .unwrap_or(definition),
+                        ),
                         Text(format!("{}@{}", view.definer.0, view.definer.1)),
                         Text(if view.invoker { "INVOKER" } else { "DEFINER" }.into()),
                         Text(view.check.label().into()),
@@ -841,6 +879,7 @@ impl Database {
                         Null,
                         Null,
                         Null,
+                        Null,
                     ]);
                 }
                 for (key_name, t) in self.permanent() {
@@ -890,6 +929,7 @@ impl Database {
                             .into()
                         })),
                         Num(t.estimated_data_length()),
+                        Num(t.estimated_index_length()),
                     ]);
                 }
                 &[
@@ -902,6 +942,7 @@ impl Database {
                     "ROW_FORMAT",
                     "TABLE_COLLATION",
                     "DATA_LENGTH",
+                    "INDEX_LENGTH",
                 ]
             }
             "PARTITIONS" => {

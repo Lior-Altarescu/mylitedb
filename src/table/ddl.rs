@@ -672,12 +672,23 @@ impl Table {
                     column_position,
                     ..
                 } => {
+                    if find(&column_def.name).is_ok() {
+                        return Err(format!(
+                            "1060 42S21 Duplicate column name '{}'",
+                            column_def.name.value
+                        ));
+                    }
                     reposition = column_position.map(|pos| (c.columns.len(), pos));
                     c.columns.push(column_def);
                     source.push(None);
                 }
                 DropColumn { column_name, .. } => {
-                    let i = find(&column_name)?;
+                    let i = find(&column_name).map_err(|_| {
+                        format!(
+                            "1091 42000 Can't DROP '{}'; check that column/key exists",
+                            column_name.value
+                        )
+                    })?;
                     options.no_default.remove(&column_name.value);
                     let dropped = column_name.value.to_ascii_lowercase();
                     options.unsigned_decimals.remove(&dropped);

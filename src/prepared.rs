@@ -372,9 +372,24 @@ impl Database {
         Some(fields)
     }
     pub fn prepared_columns(&self, id: u32) -> Vec<(String, u8)> {
-        if matches!(self.cache.plans.get(&id).map(|p| &p.cmd),
-            Some(Command::Sql(Statement::Explain { format: Some(AnalyzeFormat::JSON), .. }, _)))
+        if let Some(Command::Sql(Statement::Explain { format, .. }, _)) =
+            self.cache.plans.get(&id).map(|p| &p.cmd)
         {
+            if format.is_none() {
+                return query::EXPLAIN_COLUMNS
+                    .iter()
+                    .map(|&name| {
+                        (
+                            name.into(),
+                            match name {
+                                "id" | "rows" => 8,
+                                "filtered" => 5,
+                                _ => 253,
+                            },
+                        )
+                    })
+                    .collect();
+            }
             return vec![("EXPLAIN".into(), 253)];
         }
         if let Some(Plan {

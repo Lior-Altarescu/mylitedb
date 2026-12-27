@@ -260,6 +260,10 @@ export async function launch(options, replicas) {
     throw TypeError("Expected a boolean binlog option");
   if (options.binlogAccounts !== undefined && typeof options.binlogAccounts !== "boolean")
     throw TypeError("Expected a boolean binlogAccounts option");
+  if (options.mysqlNativePassword !== undefined && typeof options.mysqlNativePassword !== "boolean")
+    throw TypeError("Expected a boolean mysqlNativePassword option");
+  if (options.mysqlNativePassword && version !== "8.4")
+    throw Error("mysqlNativePassword requires MySQL 8.4");
   if (options.disconnectOnExpiredPassword !== undefined && typeof options.disconnectOnExpiredPassword !== "boolean")
     throw TypeError("Expected a boolean disconnectOnExpiredPassword option");
   if (options.binlogAccounts && !options.binlog)
@@ -294,6 +298,7 @@ export async function launch(options, replicas) {
   const path = executable(options.executable);
   const config = { version, port, database, user, password, replicas, coPrimary,
     initSql, tls, dataDir, clusterDir, persistedGlobalsDir, binlog: options.binlog, binlogAccounts: options.binlogAccounts,
+    mysqlNativePassword: options.mysqlNativePassword,
     ...(options.disconnectOnExpiredPassword === undefined ? {} : { disconnectOnExpiredPassword: options.disconnectOnExpiredPassword }),
     nodes: identities(options, replicas + 1), standalone: replicas === 0 };
   if (replicas) return startHost(path, config);

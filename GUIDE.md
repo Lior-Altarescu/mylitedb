@@ -1493,7 +1493,9 @@ The server adapter uses asynchronous queries, a dedicated session and disposable
 
 ### Schema inspection and query plans
 
-`EXPLAIN FORMAT=JSON SELECT COUNT(*) FROM t` returns a single `EXPLAIN` column. Parse it with `JSON.parse(rows[0].EXPLAIN)` to read `query_block.table.rows_examined_per_scan`. MyLiteDB estimates a scan from the current row count for simple single-table queries. For an ordered query such as `EXPLAIN FORMAT=JSON SELECT * FROM e ORDER BY id`, read `query_block.ordering_operation.table`. MyLiteDB sorts in memory and reports `using_filesort: true`. Costs and filter selectivity are estimates. Joins and grouped plans are outside this subset.
+`EXPLAIN SELECT * FROM reference_table WHERE id = 1` returns a tabular plan. For simple single-table predicates, the `type` column estimates access as `const`, `ref`, `range` or `ALL` from visible indexes. Costs and selectivity are estimates.
+
+`EXPLAIN FORMAT=JSON SELECT COUNT(*) FROM reference_table` returns a single `EXPLAIN` column. Parse it with `JSON.parse(rows[0].EXPLAIN)` to read `query_block.table.rows_examined_per_scan`. Ordered and grouped plans can wrap the table in `ordering_operation` and `grouping_operation`. Single-table plans support `GROUP BY` and `HAVING`. Join plans are unsupported.
 
 MyLiteDB accepts `FULLTEXT KEY` declarations on compatible text columns, including stored generated columns. Schema tools can read them through `SHOW CREATE TABLE`, `SHOW INDEX` and `information_schema.STATISTICS`. Cardinality uses the row count as an estimate. Full-text search with `MATCH ... AGAINST` is unsupported.
 
@@ -1518,8 +1520,8 @@ Use `SHOW INDEX` or `information_schema.STATISTICS` to inspect each key part. Th
 - Use `FLUSH TABLES WITH READ LOCK` with the global `RELOAD` or `FLUSH_TABLES` privilege. It commits pending work and holds a global read lock until `UNLOCK TABLES`, session reset or disconnect. Other sessions can read. On TCP, conflicting writers wait up to `lock_wait_timeout` seconds. Each holder must release its own lock.
 - `SET GLOBAL max_connections = DEFAULT` restores the compiled default. The server also tracks `sync_binlog`, `innodb_max_dirty_pages_pct`, `innodb_flush_log_at_trx_commit`, `binlog_expire_logs_seconds` and `character_set_server`. The storage settings support configuration tests without simulating physical disk flushes or automatic log expiration.
 - `@@replica_parallel_workers` and its deprecated alias `@@slave_parallel_workers` share a global setting with a default of 4. Changing this value does not start parallel replication threads.
-- Use `caching_sha2_password` for new accounts. The default MySQL 8.4 configuration and MyLiteDB both report error 1524 for `mysql_native_password`.
-- For schema discovery use `SHOW DATABASES LIKE 'app%'`, `SHOW CREATE TABLE` or query `information_schema.STATISTICS` for index order, nullability, expressions and comments. `information_schema.TABLES.DATA_LENGTH` estimates allocation from declared column widths and partition counts.
+- Use `caching_sha2_password` for new accounts. MyLiteDB follows the MySQL 8.4 default and returns error 1524 for `mysql_native_password`. For legacy test fixtures only, start a server or cluster with `{ version: "8.4", mysqlNativePassword: true }`. This enables `CREATE USER` and `ALTER USER` with `IDENTIFIED WITH mysql_native_password AS` followed by a quoted native password hash. Generate test credentials at runtime and keep hashes private. The setting is required again when reopening stored accounts. The legacy plugin is unavailable in newer profiles.
+- For schema discovery use `SHOW DATABASES LIKE 'reference%'`, `SHOW CREATE TABLE` or query `information_schema.STATISTICS` for index order, nullability, expressions and comments. In `information_schema.TABLES`, `DATA_LENGTH` and `INDEX_LENGTH` estimate allocation from declared widths, row counts and partition counts. InnoDB primary keys are included in data size. Views report NULL for both lengths.
 - Query `information_schema.PARTITIONS` for partition and subpartition expressions and boundary descriptions. An unpartitioned table has one row with NULL partition fields.
 - Use `NOW() - INTERVAL 5 SECOND` in a transaction age filter. The arithmetic operators support the same units as `DATE_ADD` and `DATE_SUB`.
 

@@ -16,6 +16,41 @@ impl Table {
             .map(|c| self.width(&c.kind).unwrap_or(0))
             .sum();
         let bytes = width.saturating_mul(self.rows.size() as u64);
+        self.allocated_bytes(bytes)
+    }
+
+    // InnoDB accounts for the clustered primary key in DATA_LENGTH.
+    // Estimate a separate tree for each secondary index, including its row locator.
+    pub(super) fn estimated_index_length(&self) -> i64 {
+        let clustered = self.engine() == "INNODB";
+        let width = |index: &super::Index| {
+            index
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(part, &field)| {
+                    self.key_part_width(field, index.prefixes.get(part).copied().flatten())
+                })
+                .sum::<u64>()
+        };
+        let locator = if clustered {
+            self.indexes.get("primary").map_or(6, width)
+        } else {
+            8
+        };
+        self.indexes
+            .iter()
+            .filter(|(key, _)| !clustered || key.as_str() != "primary")
+            .map(|(_, index)| {
+                let bytes = width(index)
+                    .saturating_add(locator)
+                    .saturating_mul(self.rows.size() as u64);
+                self.allocated_bytes(bytes)
+            })
+            .fold(0, i64::saturating_add)
+    }
+
+    fn allocated_bytes(&self, bytes: u64) -> i64 {
         let estimate = match self.engine().as_str() {
             "MYISAM" | "MEMORY" => bytes,
             _ => {
@@ -234,5 +269,60 @@ impl Table {
             ));
         }
         Ok(widths)
+    }
+}
+
+impl Table {
+    fn key_part_width(&self, i: usize, prefix: Option<usize>) -> u64 {
+        let kind = &self.columns[i].kind;
+        let binary = matches!(
+            kind,
+            Binary(_) | Varbinary(_) | Blob(_) | TinyBlob | MediumBlob | LongBlob
+        );
+        match prefix {
+            Some(n) => (n as u64).saturating_mul(if binary { 1 } else { self.charset_bytes() }),
+            None => self.width(kind).unwrap_or_default(),
+        }
+    }
+
+    // Only visible B-tree keys can satisfy the simple comparisons in EXPLAIN.
+    pub(crate) fn explain_keys(&self) -> impl Iterator<Item = (&str, bool, &[usize], Vec<u64>)> {
+        self.indexes.iter().filter_map(move |(name, index)| {
+            if index.fulltext
+                || index.expression.is_some()
+                || self.options.hidden_indexes.contains(name)
+            {
+                return None;
+            }
+            let lengths = index
+                .fields
+                .iter()
+                .zip(&index.prefixes)
+                .map(|(&i, prefix)| {
+                    let column = &self.columns[i];
+                    let width = self.key_part_width(i, *prefix);
+                    let variable = matches!(
+                        column.kind,
+                        Varchar(_)
+                            | Varbinary(_)
+                            | Text
+                            | TinyText
+                            | MediumText
+                            | LongText
+                            | Blob(_)
+                            | TinyBlob
+                            | MediumBlob
+                            | LongBlob
+                    );
+                    width + 2 * u64::from(variable) + u64::from(!column.required)
+                })
+                .collect();
+            let label = if name == "primary" {
+                "PRIMARY"
+            } else {
+                index.label.as_str()
+            };
+            Some((label, index.unique, index.fields.as_slice(), lengths))
+        })
     }
 }

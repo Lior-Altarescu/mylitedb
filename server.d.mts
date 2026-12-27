@@ -24,6 +24,8 @@ export interface ServerOptions extends NodeIdentity {
   binlogAccounts?: boolean;
   /** Reject expired logins from clients without password reset support. Defaults to true. */
   disconnectOnExpiredPassword?: boolean;
+  /** Allow legacy mysql_native_password hash imports for MySQL 8.4 tests only. Defaults to false. */
+  mysqlNativePassword?: boolean;
   /** Existing private directory for SET PERSIST records only. Standalone servers only. */
   persistedGlobalsDir?: string;
   /** Existing private directory for standalone snapshots, including accounts and import checkpoints. Initialization SQL runs on first creation. */

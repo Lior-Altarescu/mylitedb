@@ -639,7 +639,9 @@ impl Database {
                     .map_or_else(|| "Database".to_owned(), |p| format!("Database ({p})"));
                 let mut names = std::iter::once(schema::DEFAULT)
                     .chain(self.schemas.iter().map(String::as_str))
-                    .filter(|n| self.check_schema(n).is_ok())
+                    .filter(|n| {
+                        self.has_global_privilege("SHOW DATABASES") || self.check_schema(n).is_ok()
+                    })
                     .chain(["information_schema"])
                     .filter(|n| pattern.as_ref().is_none_or(|p| Self::identifier_like(n, p)))
                     .collect::<Vec<_>>();
@@ -1008,9 +1010,12 @@ impl Database {
                 ..
             } => {
                 for obj in names {
-                    let n = &self.table_key(&obj)?;
+                    let n = &self.resolve_table_key(&obj, if_exists)?;
                     if !self.tables.contains_key(n) || temporary && !self.temporary.contains(n) {
                         require(if_exists, "unknown table")?;
+                        let (schema, table) = schema::parts(n);
+                        self.warnings
+                            .push((1051, format!("Unknown table '{schema}.{table}'")));
                         continue;
                     }
                     if temporary {

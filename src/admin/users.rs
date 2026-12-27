@@ -61,19 +61,22 @@ impl State {
             if identified {
                 require(!drop_users, INVALID)?;
                 tail = &tail[1..];
-                let native = kw(tail, 0) == "WITH" && kw(tail, 1) == "MYSQL_NATIVE_PASSWORD";
+                let mut native = false;
                 if kw(tail, 0) == "WITH" {
+                    let plugin = atom(tail.get(1).ok_or(INVALID)?)?;
+                    native = plugin.eq_ignore_ascii_case("mysql_native_password");
                     if native && !self.native_password {
                         return Err("1524 HY000 Plugin 'mysql_native_password' is not loaded".into());
                     }
                     require(
-                        native || kw(tail, 1) == "CACHING_SHA2_PASSWORD",
+                        native || plugin.eq_ignore_ascii_case("caching_sha2_password"),
                         "1524 HY000 Plugin unavailable",
                     )?;
                     tail = &tail[2..]
                 }
+                let imported = native && kw(tail, 0) == "AS";
                 require(
-                    kw(tail, 0) == (if native { "AS" } else { "BY" }) && tail.len() >= 2,
+                    (imported || kw(tail, 0) == "BY") && tail.len() >= 2,
                     INVALID,
                 )?;
                 if native {
@@ -98,8 +101,13 @@ impl State {
                     require(!user.password_require_current.unwrap_or(inherited),
                             "3892 HY000 Current password needs to be specified in the REPLACE clause in order to change it.")?;
                 }
-                if native {
+                if imported {
                     user.set_native_hash(&password)?;
+                } else if native {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    user.set_native_password(&password);
+                    #[cfg(target_arch = "wasm32")]
+                    return Err(INVALID.into());
                 } else {
                     user.password(&password);
                 }

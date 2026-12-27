@@ -157,3 +157,25 @@ test("SHOW CREATE USER distinguishes quoted names and rejects malformed targets"
     await assert.rejects(server.query("SHOW CREATE USER "+suffix),{errno:1064});
   }
 },{executable}));
+
+test("global SHOW DATABASES reveals names without granting schema access", () =>
+  withServer(async server => {
+    await server.query("CREATE DATABASE `v8-k3`");
+    await server.query("CREATE TABLE `v8-k3`.`s2-w4` (`c4-r8` INT)");
+    await server.query("CREATE USER 'z7-j5'@'%'");
+    await assert.rejects(server.query("GRANT SHOW DATABASES ON `v8-k3`.* TO 'z7-j5'@'%'"), { errno: 1221 });
+    await server.query("GRANT SHOW DATABASES ON *.* TO 'z7-j5'@'%'");
+    const grants = await server.query("SHOW GRANTS FOR 'z7-j5'@'%'");
+    assert.ok(grants.some(row => Object.values(row)[0].includes("GRANT SHOW DATABASES ON *.*")));
+    const client = await server.connect({ user: "z7-j5", password: "", database: undefined });
+    try {
+      const visible = async () => (await client.query("SHOW DATABASES LIKE 'v8-k3'"))[0].length;
+      assert.equal(await visible(), 1);
+      await assert.rejects(client.query("USE `v8-k3`"), { errno: 1044 });
+      await assert.rejects(client.query("SELECT * FROM `v8-k3`.`s2-w4`"), { errno: 1142 });
+      await server.query("REVOKE SHOW DATABASES ON *.* FROM 'z7-j5'@'%'");
+      assert.equal(await visible(), 0);
+    } finally {
+      await client.end();
+    }
+  }, { executable }));

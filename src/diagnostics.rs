@@ -119,8 +119,10 @@ impl Database {
                 let level = if error(row) {
                     "Error"
                 } else if !self.has_error
-                    && (matches!(*code, 1449 | 1537 | 1544 | 1588 | 3083 | 3084 | 3162 | 3163)
-                        || (*code == 1305 && msg.starts_with("Event "))
+                    && (matches!(
+                        *code,
+                        1051 | 1449 | 1537 | 1544 | 1588 | 3083 | 3084 | 3162 | 3163
+                    ) || (*code == 1305 && msg.starts_with("Event "))
                         || (*code == 1292 && msg == DATE_TRUNCATION)
                         || (*code == 1265 && msg == DECIMAL_TRUNCATION))
                 {

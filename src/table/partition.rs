@@ -39,6 +39,21 @@ impl<'a> Cursor<'a> {
         self.0 = &self.0[end + 1..];
         Ok(inside)
     }
+    fn algorithm(&mut self) -> Result<()> {
+        if self.eat("ALGORITHM") {
+            self.consume(Token::Eq);
+            require(self.take()?.to_string() == "2", "unsupported KEY algorithm")?;
+        }
+        Ok(())
+    }
+    fn fields(&mut self, t: &Table, multiple: bool) -> Result<Vec<usize>> {
+        let mut fields = vec![field(t, self.take()?)?];
+        while multiple && self.consume(Token::Comma) {
+            fields.push(field(t, self.take()?)?);
+        }
+        require(self.0.is_empty(), "unsupported partition expression")?;
+        Ok(fields)
+    }
     fn count(&mut self) -> Result<usize> {
         let n = self
             .take()?
@@ -118,13 +133,71 @@ struct Part {
     bound: Bound,
     subs: Vec<String>,
 }
+enum KeyType {
+    Integer(usize),
+    String,
+}
+impl KeyType {
+    fn parse_all(t: &Table, fields: &[usize]) -> Result<Vec<Self>> {
+        fields
+            .iter()
+            .map(|&i| Self::parse(&t.columns[i].kind))
+            .collect()
+    }
+    fn parse(kind: &DataType) -> Result<Self> {
+        use DataType::*;
+        Ok(match kind {
+            Int(_) | Integer(_) | UnsignedInt(_) | UnsignedInteger(_) => Self::Integer(4),
+            BigInt(_) | UnsignedBigInt(_) => Self::Integer(8),
+            MediumInt(_) | UnsignedMediumInt(_) => Self::Integer(3),
+            SmallInt(_) | UnsignedSmallInt(_) => Self::Integer(2),
+            TinyInt(_) | UnsignedTinyInt(_) | Bool | Boolean => Self::Integer(1),
+            Char(_) | Varchar(_) => Self::String,
+            _ => return Err("unsupported KEY partition type".into()),
+        })
+    }
+}
+
+// KEY ALGORITHM=2 mixes little-endian integer bytes. For character columns
+// use the engine's comparison key so values equal under the collation co-route.
+fn key_hash(row: &Row, fields: &[usize], types: &[KeyType]) -> Result<u64> {
+    let (mut nr, mut step) = (1u64, 4u64);
+    for (&i, kind) in fields.iter().zip(types) {
+        let integer;
+        let bytes = match (&row[i], kind) {
+            (Num(n), KeyType::Integer(width)) => {
+                integer = n.to_le_bytes();
+                &integer[..*width]
+            }
+            (Unsigned(n), KeyType::Integer(width)) => {
+                integer = n.to_le_bytes();
+                &integer[..*width]
+            }
+            (Collated(v), KeyType::String) => v.comparison_key().as_bytes(),
+            (Null, _) => {
+                nr ^= (nr << 1) | 1;
+                continue;
+            }
+            _ => return Err("invalid KEY partition value".into()),
+        };
+        for &byte in bytes {
+            nr ^= ((nr & 63) + step)
+                .wrapping_mul(byte as u64)
+                .wrapping_add(nr << 8);
+            step += 3;
+        }
+    }
+    Ok(nr as u32 as u64)
+}
+
 pub(super) struct Scheme {
     fields: Vec<usize>,
     method: String,
     year: bool,
     implicit_key: bool,
-    key_widths: Vec<usize>,
-    sub: Option<usize>,
+    key_types: Vec<KeyType>,
+    sub_key: Vec<KeyType>,
+    sub: Vec<usize>,
     parts: Vec<Part>,
 }
 impl Scheme {
@@ -143,9 +216,8 @@ impl Scheme {
             "unknown partition method",
         )?;
         let columns = !hash && p.eat("COLUMNS");
-        if method == "KEY" && p.eat("ALGORITHM") {
-            p.consume(Token::Eq);
-            require(p.take()?.to_string() == "2", "unsupported KEY algorithm")?;
+        if method == "KEY" {
+            p.algorithm()?;
         }
         let mut args = Cursor(p.group()?);
         let year = method == "RANGE" && !columns && args.eat("YEAR");
@@ -168,15 +240,7 @@ impl Scheme {
             require(args.0.is_empty(), "unsupported year expression")?;
             vec![field(t, v)?]
         } else {
-            let mut fields = vec![field(t, args.take()?)?];
-            while args.consume(Token::Comma) {
-                fields.push(field(t, args.take()?)?);
-            }
-            require(
-                args.0.is_empty() && (fields.len() == 1 || columns || method == "KEY"),
-                "unsupported partition expression",
-            )?;
-            fields
+            args.fields(t, columns || method == "KEY")?
         };
         if !columns && !year && method != "KEY" {
             require(
@@ -189,17 +253,20 @@ impl Scheme {
         } else {
             None
         };
-        let mut sub = None;
+        let mut sub = vec![];
+        let mut sub_key = vec![];
         let mut subcount = 0;
         if p.eat("SUBPARTITION") {
-            require(
-                !hash && p.eat("BY") && p.eat("HASH"),
-                "unsupported subpartitioning",
-            )?;
-            let [n] = p.group()? else {
-                return Err("invalid subpartition key".into());
-            };
-            sub = Some(field(t, n)?);
+            require(!hash && p.eat("BY"), "unsupported subpartitioning")?;
+            let is_key = p.eat("KEY");
+            require(is_key || p.eat("HASH"), "unsupported subpartitioning")?;
+            if is_key {
+                p.algorithm()?;
+            }
+            sub = Cursor(p.group()?).fields(t, is_key)?;
+            if is_key {
+                sub_key = KeyType::parse_all(t, &sub)?;
+            }
             subcount = if p.eat("SUBPARTITIONS") {
                 p.count()?
             } else {
@@ -288,7 +355,7 @@ impl Scheme {
                     list.take()?;
                 }
                 let mut subs = vec![];
-                if sub.is_some() {
+                if !sub.is_empty() {
                     if list.0.first() == Some(&Token::LParen) {
                         let mut items = Cursor(list.group()?);
                         loop {
@@ -325,29 +392,14 @@ impl Scheme {
             method,
             if columns { " COLUMNS" } else { "" }
         );
-        let key_widths = if method.ends_with("KEY") {
-            fields
-                .iter()
-                .map(|&i| match t.columns[i].kind {
-                    DataType::Int(_)
-                    | DataType::Integer(_)
-                    | DataType::UnsignedInt(_)
-                    | DataType::UnsignedInteger(_) => Ok(4),
-                    DataType::BigInt(_) | DataType::UnsignedBigInt(_) => Ok(8),
-                    DataType::MediumInt(_) | DataType::UnsignedMediumInt(_) => Ok(3),
-                    DataType::SmallInt(_) | DataType::UnsignedSmallInt(_) => Ok(2),
-                    DataType::TinyInt(_)
-                    | DataType::UnsignedTinyInt(_)
-                    | DataType::Bool
-                    | DataType::Boolean => Ok(1),
-                    _ => Err("KEY partitioning supports integer keys only".to_string()),
-                })
-                .collect::<Result<Vec<_>>>()?
+        let key_types = if method.ends_with("KEY") {
+            KeyType::parse_all(t, &fields)?
         } else {
             vec![]
         };
         Ok(Self {
-            key_widths,
+            key_types,
+            sub_key,
             fields,
             method,
             year,
@@ -374,28 +426,7 @@ impl Scheme {
         };
         let index = if matches!(self.parts[0].bound, Bound::Hash) {
             let hash = if self.method.ends_with("KEY") {
-                // KEY ALGORITHM=2 mixes the little-endian bytes of integer fields.
-                let (mut nr, mut step) = (1u64, 4u64);
-                for (v, &width) in key.iter().zip(&self.key_widths) {
-                    match v {
-                        Num(_) | Unsigned(_) => {
-                            let bytes = match v {
-                                Num(n) => n.to_le_bytes(),
-                                Unsigned(n) => n.to_le_bytes(),
-                                _ => unreachable!(),
-                            };
-                            for &byte in &bytes[..width] {
-                                nr ^= ((nr & 63) + step)
-                                    .wrapping_mul(byte as u64)
-                                    .wrapping_add(nr << 8);
-                                step += 3;
-                            }
-                        }
-                        Null => nr ^= (nr << 1) | 1,
-                        _ => return Err("integer key required".into()),
-                    }
-                }
-                nr as u32 as u64
+                key_hash(row, &self.fields, &self.key_types)?
             } else {
                 number(&key[0])?
             };
@@ -422,8 +453,13 @@ impl Scheme {
                 })
                 .ok_or("1526 HY000 no partition for value")? as u64
         } as usize;
-        let sub = if let Some(i) = self.sub {
-            (number(&row[i])? % self.parts[index].subs.len() as u64) as usize
+        let sub = if let Some(&i) = self.sub.first() {
+            let hash = if self.sub_key.is_empty() {
+                number(&row[i])?
+            } else {
+                key_hash(row, &self.sub, &self.sub_key)?
+            };
+            (hash % self.parts[index].subs.len() as u64) as usize
         } else {
             0
         };
@@ -478,14 +514,9 @@ impl Table {
             return;
         };
         let column = |i: usize| Ident::with_quote('`', &self.columns[i].name).to_string();
-        // KEY() routes by the inferred unique key but has no explicit expression.
-        let expression = if s.implicit_key {
-            Null
-        } else if s.year {
-            Text(format!("year({})", column(s.fields[0])))
-        } else {
+        let columns = |fields: &[usize]| {
             Text(
-                s.fields
+                fields
                     .iter()
                     .copied()
                     .map(column)
@@ -493,11 +524,24 @@ impl Table {
                     .join(","),
             )
         };
-        let sub_expression = s.sub.map_or(Null, |i| Text(column(i)));
+        // KEY() routes by the inferred unique key but has no explicit expression.
+        let expression = if s.implicit_key {
+            Null
+        } else if s.year {
+            Text(format!("year({})", column(s.fields[0])))
+        } else {
+            columns(&s.fields)
+        };
+        let sub_expression = if s.sub.is_empty() {
+            Null
+        } else {
+            columns(&s.sub)
+        };
         for (i, p) in s.parts.iter().enumerate() {
             for j in 0..p.subs.len().max(1) {
                 let (sub, method, order) = if let Some(n) = p.subs.get(j) {
-                    (Text(n.clone()), Text("HASH".into()), Num(j as i64 + 1))
+                    let method = if !s.sub_key.is_empty() { "KEY" } else { "HASH" };
+                    (Text(n.clone()), Text(method.into()), Num(j as i64 + 1))
                 } else {
                     (Null, Null, Null)
                 };

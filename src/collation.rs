@@ -42,6 +42,9 @@ pub(crate) struct Label {
     key: String,
 }
 impl Label {
+    pub(crate) fn comparison_key(&self) -> &str {
+        &self.key
+    }
     fn refresh_key(&mut self) {
         if let Some(key) =
             single_byte::key(&self.raw, &self.collation, self.encoded.as_deref(), true)

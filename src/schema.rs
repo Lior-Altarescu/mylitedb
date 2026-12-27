@@ -125,6 +125,13 @@ impl Database {
         self.selected.as_deref().unwrap_or(DEFAULT)
     }
     pub(super) fn table_key(&self, n: &ObjectName) -> Result<String> {
+        self.resolve_table_key(n, false)
+    }
+    pub(super) fn resolve_table_key(
+        &self,
+        n: &ObjectName,
+        allow_missing_schema: bool,
+    ) -> Result<String> {
         let name = table_name(n)?;
         let schema = if n.0.len() == 2 {
             &n.0[0].value
@@ -133,7 +140,9 @@ impl Database {
         };
         require(!schema.is_empty(), "1046 3D000 No database selected")?;
         require(
-            schema == DEFAULT || self.schemas.contains(schema),
+            schema == DEFAULT
+                || self.schemas.contains(schema)
+                || (allow_missing_schema && !schema.contains('\0') && schema.chars().count() <= 64),
             "1049 42000 Unknown database",
         )?;
         require(

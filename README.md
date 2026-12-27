@@ -16,6 +16,7 @@ If you only need SQL, run the same Rust engine inside Node.js or a browser with 
 
 **Testing the latest changes?** [Download a build from `main`](#contributing). The install commands below use the published npm release.
 
+- **RC21** adds global `SHOW DATABASES` grants, Note 1051 for missing targets in `DROP TABLE IF EXISTS`, and `KEY` subpartitions on stored generated strings. The opt-in MySQL 8.4 native password setting now supports the legacy `mysql` Node.js driver.
 - **RC20** lets tests clear a single server’s log with `TRUNCATE TABLE mysql.general_log` while keeping the current logging setting.
 - **RC19** adds an opt-in [general query log](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#general-query-log). Start a test server with `{ generalLog: true }` to inspect SQL by connection or account through `mysql.general_log`.
 - **RC18** resolves `DATABASE()` in metadata filters on each execution, including after `USE`. Tables created with `ROW_FORMAT=DYNAMIC` can keep that setting through primary key changes. Readers can inspect permitted columns with `SHOW COLUMNS` and `SHOW FULL COLUMNS`.
@@ -265,7 +266,7 @@ Include the smallest SQL example that reproduces the issue, the MySQL version, a
 The npm package includes native servers. For a Git checkout, build the server locally with Rust before running the server suite. Rebuild after changing the engine or switching revisions.
 
 ```sh
-npm install --no-save mysql2
+npm install --no-save --package-lock=false
 npm test
 npm run build:server
 npm run test:server

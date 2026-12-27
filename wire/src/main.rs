@@ -70,6 +70,7 @@ struct Client {
     query_attributes: bool,
     deprecate_eof: bool,
     handles_expired: bool,
+    legacy_auth: bool,
     connect_attrs: bool,
     pending_attrs: Vec<(String, String)>,
 }
@@ -142,25 +143,27 @@ impl Client {
             }
             let tcp = cluster.0[self.node].port != 0;
             if tcp {
-                // MySQL 8.4 requires plugin negotiation even for older protocol 4.1 clients.
                 const CLIENT_PLUGIN_AUTH: u64 = 1 << 19;
-                if flags & CLIENT_PLUGIN_AUTH == 0 {
-                    return Err("1251 08004 Client does not support authentication protocol requested by server; consider upgrading MySQL client".into());
+                self.legacy_auth = flags & CLIENT_PLUGIN_AUTH == 0;
+                if self.legacy_auth {
+                    // Protocol 4.1 clients cannot negotiate an auth switch.
+                    self.db.login_legacy(name, &self.salt, password)?;
+                } else {
+                    if size == 20 || self.db.uses_native_password(name) {
+                        return Ok(self.switch_auth(name, schema, charset));
+                    }
+                    if size != 0 && password != [0] && self.db.encrypted_transport() {
+                        return Ok(self.request_full_auth(name, schema, charset));
+                    }
+                    self.db.login(name, &self.salt, password)?;
                 }
-                if size == 20 || self.db.uses_native_password(name) {
-                    return Ok(self.switch_auth(name, schema, charset));
-                }
-                if size != 0 && password != [0] && self.db.encrypted_transport() {
-                    return Ok(self.request_full_auth(name, schema, charset));
-                }
-                self.db.login(name, &self.salt, password)?;
             } else if !password.is_empty() && password != [0] {
                 return Err("1045 28000 Test socket accepts no password".into());
             }
             self.use_schema(schema)?;
             self.ready = true;
             let mut packets = vec![];
-            if tcp && size > 0 && password != [0] {
+            if tcp && !self.legacy_auth && size > 0 && password != [0] {
                 packets.push(vec![1, 3])
             }
             packets.push(ok(0, 0, self.status()));
@@ -285,10 +288,12 @@ impl Client {
                 let schema = input.string0()?;
                 let charset = input.number(2)? as u8;
                 if self.connect_attrs {
-                    input.string0()?;
+                    if !self.legacy_auth {
+                        input.string0()?;
+                    }
                     self.pending_attrs = input.connection_attributes()?;
                 }
-                if size > 0 {
+                if size > 0 && !self.legacy_auth {
                     self.salt = new_salt().ok_or("1105 HY000 Could not create login challenge")?;
                     return Ok(self.switch_auth(name, schema, charset));
                 }
@@ -602,7 +607,9 @@ impl Client {
         next.copy_tls_status(&self.db);
         next.set_connect_attrs(std::mem::take(&mut self.pending_attrs));
         next.set_connection_id(self.db.session_identifier());
-        if full {
+        if self.legacy_auth {
+            next.login_legacy(name, &self.salt, response)?;
+        } else if full {
             next.login_over_tls(name, response)?;
         } else {
             next.login(name, &self.salt, response)?;
@@ -616,7 +623,8 @@ impl Client {
         self.statements.clear();
         self.registration = None;
         let mut packets = vec![];
-        if !full && !response.is_empty() && !self.db.uses_native_password(name) {
+        if !self.legacy_auth && !full && !response.is_empty() && !self.db.uses_native_password(name)
+        {
             packets.push(vec![1, 3]);
         }
         packets.push(ok(0, 0, self.status()));
@@ -903,7 +911,6 @@ fn add_nodes(
         return Err(io::Error::other("Invalid server settings"));
     }
     let mut seed = Database::for_version(get("version")?).map_err(io::Error::other)?;
-    seed.configure_server(user, password, 0, 1);
     if let Some(value) = config.get("generalLog") {
         seed.configure_general_log(
             value.as_bool().ok_or_else(|| io::Error::other("Invalid generalLog"))?,
@@ -914,6 +921,7 @@ fn add_nodes(
             seed.enable_native_password().map_err(io::Error::other)?;
         }
     }
+    seed.configure_server(user, password, 0, 1);
     if let Some(value) = config.get("disconnectOnExpiredPassword") {
         let enabled = value.as_bool().ok_or_else(|| io::Error::other("Invalid disconnectOnExpiredPassword"))?;
         seed.configure_expired_disconnect(enabled);
@@ -1240,6 +1248,7 @@ fn main() -> io::Result<()> {
                         query_attributes: false,
                         deprecate_eof: false,
                         handles_expired: false,
+                        legacy_auth: false,
                         connect_attrs: false,
                         pending_attrs: Vec::new(),
                     },

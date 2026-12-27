@@ -1,6 +1,6 @@
 {
   "name": "mylitedb",
-  "version": "0.1.0-rc.20",
+  "version": "0.1.0-rc.21",
   "license": "MIT",
   "description": "In-memory Rust database for testing a subset of MySQL SQL in Node and browsers",
   "exports": {
@@ -31,7 +31,7 @@
     "test:differential": "bash differential/run.sh",
     "test:replication": "node cluster-live.mjs",
     "bench:server": "node server-bench.mjs",
-    "test:server": "node --test role-management.test.mjs single-byte.test.mjs set-operations.test.mjs server-integration.test.mjs kill.test.mjs connection-limits.test.mjs replication.test.mjs binlog.test.mjs packet-fragmentation.test.mjs change-user.test.mjs compression.test.mjs long-data.test.mjs cursor.test.mjs tls.test.mjs classic-commands.test.mjs query-attributes.test.mjs connect-attributes.test.mjs binary-values.test.mjs local-infile.test.mjs",
+    "test:server": "node --test legacy-auth.test.mjs role-management.test.mjs single-byte.test.mjs set-operations.test.mjs server-integration.test.mjs kill.test.mjs connection-limits.test.mjs replication.test.mjs binlog.test.mjs packet-fragmentation.test.mjs change-user.test.mjs compression.test.mjs long-data.test.mjs cursor.test.mjs tls.test.mjs classic-commands.test.mjs query-attributes.test.mjs connect-attributes.test.mjs binary-values.test.mjs local-infile.test.mjs",
     "bench": "node bench.mjs"
   },
   "files": [
@@ -89,6 +89,10 @@
     "registry": "https://registry.npmjs.org/"
   },
   "types": "./index.d.mts",
+  "devDependencies": {
+    "mysql": "2.18.1",
+    "mysql2": "3.27.0"
+  },
   "peerDependencies": {
     "mysql2": "^3.0.0"
   },

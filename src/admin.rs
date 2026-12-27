@@ -136,6 +136,8 @@ struct User {
     roles: BTreeMap<Account, bool>,
     defaults: BTreeSet<Account>,
     native: bool,
+    // Opt-in verifier for the configured startup login only. Never persisted.
+    bootstrap_native: Option<[u8; 20]>,
     verifier: Option<[u8; 32]>,
     metadata: Option<Value>,
     locked: bool,
@@ -162,6 +164,7 @@ impl User {
         self.password_changed = expiration::now();
         self.password_expired = false;
         self.native = false;
+        self.bootstrap_native = None;
         self.verifier = Self::password_verifier(p);
     }
     fn password_verifier(p: &str) -> Option<[u8; 32]> {
@@ -956,7 +959,9 @@ impl Database {
                             .keys()
                             .any(|(_, key)| schema::parts(key).0 == n)
                         || u.grants.iter().any(|((d, _), p)| {
-                            (d == "*" || d == n) && p.iter().any(|p| p != "USAGE")
+                            (d == "*" || d == n)
+                                && p.iter()
+                                    .any(|p| !matches!(p.as_str(), "USAGE" | "SHOW DATABASES"))
                         })
                 }),
                 "1044 42000 Access denied for database",
@@ -1683,6 +1688,7 @@ impl Database {
                             | "CREATE ROUTINE"
                             | "ALTER ROUTINE"
                             | "PROCESS"
+                            | "SHOW DATABASES"
                             | "REPLICATION SLAVE"
                             | "REPLICATION CLIENT"
                             | "BINLOG_ADMIN"
@@ -1734,6 +1740,7 @@ impl Database {
                         | "FLUSH_TABLES"
                         | "RELOAD"
                         | "REPLICATION CLIENT"
+                        | "SHOW DATABASES"
                         | "REPLICATION SLAVE"
                 ) {
                     require(
@@ -3235,6 +3242,9 @@ impl Database {
             .insert("ALL PRIVILEGES".into());
         let mut s = self.server.state.borrow_mut();
         s.users.clear();
+        if s.native_password {
+            u.bootstrap_native = Some(User::native_verifier(password));
+        }
         s.users.insert((user.into(), "localhost".into()), u);
         s.vars.insert(
             "server_uuid".into(),
@@ -3252,22 +3262,37 @@ impl Database {
         !self.server.activity.borrow().tls_cipher.is_empty()
     }
     pub fn login(&mut self, name: &str, salt: &[u8], response: &[u8]) -> Result<()> {
-        self.authenticate(name, Some(salt), response)
+        self.authenticate(name, Some(salt), response, false)
+    }
+    pub fn login_legacy(&mut self, name: &str, salt: &[u8], response: &[u8]) -> Result<()> {
+        let state = self.server.state.borrow();
+        require(
+            state.native_password && state.login_user(name).is_some_and(|(_, u)| u.native || u.bootstrap_native.is_some()),
+            "1251 08004 Client does not support authentication protocol requested by server; consider upgrading MySQL client",
+        )?;
+        drop(state);
+        self.authenticate(name, Some(salt), response, true)
     }
     pub fn login_over_tls(&mut self, name: &str, packet: &[u8]) -> Result<()> {
         require(self.encrypted_transport(), "3159 HY000 TLS required")?;
         let password = packet
             .strip_suffix(&[0])
             .ok_or("1045 28000 Access denied")?;
-        self.authenticate(name, None, password)
+        self.authenticate(name, None, password, false)
     }
-    fn authenticate(&mut self, name: &str, salt: Option<&[u8]>, response: &[u8]) -> Result<()> {
+    fn authenticate(
+        &mut self,
+        name: &str,
+        salt: Option<&[u8]>,
+        response: &[u8],
+        legacy: bool,
+    ) -> Result<()> {
         use subtle::ConstantTimeEq;
         let mut s = self.server.state.borrow_mut();
         let denied = "1045 28000 Access denied";
         let enabled = s.native_password;
         let key = s.login_account(name, |u| {
-            if u.native {
+            if legacy || u.native {
                 return require(enabled && u.verify_native(salt, response), denied);
             }
             if let Some(hash) = u.verifier {

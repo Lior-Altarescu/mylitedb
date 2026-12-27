@@ -2,6 +2,32 @@ use mylite::Database;
 use serde_json::json;
 
 #[test]
+fn conditional_drop_reports_missing_schema_as_unknown_table() {
+    let mut db = Database::new();
+    assert!(db
+        .execute("DROP TABLE `n3-v8`.`x5-k2`", &[])
+        .unwrap_err()
+        .starts_with("1049"));
+    db.execute("CREATE DATABASE `q7-j9`", &[]).unwrap();
+    db.execute("CREATE TABLE `q7-j9`.`x5-k2` (`u2-p6` INT)", &[])
+        .unwrap();
+    db.execute(
+        "DROP TABLE IF EXISTS `n3-v8`.`x5-k2`, `q7-j9`.`x5-k2`, `q7-j9`.`b4-t1`",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(db.warning_count(), 2);
+    assert_eq!(
+        db.execute("SHOW WARNINGS", &[]).unwrap()["rows"],
+        json!([
+            {"Level":"Note","Code":1051,"Message":"Unknown table 'n3-v8.x5-k2'"},
+            {"Level":"Note","Code":1051,"Message":"Unknown table 'q7-j9.b4-t1'"}
+        ])
+    );
+    assert!(db.execute("SELECT * FROM `q7-j9`.`x5-k2`", &[]).is_err());
+}
+
+#[test]
 fn missing_keys_wait_until_owner_releases_range() {
     let mut a = Database::new();
     a.execute("CREATE TABLE jobs(id INT PRIMARY KEY)", &[])

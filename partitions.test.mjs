@@ -62,3 +62,70 @@ for (const version of ["8.4", "9.7", "26.7", "26.10"]) {
     "negative probes passed",
   );
 }
+
+{
+  const db = new MyLiteDB();
+  db.query(`CREATE TABLE \`q7-v3\` (
+    \`h4-2\` INT, \`a3-z\` JSON,
+    \`d8-k\` VARCHAR(36) GENERATED ALWAYS AS (\`a3-z\` ->> '$.v') STORED
+  ) PARTITION BY RANGE (\`h4-2\`)
+    SUBPARTITION BY KEY (\`d8-k\`) SUBPARTITIONS 2 (
+      PARTITION \`p2-r\` VALUES LESS THAN (10),
+      PARTITION \`p5-r\` VALUES LESS THAN MAXVALUE
+    )`);
+  const ddl = db.query("SHOW CREATE TABLE `q7-v3`").rows[0]["Create Table"];
+  assert.match(ddl, /SUBPARTITION BY KEY\s*\(\s*`d8-k`\s*\) SUBPARTITIONS 2/i);
+  db.query("DROP TABLE `q7-v3`");
+  db.query(ddl);
+  const leaves = ["p2-rsp0", "p2-rsp1", "p5-rsp0", "p5-rsp1"];
+  assert.deepEqual(
+    db.query(
+      `SELECT subpartition_name, subpartition_method, subpartition_expression
+       FROM information_schema.partitions WHERE table_name = 'q7-v3'
+       ORDER BY partition_ordinal_position, subpartition_ordinal_position`,
+      [],
+      { rowMode: "array" },
+    ).rows,
+    leaves.map((name) => [name, "KEY", "`d8-k`"]),
+  );
+  db.query(`INSERT INTO \`q7-v3\` (\`h4-2\`, \`a3-z\`) VALUES
+    (1, '{"v":"a"}'), (2, '{"v":"A"}'), (3, '{"v":"b"}'), (11, '{}')`);
+  const contents = () =>
+    leaves.map((leaf) =>
+      db.query(
+        `SELECT \`d8-k\` FROM \`q7-v3\` PARTITION (\`${leaf}\`) ORDER BY \`h4-2\``,
+        [],
+        { rowMode: "array" },
+      ).rows.flat(),
+    );
+  const before = contents();
+  const a = before.findIndex((values) => values.includes("a"));
+  assert.ok(a === 0 || a === 1);
+  assert.deepEqual(before[a], ["a", "A"]);
+  assert.deepEqual(before[1 - a], ["b"]);
+  assert.deepEqual(before.slice(2).flat(), [null]);
+  db.query(`UPDATE \`q7-v3\` SET \`a3-z\` = '{"v":"b"}' WHERE \`h4-2\` = 11`);
+  const after = contents();
+  assert.deepEqual(after.slice(0, 2), before.slice(0, 2));
+  assert.deepEqual(after[2 + a], []);
+  assert.deepEqual(after[3 - a], ["b"]);
+
+  db.query("DROP TABLE `q7-v3`");
+  const composite = ddl.replace(
+    /SUBPARTITION BY KEY\s*\(\s*`d8-k`\s*\)/i,
+    "SUBPARTITION BY KEY ALGORITHM=2 (`d8-k`, `h4-2`)",
+  );
+  db.query(composite);
+  assert.deepEqual(
+    db.query(
+      "SELECT DISTINCT subpartition_expression FROM information_schema.partitions WHERE table_name='q7-v3'",
+      [],
+      { rowMode: "array" },
+    ).rows,
+    [["`d8-k`,`h4-2`"]],
+  );
+  db.query(`INSERT INTO \`q7-v3\` (\`h4-2\`, \`a3-z\`) VALUES
+    (1, '{"v":"a"}'), (2, '{"v":"a"}')`);
+  assert.deepEqual(contents(), [["a"], ["a"], [], []]);
+  db.close();
+}

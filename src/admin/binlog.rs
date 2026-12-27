@@ -44,6 +44,15 @@ pub(crate) fn statement(t: &[Token], current_schema: &str) -> Option<String> {
             rest = after_account;
             if kw(rest, 0) == "IDENTIFIED" {
                 let by = if kw(rest, 1) == "WITH" { 3 } else { 1 };
+                // Native credentials have no caching_sha2 representation and
+                // must not be copied into a query event.
+                if by == 3
+                    && atom(rest.get(2)?)
+                        .ok()?
+                        .eq_ignore_ascii_case("mysql_native_password")
+                {
+                    return None;
+                }
                 if kw(rest, by) != "BY" {
                     return None;
                 }

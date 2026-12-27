@@ -42,34 +42,38 @@ impl Database {
     }
     pub(crate) fn set_mode(&mut self, value: &[Expr]) -> Result<()> {
         let mode = match value {
-            [Expr::Value(Literal::SingleQuotedString(s))] => {
-                let requested = s.to_ascii_uppercase();
-                let modes: Vec<_> = requested.split(',').filter(|x| !x.is_empty()).collect();
-                if requested == DEFAULT_MODE {
-                    None
-                } else {
-                    require(
-                        modes
-                            .iter()
-                            .all(|m| SQL_MODES.iter().any(|(name, _)| name == m)),
-                        "1231 42000 Variable 'sql_mode' can't be set to the requested value",
-                    )?;
-                    Some(
-                        SQL_MODES
-                            .iter()
-                            .map(|&(name, _)| name)
-                            .filter(|m| modes.contains(m))
-                            .collect::<Vec<_>>()
-                            .join(","),
-                    )
-                }
-            }
+            [Expr::Value(Literal::SingleQuotedString(s))] => Self::validate_mode(s)?,
             [Expr::Identifier(i)] if i.value.eq_ignore_ascii_case("default") => None,
             _ => return Err("unsupported sql_mode".into()),
         };
+        self.apply_mode(mode);
+        Ok(())
+    }
+    pub(crate) fn validate_mode(s: &str) -> Result<Option<String>> {
+        let requested = s.to_ascii_uppercase();
+        let modes: Vec<_> = requested.split(',').filter(|x| !x.is_empty()).collect();
+        if requested == DEFAULT_MODE {
+            Ok(None)
+        } else {
+            require(
+                modes
+                    .iter()
+                    .all(|m| SQL_MODES.iter().any(|(name, _)| name == m)),
+                "1231 42000 Variable 'sql_mode' can't be set to the requested value",
+            )?;
+            Ok(Some(
+                SQL_MODES
+                    .iter()
+                    .map(|&(name, _)| name)
+                    .filter(|m| modes.contains(m))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ))
+        }
+    }
+    pub(crate) fn apply_mode(&mut self, mode: Option<String>) {
         self.relaxed = mode.as_ref().is_some_and(|m| !m.contains("STRICT_"));
         self.mode = mode;
-        Ok(())
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn replication_diagnostics(&mut self, note: impl IntoIterator<Item = (u16, String)>) {

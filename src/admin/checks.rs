@@ -13,6 +13,8 @@ pub(crate) fn target(lhs: &[Token]) -> Option<&'static str> {
     };
     match key.strip_prefix("@@").unwrap_or(&key) {
         "FOREIGN_KEY_CHECKS" => Some("foreign_key_checks"),
+        "DEFAULT_STORAGE_ENGINE" => Some("default_storage_engine"),
+        "SQL_MODE" => Some("sql_mode"),
         "UNIQUE_CHECKS" => Some("unique_checks"),
         _ => None,
     }
@@ -31,7 +33,27 @@ impl Database {
         matches!(self.server.variable(name), Some(Num(0)))
     }
 
+    fn text_setting(&self, name: &str, value: &Token) -> Result<Option<String>> {
+        let key = word(value);
+        if key == "DEFAULT" {
+            return Ok(None);
+        }
+        let cell = if key.starts_with("@@") {
+            self.checked_variable(&key)?
+        } else if key.starts_with('@') {
+            self.cache.user_value(&key.to_ascii_lowercase())?
+        } else {
+            return atom(value).map(Some);
+        };
+        match cell {
+            Text(s) => Ok(Some(s)),
+            _ => Err(format!("1231 42000 Invalid value for '{name}'")),
+        }
+    }
+
     pub(super) fn set_checks(&mut self, t: &[Token]) -> Result<Value> {
+        let mut engine = self.default_storage_engine;
+        let mut mode = None;
         let mut saved = vec![];
         let mut foreign = self.foreign_checks_disabled;
         let mut unique = self.unique_checks_disabled;
@@ -51,6 +73,23 @@ impl Database {
                 _ => return Err(INVALID.into()),
             };
             if let Some(name) = target(lhs) {
+                if name == "sql_mode" {
+                    mode = Some(match self.text_setting(name, value)? {
+                        None => None,
+                        Some(s) => Self::validate_mode(&s)?,
+                    });
+                    continue;
+                }
+                if name == "default_storage_engine" {
+                    engine = match self.text_setting(name, value)? {
+                        None => None,
+                        Some(s) if s.eq_ignore_ascii_case("InnoDB") => None,
+                        Some(s) if s.eq_ignore_ascii_case("MyISAM") => Some("MyISAM"),
+                        Some(s) if s.eq_ignore_ascii_case("MEMORY") => Some("MEMORY"),
+                        Some(s) => return Err(format!("1286 42000 Unknown storage engine '{s}'")),
+                    };
+                    continue;
+                }
                 // Explicit DEFAULT uses the inverse of the global bit on
                 // all tested releases. Fresh connections inherit it directly.
                 let disabled =
@@ -65,7 +104,11 @@ impl Database {
                     return Err(INVALID.into());
                 };
                 let name = word(var).to_ascii_lowercase();
-                require(name.starts_with('@') && !name.starts_with("@@"), INVALID)?;
+                require(!name.is_empty(), INVALID)?;
+                require(
+                    name.starts_with('@') && !name.starts_with("@@"),
+                    "1193 HY000 Unknown system variable",
+                )?;
                 let cell = match value {
                     Token::Word(_) if word(value).starts_with("@@") => {
                         self.checked_variable(&word(value))?
@@ -82,6 +125,10 @@ impl Database {
         }
         for (name, v) in saved {
             self.cache.set_user_value(name, v)
+        }
+        self.default_storage_engine = engine;
+        if let Some(mode) = mode {
+            self.apply_mode(mode);
         }
         self.foreign_checks_disabled = foreign;
         self.unique_checks_disabled = unique;

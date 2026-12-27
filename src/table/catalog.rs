@@ -1946,6 +1946,14 @@ impl Database {
             }
         }
         Some(match name.as_str() {
+            "default_storage_engine" => {
+                let engine = if key.eq_ignore_ascii_case("@@global.default_storage_engine") {
+                    "InnoDB"
+                } else {
+                    self.default_storage_engine.unwrap_or("InnoDB")
+                };
+                Text(engine.into())
+            }
             "hostname" => Text("localhost".into()),
             "socket" => Text(self.socket.clone().unwrap_or_default()),
             "lower_case_table_names" => Num(0),

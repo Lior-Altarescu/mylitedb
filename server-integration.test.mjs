@@ -1985,6 +1985,26 @@ test("foreign key checks are session-local during a shared import", () =>
     }
   }));
 
+test("migration SET statements are atomic and isolated across connections", () =>
+  withServer(async server => {
+    const a = await server.connect();
+    const b = await server.connect();
+    try {
+      const state = async c => (await c.query(
+        "SELECT @@default_storage_engine AS e, @@foreign_key_checks AS f, @@sql_mode AS m"
+      ))[0][0];
+      const initial = await state(b);
+      await a.query("SET default_storage_engine = 'InnoDB', foreign_key_checks = 0");
+      assert.deepEqual(await state(a), { ...initial, e: "InnoDB", f: 0 });
+      await a.execute("SET default_storage_engine=?, sql_mode=?, foreign_key_checks=?", ["memory", "", false]);
+      await assert.rejects(a.query("SET foreign_key_checks=1, default_storage_engine='unknown'"), { errno: 1286 });
+      assert.deepEqual(await state(a), { e: "MEMORY", f: 0, m: "" });
+      assert.deepEqual(await state(b), initial);
+    } finally {
+      await Promise.all([a.end(), b.end()]);
+    }
+  }));
+
 test("mysql2 rebinds all import parameters together", () =>
   withServer(async (server) => {
     const c = await server.connect();

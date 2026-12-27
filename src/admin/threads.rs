@@ -10,6 +10,7 @@ const SESSION_KEYS: &[&str] = &[
     "character_set_server",
     "collation_connection",
     "collation_server",
+    "default_storage_engine",
     "foreign_key_checks",
     "gtid_next",
     "innodb_lock_wait_timeout",

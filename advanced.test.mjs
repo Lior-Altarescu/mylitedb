@@ -652,3 +652,19 @@ for (const version of ["8.4","9.7","26.7","26.10"]) {
     assert.throws(()=>db.query("INSERT INTO function_rows VALUES(4,twice_qty())"), /incorrect argument count/);
   } finally {db.close();}
 }
+
+{
+  const db = new MyLiteDB();
+  try {
+    db.query("SET default_storage_engine = 'InnoDB', foreign_key_checks = 0");
+    db.query("SET foreign_key_checks = 0, sql_mode = ''");
+    const fork = db.fork();
+    try {
+      const read = "SELECT @@default_storage_engine AS e, @@foreign_key_checks AS f, @@sql_mode AS m";
+      assert.deepEqual(fork.query(read).rows, [{ e: "InnoDB", f: 0, m: "" }]);
+      fork.query("SET default_storage_engine=MEMORY, foreign_key_checks=1");
+      assert.deepEqual(fork.query(read).rows, [{ e: "MEMORY", f: 1, m: "" }]);
+      assert.deepEqual(db.query(read).rows, [{ e: "InnoDB", f: 0, m: "" }]);
+    } finally { fork.close(); }
+  } finally { db.close(); }
+}

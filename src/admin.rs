@@ -2377,6 +2377,7 @@ impl Database {
                 "unique_checks",
                 "hostname",
                 "collation_server",
+                "default_storage_engine",
                 "sql_mode",
                 "system_time_zone",
             ]

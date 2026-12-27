@@ -933,6 +933,17 @@ ALTER TABLE item DROP INDEX owner_items;
 
 Use `information_schema.STATISTICS` to check the current index name before dropping it. Query `information_schema.REFERENTIAL_CONSTRAINTS` for the parent key and actions, and `information_schema.KEY_COLUMN_USAGE` for the ordered column pairs.
 
+### Migration session settings
+
+Migration tools can initialize a connection with one statement.
+
+```sql
+SET default_storage_engine = 'InnoDB', foreign_key_checks = 0, sql_mode = '';
+SELECT @@default_storage_engine, @@foreign_key_checks, @@sql_mode;
+```
+
+You can combine these three session variables and `unique_checks` in any order. MyLiteDB validates the whole list before applying changes. The engine defaults to `InnoDB` and also accepts `MEMORY` and `MyISAM`. It applies to new non-temporary tables without an explicit engine. Use `SET default_storage_engine = DEFAULT` to restore InnoDB.
+
 ### Importing child rows first
 
 Use one connection for the entire import. Save the session setting before suspending checks and restore it in a cleanup step even when the import fails.

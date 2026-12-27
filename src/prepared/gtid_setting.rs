@@ -14,7 +14,7 @@ pub(super) struct Setting {
 enum Target {
     Purged,
     Next,
-    Boolean {
+    Assignments {
         // The wire protocol uses the variable name for parameter metadata.
         #[cfg(not(target_arch = "wasm32"))]
         name: &'static str,
@@ -106,7 +106,7 @@ impl Setting {
                 if part.iter().any(|t| matches!(t, Token::Placeholder(_))) {
                     require(
                         matches!(&part[eq + 1..], [Token::Placeholder(_)]),
-                        "1064 42000 Expected one boolean value",
+                        "1064 42000 Expected one setting value",
                     )?;
                     bindings.push((
                         start + eq + 1,
@@ -117,7 +117,7 @@ impl Setting {
                 start += part.len() + 1;
             }
             return Ok(Some(Self {
-                target: Target::Boolean {
+                target: Target::Assignments {
                     #[cfg(not(target_arch = "wasm32"))]
                     name: first.ok_or("1064 42000 Missing setting")?,
                     bindings,
@@ -150,7 +150,7 @@ impl Setting {
                 let [value]=&tokens[eq+1..] else {return Err("1064 42000 Expected one boolean value".into())};
                 let name = match key {"SQL_LOG_BIN"=>"sql_log_bin","UNIQUE_CHECKS"=>"unique_checks",_=>"foreign_key_checks"};
                 let bindings = if matches!(value,Token::Placeholder(_)) {vec![(eq+1,name,Binding::Text)]} else {vec![]};
-                Target::Boolean {
+                Target::Assignments {
                     #[cfg(not(target_arch = "wasm32"))]
                     name,
                     bindings,
@@ -162,7 +162,7 @@ impl Setting {
         };
         let rhs = &tokens[eq + 1..];
         let expression = match rhs {
-            _ if matches!(target, Target::Boolean { .. }) => None,
+            _ if matches!(target, Target::Assignments { .. }) => None,
             [t] if word(t) == "DEFAULT" => None,
             [t] if matches!(target, Target::Next)
                 && matches!(word(t).as_str(), "AUTOMATIC" | "ANONYMOUS") =>
@@ -223,7 +223,7 @@ impl Setting {
         args: &[Value],
         warnings: &mut Vec<String>,
     ) -> Result<Command> {
-        if let Target::Boolean { bindings, .. } = &mut self.target {
+        if let Target::Assignments { bindings, .. } = &mut self.target {
             let Command::Admin(template) = original else {
                 return Err(UNKNOWN.into());
             };
@@ -275,7 +275,7 @@ impl Database {
         Some(match setting.target {
             Target::Purged => "gtid_purged",
             Target::Next => "gtid_next",
-            Target::Boolean { name, .. } => name,
+            Target::Assignments { name, .. } => name,
         })
     }
 

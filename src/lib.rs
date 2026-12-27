@@ -129,6 +129,7 @@ pub struct Database {
     transaction_read_only: bool,
     next_isolation: Option<TransactionIsolationLevel>,
     next_read_only: Option<bool>,
+    default_storage_engine: Option<&'static str>,
     mode: Option<String>,
     warnings: Vec<(u16, String)>,
     function_warnings: std::cell::RefCell<Vec<(u16, String)>>,
@@ -880,6 +881,12 @@ impl Database {
                             c.temporary,
                         )?
                     } else {
+                        if !temporary && c.engine.is_none() {
+                            c.engine = self.default_storage_engine.map(|name| TableEngine {
+                                name: name.into(),
+                                parameters: None,
+                            });
+                        }
                         Table::create(c, options)?
                     };
                     if !temporary {
@@ -1218,6 +1225,7 @@ impl Database {
             zone: self.zone.clone(),
             isolation: self.isolation,
             transaction_read_only: self.transaction_read_only,
+            default_storage_engine: self.default_storage_engine,
             mode: self.mode.clone(),
             socket: self.socket.clone(),
             relaxed: self.relaxed,
@@ -1277,6 +1285,7 @@ impl Database {
         self.next_read_only = None;
         self.next_isolation = None;
         self.relaxed = false;
+        self.default_storage_engine = None;
         self.mode = None;
         self.warnings.clear();
         self.has_error = false;

@@ -3785,6 +3785,29 @@ test("column discovery follows the selected schema and respects read grants", ()
     }
   }, {version:"8.4", database:"reference_archive"}));
 
+test("general log exposes MEDIUMBLOB bytes for direct and prepared results", () =>
+  withServer(async server => {
+    const conn = await server.connect();
+    try {
+      const statement = "SELECT 'café ☃' AS `v2-z5`";
+      await conn.query(statement);
+      await server.query("SET GLOBAL general_log=OFF");
+      for (const method of ["query", "execute"]) {
+        const sql = "SELECT argument AS `x8-c4`, command_type FROM mysql.general_log WHERE thread_id=?";
+        for (const id of [0, conn.threadId]) {
+          const [rows, [field]] = await conn[method](sql, [id]);
+          assert.deepEqual(
+            [field.columnType, field.columnLength, field.flags, field.characterSet],
+            [252, 16777215, 4241, 63],
+          );
+          assert.deepEqual(rows, id ? [{"x8-c4":Buffer.from(statement), command_type:"Query"}] : []);
+        }
+      }
+    } finally {
+      await conn.end();
+    }
+  }, {version:"8.4", generalLog:true}));
+
 test("general log records each command once, with private binds and original hints", () =>
   withServer(async server => {
     const password = randomBytes(24).toString("hex");
@@ -3800,13 +3823,13 @@ test("general log records each command once, with private binds and original hin
       await reader.query("SELECT SLEEP(0.03)");
       const rows = await server.query(
         "SELECT argument FROM mysql.general_log WHERE command_type='Query' AND user_host LIKE 'u8-r7[%' ORDER BY event_time");
-      assert.deepEqual(rows.map(r => r.argument), [sql, "SELECT SLEEP(0.03)"]);
+      assert.deepEqual(rows.map(r => r.argument.toString("utf8")), [sql, "SELECT SLEEP(0.03)"]);
       const events = await server.query(
         "SELECT event_time,thread_id,server_id,command_type,argument FROM mysql.general_log WHERE thread_id=? ORDER BY event_time", [reader.threadId]);
       assert.deepEqual(events.map(r => r.command_type), ["Query", "Prepare", "Execute", "Query"]);
-      assert.deepEqual(events.map(r => r.argument), [sql, prepared, prepared, "SELECT SLEEP(0.03)"]);
+      assert.deepEqual(events.map(r => r.argument.toString("utf8")), [sql, prepared, prepared, "SELECT SLEEP(0.03)"]);
       assert.ok(events.every((r,i) => Number(r.server_id) === 1 && (!i || r.event_time > events[i-1].event_time)));
-      assert.ok(!JSON.stringify(await server.query("SELECT * FROM mysql.general_log")).includes(password));
+      assert.ok((await server.query("SELECT * FROM mysql.general_log")).every(r => Buffer.isBuffer(r.argument) && !r.argument.includes(password)));
       await assert.rejects(reader.query("SELECT COUNT(*) FROM mysql.general_log"));
       await assert.rejects(reader.query("SET GLOBAL general_log=OFF"));
     } finally {
@@ -3826,7 +3849,7 @@ test("general log is opt-in and stops capturing on demand", () =>
     await server.query("SET GLOBAL general_log=OFF");
     await server.query("SET GLOBAL log_output='TABLE'");
     const rows = await server.query("SELECT argument FROM mysql.general_log ORDER BY event_time");
-    assert.deepEqual(rows.map(r => r.argument), ["SELECT 89", "SET GLOBAL log_output='NONE'"]);
+    assert.deepEqual(rows.map(r => r.argument.toString("utf8")), ["SELECT 89", "SET GLOBAL log_output='NONE'"]);
     assert.equal(await count(), 2);
   }, {version:"8.4"}));
 
@@ -3840,10 +3863,10 @@ test("general log reset requires DROP and leaves capture enabled", () =>
       await server.query("SELECT 713");
       await assert.rejects(observer.query("TRUNCATE TABLE mysql.general_log"), {errno:1142});
       const [prior] = await observer.query("SELECT argument FROM mysql.general_log WHERE argument='SELECT 713'");
-      assert.deepEqual(prior, [{argument:"SELECT 713"}]);
+      assert.deepEqual(prior, [{argument:Buffer.from("SELECT 713")}]);
       await server.query("TRUNCATE TABLE `mysql`.`general_log`");
       const inspect = "SELECT argument FROM mysql.general_log ORDER BY event_time";
-      assert.deepEqual(await server.query(inspect), [{argument:inspect}]);
+      assert.deepEqual(await server.query(inspect), [{argument:Buffer.from(inspect)}]);
       await server.query("SET GLOBAL general_log=OFF");
       await server.query("GRANT DROP ON mysql.general_log TO 'n5-v9'@'%'");
       await observer.query("TRUNCATE mysql.general_log");
@@ -3867,7 +3890,7 @@ test("general log reset stays local and preserves preceding writes", () =>
       await cluster.waitForReplication();
       assert.deepEqual(await replica.query("SELECT * FROM `b2-q9`"), [{"c8-j3":73}]);
       const inspect = "SELECT argument FROM mysql.general_log WHERE argument='SELECT 927'";
-      assert.deepEqual(await replica.query(inspect), [{argument:"SELECT 927"}]);
+      assert.deepEqual(await replica.query(inspect), [{argument:Buffer.from("SELECT 927")}]);
       assert.deepEqual(await primary.query(inspect), []);
     } finally {
       await writer.end();

@@ -586,7 +586,7 @@ impl Database {
         }
         // System tables live outside self.tables. Resolve the declaration
         // without fetching account data, including for empty prepared results.
-        let account_source = match &source.relation {
+        let system_source = match &source.relation {
             TableFactor::Table { name, .. } => match name.0.as_slice() {
                 [db, table]
                     if db.value.eq_ignore_ascii_case("information_schema")
@@ -596,6 +596,7 @@ impl Database {
                 }
                 [db, table] if db.value.eq_ignore_ascii_case("mysql") => {
                     match table.value.to_ascii_lowercase().as_str() {
+                        "general_log" => Some(("general_log", admin::GENERAL_LOG_COLUMNS)),
                         "user" => Some(("user", admin::USER_COLUMNS)),
                         "password_history" => Some(("password_history", admin::HISTORY_COLUMNS)),
                         _ => None,
@@ -606,7 +607,7 @@ impl Database {
             _ => None,
         };
         let declaration;
-        let (key, alias, table) = if let Some((name, columns)) = account_source {
+        let (key, alias, table) = if let Some((name, columns)) = system_source {
             let db = if name == "user_attributes" {
                 "information_schema"
             } else {
@@ -626,7 +627,15 @@ impl Database {
         let (db, origin) = schema::parts(&key);
         let charset = self.wire_charset();
         let field = |i: usize, name: &str| {
-            let mut f = if account_source.is_some() {
+            let mut f = if matches!(system_source, Some(("general_log", _))) {
+                // MySQL exposes the original statement as a non-null MEDIUMBLOB.
+                // Leave the other fields to the existing result type inference.
+                if table.columns[i].name == "argument" {
+                    json!({"type":252,"length":16_777_215,"flags":4241,"charset":63,"decimals":0})
+                } else {
+                    json!({})
+                }
+            } else if system_source.is_some() {
                 account_field(&table.columns[i].name, charset, self.raw_results)
             } else {
                 table.field(i, charset)

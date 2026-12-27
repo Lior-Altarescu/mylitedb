@@ -7,6 +7,8 @@ mod columns;
 pub(crate) mod expiration;
 mod foreign_keys;
 mod general_log;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use general_log::COLUMNS as GENERAL_LOG_COLUMNS;
 mod group;
 mod history;
 mod lockout;

@@ -59,7 +59,7 @@ test("opt-in legacy mysql verifies startup and native accounts, including change
     await modern.end();
     await server.query("ALTER USER 'f4-y3'@'%' ACCOUNT LOCK");
     await assert.rejects(legacy(server, next), { errno: 3118 });
-    const log = JSON.stringify(await server.query("SELECT argument FROM mysql.general_log"));
+    const log = (await server.query("SELECT argument FROM mysql.general_log")).map(row => row.argument.toString("utf8")).join("\n");
     assert.ok(!log.includes(password) && !log.includes(replacement));
   }, { ...options, mysqlNativePassword: true, generalLog: true }));
 
@@ -83,6 +83,6 @@ test("legacy mysql authenticates imported native verifiers without exposing them
     await legacy(server, { user: "u2-s5", password });
     await assert.rejects(legacy(server, { user: "u2-s5", password: generate() }), { errno: 1045 });
     const shown = JSON.stringify(await server.query("SHOW CREATE USER 'u2-s5'@'%'"));
-    const log = JSON.stringify(await server.query("SELECT argument FROM mysql.general_log"));
+    const log = (await server.query("SELECT argument FROM mysql.general_log")).map(row => row.argument.toString("utf8")).join("\n");
     assert.ok(!shown.includes(verifier) && !log.includes(verifier));
   }, { ...options, mysqlNativePassword: true, generalLog: true }));

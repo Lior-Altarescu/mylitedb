@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
 
-pub(super) const COLUMNS: &[&str] = &[
+pub(crate) const COLUMNS: &[&str] = &[
     "event_time",
     "user_host",
     "thread_id",

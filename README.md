@@ -16,6 +16,7 @@ If you only need SQL, run the same Rust engine inside Node.js or a browser with 
 
 **Testing the latest changes?** [Download a build from `main`](#contributing). The install commands below use the published npm release.
 
+- **RC22** returns `mysql.general_log.argument` as a Node.js `Buffer` with `mysql2`. Use `argument.toString("utf8")` to read logged SQL.
 - **RC21** adds global `SHOW DATABASES` grants, Note 1051 for missing targets in `DROP TABLE IF EXISTS`, and `KEY` subpartitions on stored generated strings. The opt-in MySQL 8.4 native password setting now supports the legacy `mysql` Node.js driver.
 - **RC20** lets tests clear a single server’s log with `TRUNCATE TABLE mysql.general_log` while keeping the current logging setting.
 - **RC19** adds an opt-in [general query log](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#general-query-log). Start a test server with `{ generalLog: true }` to inspect SQL by connection or account through `mysql.general_log`.

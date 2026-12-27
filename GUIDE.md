@@ -1532,6 +1532,8 @@ WHERE user_host LIKE 'u8-r7[%' AND command_type = 'Query'
 ORDER BY event_time;
 ```
 
+With `mysql2`, both `query()` and `execute()` return `argument` as a `Buffer` (MySQL `MEDIUMBLOB`). Use `row.argument.toString("utf8")` to read the statement as text.
+
 To clear one node’s log between tests, run the following on that node using an account with `DROP` on `mysql.general_log`. As with other DDL, finish any transaction you want to roll back first. Truncation implicitly commits pending writes.
 
 ```sql

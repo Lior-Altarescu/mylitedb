@@ -196,6 +196,7 @@ struct Activity {
     isolation: Option<TransactionIsolationLevel>,
     read_only: bool,
     waiting: Vec<u32>,
+    global_wait: Option<u32>,
     gtid_wait: Option<GtidWait>,
     #[cfg(not(target_arch = "wasm32"))]
     state_since: Option<std::time::Instant>,
@@ -220,6 +221,7 @@ struct State {
     variable_sources: BTreeMap<String, &'static str>,
     replica_default: bool,
     startup_disconnect: Option<bool>,
+    global_readers: Vec<Weak<RefCell<Activity>>>,
     table_locks: BTreeMap<String, Vec<(Weak<RefCell<Activity>>, bool)>>,
     sessions: Vec<Weak<RefCell<Activity>>>,
     connections: i64,
@@ -588,7 +590,7 @@ pub(super) fn handles(t: &[Token]) -> bool {
         }
         "RENAME" => kw(t, 1) == "USER",
         "GRANT" | "REVOKE" => true,
-        "FLUSH" => matches!(kw(t, 1).as_str(), "PRIVILEGES" | "USER_RESOURCES"),
+        "FLUSH" => matches!(kw(t, 1).as_str(), "PRIVILEGES" | "USER_RESOURCES" | "TABLES"),
         "SET" => {
             matches!(
                 kw(t, 1).as_str(),
@@ -600,7 +602,9 @@ pub(super) fn handles(t: &[Token]) -> bool {
                     | "@@INNODB_LOCK_WAIT_TIMEOUT"
                     | "MAX_EXECUTION_TIME"
                     | "@@MAX_EXECUTION_TIME"
-            ) || gtid_offset(t, "GROUP_CONCAT_MAX_LEN").is_some()
+            ) || gtid_offset(t, "LOCK_WAIT_TIMEOUT").is_some()
+                || gtid_offset(t, "CHARACTER_SET_SERVER").is_some()
+                || gtid_offset(t, "GROUP_CONCAT_MAX_LEN").is_some()
                 || gtid_offset(t, "DEFAULT_WEEK_FORMAT").is_some()
                 || gtid_offset(t, "EVENT_SCHEDULER").is_some()
                 || gtid_offset(t, "PASSWORD_HISTORY").is_some()
@@ -658,6 +662,86 @@ fn pattern(v: &str, p: &str) -> bool {
     ok[lower.len()]
 }
 impl Database {
+    // Weak references make disconnect and KILL release the lock even if
+    // the client never sends UNLOCK TABLES. Multiple readers may coexist.
+    pub(super) fn unlock_global_read(&self) {
+        self.server
+            .state
+            .borrow_mut()
+            .global_readers
+            .retain(|owner| {
+                owner
+                    .upgrade()
+                    .is_some_and(|a| !Rc::ptr_eq(&a, &self.server.activity))
+            });
+    }
+
+    pub(crate) fn global_blocker(&self) -> Option<u32> {
+        self.server.activity.borrow().global_wait
+    }
+
+    pub(super) fn clear_global_wait(&self) {
+        self.server.activity.borrow_mut().global_wait = None;
+    }
+
+    fn wait_on_global_lock<T>(&self, owner: &Rc<RefCell<Activity>>) -> Result<T> {
+        require(
+            !Rc::ptr_eq(owner, &self.server.activity),
+            "1223 HY000 Can't execute the query because you have a conflicting read lock",
+        )?;
+        self.server.activity.borrow_mut().global_wait = Some(owner.borrow().id);
+        Err("1205 HY000 Lock wait timeout exceeded; try restarting transaction".into())
+    }
+
+    fn check_global_read(&self) -> Result<()> {
+        let state = self.server.state.borrow();
+        let mut blocker = None;
+        for reader in state.global_readers.iter().filter_map(Weak::upgrade) {
+            if Rc::ptr_eq(&reader, &self.server.activity) {
+                return self.wait_on_global_lock(&reader);
+            }
+            blocker = Some(reader);
+        }
+        if let Some(reader) = blocker {
+            return self.wait_on_global_lock(&reader);
+        }
+        Ok(())
+    }
+
+    fn flush_tables(&mut self, t: &[Token]) -> Result<Value> {
+        let global = t.len() == 5 && kw(t, 2) == "WITH" && kw(t, 3) == "READ" && kw(t, 4) == "LOCK";
+        require(global || t.len() == 2, INVALID)?;
+        require(self.has_global_privilege("RELOAD") || self.has_global_privilege("FLUSH_TABLES"),
+            "1227 42000 Access denied; you need (at least one of) the RELOAD or FLUSH_TABLES privilege(s) for this operation")?;
+        if self.transaction.is_some() {
+            self.finish_pending()?;
+        }
+        require(self.locked_tables.is_empty(), "1192 HY000 Can't execute the given command because you have active locked tables or an active transaction")?;
+        let mut state = self.server.state.borrow_mut();
+        if let Some(owner) = state
+            .table_locks
+            .values()
+            .flatten()
+            .find_map(|(holder, write)| if *write { holder.upgrade() } else { None })
+        {
+            return self.wait_on_global_lock(&owner);
+        }
+        if global {
+            let owner = Rc::downgrade(&self.server.activity);
+            state
+                .global_readers
+                .retain(|reader| reader.strong_count() != 0);
+            if !state
+                .global_readers
+                .iter()
+                .any(|reader| reader.ptr_eq(&owner))
+            {
+                state.global_readers.push(owner);
+            }
+        }
+        Ok(json!({"affectedRows":0}))
+    }
+
     pub(super) fn lock_tables(&mut self, tables: &[LockTable]) -> Result<Value> {
         require(!tables.is_empty(), INVALID)?;
         let mut locked = BTreeMap::new();
@@ -678,6 +762,9 @@ impl Database {
                 LockTableType::Read { .. } => "READ",
                 LockTableType::Write { .. } => "WRITE",
             };
+            if mode == "WRITE" && !self.temporary.contains(&name) {
+                self.check_global_read()?;
+            }
             self.check_lock_acquire(&name, mode == "WRITE")?;
             locked.insert(name, mode.to_owned());
         }
@@ -759,6 +846,24 @@ impl Database {
             arrays,
         ))
     }
+    pub fn metadata_lock_wait_seconds(&self) -> u32 {
+        self.metadata_lock_timeout
+    }
+
+    pub(super) fn default_metadata_lock_timeout(&self) -> u32 {
+        match self.server.variable("lock_wait_timeout") {
+            Some(Num(n)) => n as u32,
+            _ => 31536000,
+        }
+    }
+
+    pub(super) fn default_server_charset(&self) -> &'static str {
+        match self.server.variable("character_set_server") {
+            Some(Text(name)) => schema::server_charset(&name).unwrap_or("utf8mb4"),
+            _ => "utf8mb4",
+        }
+    }
+
     pub fn lock_wait_seconds(&self) -> u32 {
         self.lock_timeout.unwrap_or_else(|| {
             match self.server.variable("innodb_lock_wait_timeout") {
@@ -785,6 +890,7 @@ impl Database {
             .is_some_and(|w| w.assignment)
     }
     pub fn end_wait(&mut self) {
+        self.clear_global_wait();
         self.server.activity.borrow_mut().gtid_wait = None;
         self.blockers.clear();
         self.server.observe(self);
@@ -968,6 +1074,7 @@ impl Database {
             | ReleaseSavepoint { .. }
             | SetTransaction { .. }
             | SetVariable { .. }
+            | ShowDatabases { .. }
             | ShowVariables { .. }
             | LockTables { .. }
             | UnlockTables
@@ -1065,6 +1172,7 @@ impl Database {
         )
     }
     pub(super) fn check_write(&self) -> Result<()> {
+        self.check_global_read()?;
         let s = &self.server;
         require(
             !self.group_fenced()
@@ -1304,6 +1412,39 @@ impl Database {
             }
         }
         if op == "SET" && !matches!(kind.as_str(), "GLOBAL" | "@@GLOBAL") {
+            if let Some(i) = gtid_offset(t, "LOCK_WAIT_TIMEOUT") {
+                let bad = "1232 42000 Incorrect argument type to variable 'lock_wait_timeout'";
+                let n = match &t[i + 1..] {
+                    [Token::Eq, v] if word(v) == "DEFAULT" => {
+                        i64::from(self.default_metadata_lock_timeout())
+                    }
+                    [Token::Eq, Token::Number(n, _)] => n.parse::<i64>().map_err(|_| bad)?,
+                    [Token::Eq, Token::Minus, Token::Number(n, _)] => {
+                        -n.parse::<i64>().map_err(|_| bad)?
+                    }
+                    [Token::Eq, _] => return Err(bad.into()),
+                    _ => return Err(INVALID.into()),
+                };
+                if !(1..=31536000).contains(&n) {
+                    self.warnings.push((
+                        1292,
+                        format!("Truncated incorrect lock_wait_timeout value: '{n}'"),
+                    ));
+                }
+                self.metadata_lock_timeout = n.clamp(1, 31536000) as u32;
+                return Ok(json!({"affectedRows":0}));
+            }
+            if let Some(i) = gtid_offset(t, "CHARACTER_SET_SERVER") {
+                let [Token::Eq, v] = &t[i + 1..] else {
+                    return Err(INVALID.into());
+                };
+                self.server_charset = if word(v) == "DEFAULT" {
+                    self.default_server_charset()
+                } else {
+                    self.server_charset_setting(v)?
+                };
+                return Ok(json!({"affectedRows":0}));
+            }
             if let Some(i) = gtid_offset(t, "GROUP_CONCAT_MAX_LEN") {
                 let n = match &t[i + 1..] {
                     [Token::Eq, v] if word(v) == "DEFAULT" => {
@@ -1366,6 +1507,9 @@ impl Database {
             return Ok(json!({"affectedRows":0}));
         }
         let delegate = matches!(op.as_str(), "GRANT" | "REVOKE");
+        if op == "FLUSH" && kind == "TABLES" {
+            return self.flush_tables(t);
+        }
         if op == "FLUSH" {
             require(t.len() == 2, INVALID)?;
             require(
@@ -1494,6 +1638,7 @@ impl Database {
                             | "REPLICATION_SLAVE_ADMIN"
                             | "GROUP_REPLICATION_ADMIN"
                             | "GROUP_REPLICATION_STREAM"
+                            | "FLUSH_TABLES"
                             | "RELOAD"
                             | "CONNECTION_ADMIN"
                             | "SYSTEM_USER"
@@ -1530,6 +1675,7 @@ impl Database {
                         | "REPLICATION_SLAVE_ADMIN"
                         | "GROUP_REPLICATION_ADMIN"
                         | "GROUP_REPLICATION_STREAM"
+                        | "FLUSH_TABLES"
                         | "RELOAD"
                         | "REPLICATION CLIENT"
                         | "REPLICATION SLAVE"
@@ -1624,6 +1770,16 @@ impl Database {
         s.generation += 1;
         Ok(json!({"affectedRows":0}))
     }
+    fn server_charset_setting(&mut self, v: &Token) -> Result<&'static str> {
+        let name = atom(v)?;
+        let charset = schema::server_charset(&name)
+            .ok_or_else(|| format!("1115 42000 Unknown character set: '{name}'"))?;
+        if name.eq_ignore_ascii_case("utf8") {
+            self.warnings.push((3719, "'utf8' is currently an alias for the character set UTF8MB3, but will be an alias for UTF8MB4 in a future release. Please consider using UTF8MB4 in order to be unambiguous.".into()));
+        }
+        Ok(charset)
+    }
+
     fn set_global(&mut self, t: &[Token]) -> Result<Value> {
         let scope = kw(t, 1);
         let start = if scope != "@@GLOBAL" {
@@ -1638,6 +1794,11 @@ impl Database {
                 if matches!(
                     word(k).as_str(),
                     "DEFAULT_WEEK_FORMAT"
+                        | "LOCK_WAIT_TIMEOUT"
+                        | "BINLOG_EXPIRE_LOGS_SECONDS"
+                        | "INNODB_MAX_DIRTY_PAGES_PCT"
+                        | "INNODB_FLUSH_LOG_AT_TRX_COMMIT"
+                        | "SYNC_BINLOG"
                         | "GROUP_REPLICATION_TRANSACTION_SIZE_LIMIT"
                         | "DEFAULT_PASSWORD_LIFETIME"
                         | "PASSWORD_HISTORY"
@@ -1665,6 +1826,44 @@ impl Database {
                 "1238 HY000 Variable 'disconnect_on_expired_password' is a read only variable"
                     .into(),
             );
+        }
+        if matches!(
+            key.as_str(),
+            "character_set_server" | "innodb_max_dirty_pages_pct"
+        ) {
+            let (value, stored) = if key == "character_set_server" {
+                let charset = if word(v) == "DEFAULT" {
+                    "utf8mb4"
+                } else {
+                    self.server_charset_setting(v)?
+                };
+                (Text(charset.into()), charset.to_string())
+            } else {
+                use rust_decimal::Decimal;
+                let bad =
+                    "1232 42000 Incorrect argument type to variable 'innodb_max_dirty_pages_pct'";
+                let number = match v {
+                    _ if word(v) == "DEFAULT" => Decimal::from(90),
+                    Token::Number(..) => raw.parse::<Decimal>().map_err(|_| bad)?,
+                    _ => return Err(bad.into()),
+                };
+                let bounded = number.clamp(Decimal::ZERO, Decimal::new(99999, 3));
+                if bounded != number {
+                    self.warnings
+                        .push((1292, format!("Truncated incorrect {key} value: '{raw}'")));
+                }
+                (Cell::Real(bounded), format!("{bounded:.6}"))
+            };
+            let mut state = self.server.state.borrow_mut();
+            if matches!(scope.as_str(), "PERSIST" | "PERSIST_ONLY") {
+                state.persist(|records| {
+                    records.insert(key.clone(), stored);
+                })?;
+            }
+            if scope != "PERSIST_ONLY" {
+                state.set_runtime(key, value);
+            }
+            return Ok(json!({"affectedRows":0}));
         }
         if key == "event_scheduler" {
             let enabled = self.boolean_setting(&key, v, true)?;
@@ -1700,17 +1899,10 @@ impl Database {
             _ if key == "disconnect_on_expired_password" => {
                 self.boolean_setting(&key, v, true)? as i64
             }
-            "DEFAULT"
-                if matches!(
-                    key.as_str(),
-                    "default_week_format"
-                        | "default_password_lifetime"
-                        | "password_history"
-                        | "password_reuse_interval"
-                ) && word(v) == "DEFAULT" =>
-            {
-                0
-            }
+            "DEFAULT" if word(v) == "DEFAULT" => match restart::defaults().get(&key) {
+                Some(Num(n)) => *n,
+                _ => return Err("1231 42000 Invalid value".into()),
+            },
             _ if matches!(key.as_str(), "foreign_key_checks" | "unique_checks") => {
                 self.boolean_setting(&key, v, true)? as i64
             }
@@ -1723,6 +1915,10 @@ impl Database {
         if matches!(
             key.as_str(),
             "default_week_format"
+                | "lock_wait_timeout"
+                | "binlog_expire_logs_seconds"
+                | "innodb_flush_log_at_trx_commit"
+                | "sync_binlog"
                 | "replica_net_timeout"
                 | "default_password_lifetime"
                 | "password_history"
@@ -1869,6 +2065,7 @@ impl Database {
                 }
             }
             Text(v) => v,
+            Cell::Real(n) if key == "innodb_max_dirty_pages_pct" => format!("{n:.6}"),
             _ => value.json().to_string(),
         }
     }
@@ -2127,7 +2324,7 @@ impl Database {
                     Text("localhost".into()),
                     Text(a.db.clone()),
                     Text(
-                        if me || !a.waiting.is_empty() || a.gtid_wait.is_some() {
+                        if me || !a.waiting.is_empty() || a.gtid_wait.is_some() || a.global_wait.is_some() {
                             "Query"
                         } else {
                             "Sleep"
@@ -2138,6 +2335,8 @@ impl Database {
                     Text(
                         if a.gtid_wait.is_some() {
                             "Waiting for GTID to be committed"
+                        } else if a.global_wait.is_some() {
+                            "Waiting for global read lock"
                         } else if !a.waiting.is_empty() {
                             "Waiting for row lock"
                         } else {

@@ -85,6 +85,9 @@ impl Column {
             *v = v.raw();
         }
         if let Some(width) = binary::width(&self.kind) {
+            if matches!(v, Num(_) | Fixed(_) | Unsigned(_) | Wide(_) | Real(_)) {
+                *v = Text(functions::string(v));
+            }
             if let Text(text) = v {
                 *v = Bytes(std::mem::take(text).into_bytes())
             }
@@ -582,7 +585,22 @@ impl Table {
                         )?;
                     }
                     ColumnOption::Default(e) => {
-                        column.default = Term::bind(&e, &vec![], &mut [].iter())?.eval(&[])?
+                        column.default = Term::bind(&e, &vec![], &mut [].iter())?.eval(&[])?;
+                        if matches!(
+                            e,
+                            Expr::Value(
+                                Literal::HexStringLiteral(_)
+                                    | Literal::SingleQuotedByteStringLiteral(_)
+                            )
+                        ) && (numbers::bounds(&column.kind).is_some()
+                            || matches!(column.kind, DataType::Decimal(_)))
+                        {
+                            if let Bytes(bytes) = &column.default {
+                                require(bytes.len() <= 8, "1067 42000 Invalid default")?;
+                                let n = bytes.iter().fold(0u64, |n, b| (n << 8) | *b as u64);
+                                column.default = i64::try_from(n).map(Num).unwrap_or(Unsigned(n));
+                            }
+                        }
                     }
                     ColumnOption::Unique { is_primary, .. } => keys.push((
                         if is_primary {
@@ -620,6 +638,15 @@ impl Table {
             if column.default != Null {
                 let mut value = column.default.clone();
                 column.normalize(&mut value)?;
+                if t.options
+                    .unsigned_decimals
+                    .contains(&column.name.to_ascii_lowercase())
+                {
+                    require(
+                        value.big()? >= bigdecimal::BigDecimal::from(0),
+                        "1067 42000 Invalid default",
+                    )?;
+                }
                 column.default = value;
             }
             t.columns.push(column);
@@ -701,14 +728,14 @@ impl Table {
                 "AUTO_INCREMENT needs an index",
             )?;
         }
-        for (i, expr) in t.options.expressions.iter().enumerate() {
+        for (label, expr) in &t.options.expressions {
             let term = Term::bind(expr, &t.scope(""), &mut [].iter())?;
-            let name = format!("functional_index_{i}");
+            let name = label.to_ascii_lowercase();
             require(!t.indexes.contains_key(&name), "duplicate index")?;
             t.indexes.insert(
                 name,
                 Index {
-                    label: format!("functional_index_{i}"),
+                    label: label.clone(),
                     fields: vec![],
                     unique: false,
                     prefixes: vec![],
@@ -880,6 +907,33 @@ impl Table {
         for (i, c) in self.columns.iter().enumerate() {
             if let Some(term) = self.rules.generated.get(&i) {
                 row[i] = term.eval(&row)?;
+                // -> returns a JSON value. Keep quotes for character columns,
+                // but use the scalar when assigning to a numeric column.
+                if let Document(raw) = &row[i] {
+                    if numbers::bounds(&c.kind).is_some()
+                        || matches!(
+                            c.kind,
+                            DataType::Decimal(_)
+                                | DataType::Float(_)
+                                | DataType::Double
+                                | DataType::DoublePrecision
+                        )
+                    {
+                        row[i] = match document::parse(&row[i])? {
+                            Value::String(s) => Text(s),
+                            Value::Number(n) => Text(n.to_string()),
+                            Value::Bool(b) => Num(b as i64),
+                            Value::Null => Null,
+                            _ => return Err("1366 HY000 Incorrect numeric value".into()),
+                        };
+                    } else if matches!(
+                        c.kind,
+                        DataType::Varchar(_) | DataType::Char(_) | DataType::Text
+                    ) || binary::width(&c.kind).is_some()
+                    {
+                        row[i] = Text(raw.clone());
+                    }
+                }
                 if matches!(c.kind, DataType::Varchar(_) | DataType::Char(_))
                     && matches!(row[i], Num(_) | Fixed(_))
                 {
@@ -946,6 +1000,18 @@ impl Table {
                 } else {
                     return Err(e);
                 }
+            }
+            if row[i] != Null
+                && matches!(c.kind, DataType::Decimal(_))
+                && self
+                    .options
+                    .unsigned_decimals
+                    .contains(&c.name.to_ascii_lowercase())
+            {
+                require(
+                    row[i].big()? >= bigdecimal::BigDecimal::from(0),
+                    "1264 22003 Out of range value",
+                )?;
             }
         }
         if let Some(s) = &self.scheme {

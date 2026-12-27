@@ -30,6 +30,10 @@ fn valid(key: &str, value: &str) -> bool {
         _ if key.starts_with("group_replication_") => group::stored_value(key, value).is_some(),
         "time_zone" => true, // PERSIST_ONLY permits unknown names
         "event_scheduler" => matches!(value, "ON" | "OFF"),
+        "character_set_server" => schema::server_charset(value) == Some(value),
+        "innodb_max_dirty_pages_pct" => value.parse::<rust_decimal::Decimal>().is_ok_and(|n| {
+            (rust_decimal::Decimal::ZERO..=rust_decimal::Decimal::new(99999, 3)).contains(&n)
+        }),
         _ => match restart::bounds(key, true) {
             Some((_, 1)) => matches!(value, "ON" | "OFF"),
             Some((min, max)) => value.parse::<i64>().is_ok_and(|v| (min..=max).contains(&v)),

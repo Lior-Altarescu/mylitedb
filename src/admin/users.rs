@@ -62,6 +62,9 @@ impl State {
                 require(!drop_users, INVALID)?;
                 tail = &tail[1..];
                 if kw(tail, 0) == "WITH" {
+                    if kw(tail, 1) == "MYSQL_NATIVE_PASSWORD" {
+                        return Err("1524 HY000 Plugin 'mysql_native_password' is not loaded".into());
+                    }
                     require(
                         kw(tail, 1) == "CACHING_SHA2_PASSWORD",
                         "1524 HY000 Plugin unavailable",

@@ -637,10 +637,13 @@ impl Table {
                 ModifyColumn {
                     col_name,
                     data_type,
-                    options,
+                    options: new_options,
                     column_position,
                 } => {
                     let i = find(&col_name)?;
+                    options
+                        .unsigned_decimals
+                        .remove(&col_name.value.to_ascii_lowercase());
                     reposition = column_position.map(|pos| (i, pos));
                     let column = &mut c.columns[i];
                     if self.copy_for_type_change(&column.data_type, &data_type)? {
@@ -658,7 +661,7 @@ impl Table {
                         )
                     });
                     column.options.extend(
-                        options
+                        new_options
                             .into_iter()
                             .map(|option| ColumnOptionDef { name: None, option }),
                     );
@@ -676,7 +679,9 @@ impl Table {
                     let i = find(&column_name)?;
                     options.no_default.remove(&column_name.value);
                     let dropped = column_name.value.to_ascii_lowercase();
+                    options.unsigned_decimals.remove(&dropped);
                     options.invisible.remove(&dropped);
+                    options.descending.retain(|(_, field)| field != &dropped);
                     options.prefixes.retain(|(_, field), _| field != &dropped);
                     c.columns.remove(i);
                     source.remove(i);
@@ -708,9 +713,16 @@ impl Table {
                     let i = find(&old_column_name)?;
                     let old = old_column_name.value.to_ascii_lowercase();
                     let new = new_column_name.value.to_ascii_lowercase();
+                    if options.unsigned_decimals.remove(&old) {
+                        options.unsigned_decimals.insert(new.clone());
+                    }
                     if options.invisible.remove(&old) {
                         options.invisible.insert(new.clone());
                     }
+                    options.descending = std::mem::take(&mut options.descending)
+                        .into_iter()
+                        .map(|(key, field)| (key, if field == old { new.clone() } else { field }))
+                        .collect();
                     options.prefixes = std::mem::take(&mut options.prefixes)
                         .into_iter()
                         .map(|((key, field), len)| {
@@ -777,6 +789,10 @@ impl Table {
             "ALTER on extended syntax unsupported",
         )?;
         options.invisible.append(&mut changes.invisible);
+        options
+            .unsigned_decimals
+            .append(&mut changes.unsigned_decimals);
+        options.descending.append(&mut changes.descending);
         options.prefixes.append(&mut changes.prefixes);
         options.foreign_index_names = std::mem::take(&mut changes.foreign_index_names);
         let mut new = Table::rebuild(c, options, retained)?;

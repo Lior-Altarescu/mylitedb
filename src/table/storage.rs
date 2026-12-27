@@ -7,6 +7,30 @@ impl Table {
             .as_ref()
             .map_or("INNODB".into(), |e| e.name.to_ascii_uppercase())
     }
+    // There are no physical data files. Use declared row widths for a
+    // stable estimate and account for each InnoDB partition's root page.
+    pub(super) fn estimated_data_length(&self) -> i64 {
+        let width: u64 = self
+            .columns
+            .iter()
+            .map(|c| self.width(&c.kind).unwrap_or(0))
+            .sum();
+        let bytes = width.saturating_mul(self.rows.size() as u64);
+        let estimate = match self.engine().as_str() {
+            "MYISAM" | "MEMORY" => bytes,
+            _ => {
+                let page = if self.options.row_format.as_deref() == Some("COMPRESSED") {
+                    8192
+                } else {
+                    16384
+                };
+                let leaves = self.scheme.as_ref().map_or(1, |s| s.leaf_count() as u64);
+                bytes.div_ceil(page).max(leaves).saturating_mul(page)
+            }
+        };
+        estimate.min(i64::MAX as u64) as i64
+    }
+
     fn charset_bytes(&self) -> u64 {
         match self
             .ddl()

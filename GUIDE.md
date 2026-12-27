@@ -1493,6 +1493,11 @@ The server adapter uses asynchronous queries, a dedicated session and disposable
 
 ## Server administration for tests
 
+- Use `FLUSH TABLES WITH READ LOCK` with the global `RELOAD` or `FLUSH_TABLES` privilege. It commits pending work and holds a global read lock until `UNLOCK TABLES`, session reset or disconnect. Other sessions can read. On TCP, conflicting writers wait up to `lock_wait_timeout` seconds. Each holder must release its own lock.
+- `SET GLOBAL max_connections = DEFAULT` restores the compiled default. The server also tracks `sync_binlog`, `innodb_max_dirty_pages_pct`, `innodb_flush_log_at_trx_commit`, `binlog_expire_logs_seconds` and `character_set_server`. The storage settings support configuration tests without simulating physical disk flushes or automatic log expiration.
+- Use `caching_sha2_password` for new accounts. The default MySQL 8.4 configuration and MyLiteDB both report error 1524 for `mysql_native_password`.
+- For schema discovery use `SHOW DATABASES LIKE 'app%'`, `SHOW CREATE TABLE` or query `information_schema.STATISTICS` for index order, nullability, expressions and comments. `information_schema.TABLES.DATA_LENGTH` estimates allocation from declared column widths and partition counts.
+
 - `SET SESSION max_execution_time = 20000` stores a per-session value in milliseconds. The engine accepts the setting for compatibility and does not enforce a deadline.
 - `SET PERSIST max_connections = 500` updates the global value and records it in `performance_schema.persisted_variables`. `SET PERSIST_ONLY` records a value without applying it. `RESET PERSIST [IF EXISTS] name` removes one record and `RESET PERSIST` clears them all. Neither reset changes the running value. The native server reapplies supported records at `restart()` and discards ordinary `SET GLOBAL` overrides. By default each node keeps its own records in memory until process exit. Standalone servers can [save settings to disk](#persisted-settings-across-processes). The legacy `innodb_log_file_size` record has no runtime effect.
 - Query `VARIABLE_NAME` and `VARIABLE_SOURCE` in `performance_schema.variables_info` to distinguish compiled defaults, dynamic changes and settings loaded on restart. Other columns are unavailable.

@@ -80,6 +80,8 @@ pub struct Database {
     blockers: Vec<u32>,
     wait_elapsed: Option<std::time::Duration>,
     lock_timeout: Option<u32>,
+    metadata_lock_timeout: u32,
+    server_charset: &'static str,
     explicit: Option<gtid::Explicit>,
     log_bin_disabled: bool,
     foreign_checks_disabled: bool,
@@ -436,6 +438,7 @@ impl Database {
             }
             Statement::LockTables { tables } => self.lock_tables(&tables),
             Statement::UnlockTables => {
+                self.unlock_global_read();
                 self.release_table_locks();
                 self.locked_tables.clear();
                 Ok(json!({"affectedRows":0}))
@@ -601,20 +604,36 @@ impl Database {
                 require(names.len() == 1, "expected one schema")?;
                 self.drop_schema(&names[0], if_exists)
             }
-            Statement::ShowDatabases { show_options, .. }
-                if show_options.to_string().trim().is_empty() =>
-            {
-                let rows: Vec<_> = std::iter::once(schema::DEFAULT)
+            Statement::ShowDatabases {
+                mut show_options, ..
+            } => {
+                let pattern = match show_options.filter_position.take() {
+                    Some(
+                        ShowStatementFilterPosition::Suffix(ShowStatementFilter::Like(p))
+                        | ShowStatementFilterPosition::Infix(ShowStatementFilter::Like(p)),
+                    ) => Some(p),
+                    None => None,
+                    _ => return Err("unsupported SHOW DATABASES filter".into()),
+                };
+                require(
+                    show_options.to_string().trim().is_empty(),
+                    "unsupported SHOW DATABASES options",
+                )?;
+                let label = pattern
+                    .as_ref()
+                    .map_or_else(|| "Database".to_owned(), |p| format!("Database ({p})"));
+                let mut names = std::iter::once(schema::DEFAULT)
                     .chain(self.schemas.iter().map(String::as_str))
-                    .map(|n| {
-                        if arrays {
-                            json!([n])
-                        } else {
-                            json!({"Database":n})
-                        }
-                    })
-                    .collect();
-                Ok(json!({"rows":rows,"columns":["Database"]}))
+                    .filter(|n| self.check_schema(n).is_ok())
+                    .chain(["information_schema"])
+                    .filter(|n| pattern.as_ref().is_none_or(|p| Self::identifier_like(n, p)))
+                    .collect::<Vec<_>>();
+                names.sort_unstable();
+                Ok(self.report(
+                    &[&label],
+                    names.into_iter().map(|n| vec![json!(n)]).collect(),
+                    arrays,
+                ))
             }
             Statement::ShowCreate {
                 obj_type: ShowCreateObject::Table,
@@ -1102,6 +1121,8 @@ impl Database {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         Self {
             group_concat_max_len: 1024,
+            metadata_lock_timeout: 31536000,
+            server_charset: "utf8mb4",
             session_id: NEXT.fetch_add(1, Ordering::Relaxed),
             ..Self::default()
         }
@@ -1147,6 +1168,8 @@ impl Database {
             connection_collation: self.connection_collation,
             raw_results: self.raw_results,
             group_concat_max_len: self.group_concat_max_len,
+            metadata_lock_timeout: self.metadata_lock_timeout,
+            server_charset: self.server_charset,
             manual_commit: self.manual_commit,
             zone: self.zone.clone(),
             isolation: self.isolation,
@@ -1185,6 +1208,8 @@ impl Database {
         }
         self.manual_commit = false;
         self.lock_timeout = None;
+        self.metadata_lock_timeout = self.default_metadata_lock_timeout();
+        self.server_charset = self.default_server_charset();
         self.explicit = None;
         self.log_bin_disabled = false;
         self.foreign_checks_disabled = self.default_checks_disabled("foreign_key_checks");
@@ -1194,6 +1219,8 @@ impl Database {
         self.max_execution_time = self.default_execution_time();
         self.group_concat_max_len = self.default_concat_length();
         self.release_table_locks();
+        self.unlock_global_read();
+        self.clear_global_wait();
         self.locked_tables.clear();
         self.cache.reset();
         self.abort();
@@ -1242,10 +1269,13 @@ impl Database {
     pub fn session_identifier(&self) -> u32 {
         self.session_id
     }
+    pub fn waiting_for_global_lock(&self) -> bool {
+        self.global_blocker().is_some()
+    }
     pub fn blocking_session(&self) -> Option<u32> {
         // Performance Schema lists all holders. The wait graph follows the
         // most recent conflicting holder until that holder releases its lock.
-        self.blockers.last().copied()
+        self.global_blocker().or_else(|| self.blockers.last().copied())
     }
     pub fn take_call_commits(&mut self) -> Vec<Database> {
         std::mem::take(&mut self.call_commits)

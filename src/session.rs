@@ -188,6 +188,8 @@ impl Database {
         });
         other.server = self.server.session();
         other.week_format = self.default_week_format();
+        other.metadata_lock_timeout = self.default_metadata_lock_timeout();
+        other.server_charset = self.default_server_charset();
         other.max_execution_time = self.default_execution_time();
         other.group_concat_max_len = self.default_concat_length();
         other.foreign_checks_disabled = self.default_checks_disabled("foreign_key_checks");
@@ -635,9 +637,10 @@ impl Database {
         arrays: bool,
         prepared: bool,
     ) -> Result<Value> {
-        if self.blockers.is_empty() && self.wait_elapsed.is_none() {
+        if self.blockers.is_empty() && self.global_blocker().is_none() && self.wait_elapsed.is_none() {
             self.server.count(&c, prepared)?;
         }
+        self.clear_global_wait();
         self.server.observe(self);
         if let Command::Admin(mut t) = c {
             self.server.resolve_password_target(&mut t)?;

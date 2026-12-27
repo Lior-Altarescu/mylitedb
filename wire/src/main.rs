@@ -1310,6 +1310,12 @@ fn main() -> io::Result<()> {
                     upload,
                     more,
                     started: None,
+                    metadata_deadline: std::time::Instant::now()
+                        + std::time::Duration::from_secs(
+                            sessions
+                                .get(&id)
+                                .map_or(31536000, |c| c.db.metadata_lock_wait_seconds() as u64),
+                        ),
                     deadline: std::time::Instant::now()
                         + std::time::Duration::from_secs(
                             sessions
@@ -1361,6 +1367,7 @@ struct Pending {
     more: bool,
 
     started: Option<std::time::Instant>,
+    metadata_deadline: std::time::Instant,
     deadline: std::time::Instant,
 }
 fn checkpoint_control(
@@ -1546,7 +1553,12 @@ fn dispatch(
         }
         let partial = client.db.take_failed_call_results();
         if result.as_ref().is_err_and(|e| e.starts_with("1205 "))
-            && std::time::Instant::now() < request.deadline
+            && std::time::Instant::now()
+                < if client.db.waiting_for_global_lock() {
+                    request.metadata_deadline
+                } else {
+                    request.deadline
+                }
             && client.db.blocking_session().is_some()
         {
             waiting.push(request);

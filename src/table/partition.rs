@@ -127,6 +127,10 @@ pub(super) struct Scheme {
     parts: Vec<Part>,
 }
 impl Scheme {
+    pub(super) fn leaf_count(&self) -> usize {
+        self.parts.iter().map(|part| part.subs.len().max(1)).sum()
+    }
+
     pub fn parse(t: &Table, tokens: &[Token]) -> Result<Self> {
         require(!t.ddl().temporary, "1562 HY000 temporary partitioned table")?;
         let mut p = Cursor(tokens);
@@ -174,15 +178,7 @@ impl Scheme {
         };
         if !columns && !year && method != "KEY" {
             require(
-                matches!(
-                    t.columns[fields[0]].kind,
-                    DataType::Int(_)
-                        | DataType::Integer(_)
-                        | DataType::UnsignedInt(_)
-                        | DataType::BigInt(_)
-                        | DataType::UnsignedBigInt(_)
-                        | DataType::TinyInt(_)
-                ),
+                numbers::bounds(&t.columns[fields[0]].kind).is_some(),
                 "1659 HY000 invalid partition type",
             )?;
         }
@@ -336,7 +332,12 @@ impl Scheme {
                     | DataType::UnsignedInt(_)
                     | DataType::UnsignedInteger(_) => Ok(4),
                     DataType::BigInt(_) | DataType::UnsignedBigInt(_) => Ok(8),
-                    DataType::TinyInt(_) => Ok(1),
+                    DataType::MediumInt(_) | DataType::UnsignedMediumInt(_) => Ok(3),
+                    DataType::SmallInt(_) | DataType::UnsignedSmallInt(_) => Ok(2),
+                    DataType::TinyInt(_)
+                    | DataType::UnsignedTinyInt(_)
+                    | DataType::Bool
+                    | DataType::Boolean => Ok(1),
                     _ => Err("KEY partitioning supports integer keys only".to_string()),
                 })
                 .collect::<Result<Vec<_>>>()?
@@ -364,6 +365,7 @@ impl Scheme {
         }
         let number = |c: &Cell| match c {
             Num(n) => Ok(n.unsigned_abs()),
+            Unsigned(n) => Ok(*n),
             Null => Ok(0),
             _ => Err("integer key required"),
         };
@@ -373,8 +375,13 @@ impl Scheme {
                 let (mut nr, mut step) = (1u64, 4u64);
                 for (v, &width) in key.iter().zip(&self.key_widths) {
                     match v {
-                        Num(n) => {
-                            for &byte in &n.to_le_bytes()[..width] {
+                        Num(_) | Unsigned(_) => {
+                            let bytes = match v {
+                                Num(n) => n.to_le_bytes(),
+                                Unsigned(n) => n.to_le_bytes(),
+                                _ => unreachable!(),
+                            };
+                            for &byte in &bytes[..width] {
                                 nr ^= ((nr & 63) + step)
                                     .wrapping_mul(byte as u64)
                                     .wrapping_add(nr << 8);

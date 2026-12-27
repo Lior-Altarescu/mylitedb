@@ -13,6 +13,7 @@ enum Output {
     Field(usize),
     Concat(concat::GroupConcat),
     JsonAggregate(Box<document::Aggregate>),
+    CountConstant { is_null: bool, distinct: bool },
     Aggregate(String, Option<usize>, bool),
 }
 impl Output {
@@ -217,12 +218,21 @@ impl Output {
             return Err("expected function arguments".into());
         };
         require(args.clauses.is_empty(), "unsupported aggregate options")?;
+        let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
         let field = match args.args.as_slice() {
             [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)] if name == "COUNT" => None,
+            [FunctionArg::Unnamed(FunctionArgExpr::Expr(e @ Expr::Value(_)))]
+                if name == "COUNT" =>
+            {
+                let value = Term::bind(e, s, params)?.eval(&[])?;
+                return Ok(Self::CountConstant {
+                    is_null: value == Null,
+                    distinct,
+                });
+            }
             [FunctionArg::Unnamed(FunctionArgExpr::Expr(e))] => Some(col(s, e)?),
             _ => return Err("expected one column or COUNT(*)".into()),
         };
-        let distinct = args.duplicate_treatment == Some(DuplicateTreatment::Distinct);
         require(!distinct || field.is_some(), "invalid DISTINCT wildcard")?;
         Ok(Self::Aggregate(name, field, distinct))
     }
@@ -247,6 +257,15 @@ impl Output {
             Self::Scalar(t) => return t.eval(&rows[0]),
             Self::Constant(v) => return Ok(v.clone()),
             Self::Field(i) => return Ok(rows.first().map_or(Null, |row| row[*i].clone())),
+            Self::CountConstant { is_null, distinct } => {
+                return Ok(Num(if *is_null {
+                    0
+                } else if *distinct {
+                    i64::from(!rows.is_empty())
+                } else {
+                    rows.len() as i64
+                }))
+            }
             Self::Aggregate(_, None, _) => return Ok(Num(rows.len() as i64)),
             Self::Aggregate(name, Some(i), true) => {
                 let mut seen = std::collections::BTreeSet::new();
@@ -1028,13 +1047,20 @@ impl Database {
         let has_windows = outputs.iter().any(|(_, o)| matches!(o, Output::Window(..)));
         let grouped = !exprs.is_empty()
             || !inputs.values.is_empty()
-            || outputs
-                .iter()
-                .any(|(_, o)| {
-                    matches!(o, Output::Aggregate(..) | Output::Concat(_) | Output::JsonAggregate(_))
-                });
-        require(locks.is_none() || (!grouped && !has_windows && having.is_none() && s.distinct.is_none()),
-            "1235 42000 Locking grouped or distinct joins is unsupported")?;
+            || outputs.iter().any(|(_, o)| {
+                matches!(
+                    o,
+                    Output::Aggregate(..)
+                        | Output::CountConstant { .. }
+                        | Output::Concat(_)
+                        | Output::JsonAggregate(_)
+                )
+            });
+        require(
+            locks.is_none()
+                || (!grouped && !has_windows && having.is_none() && s.distinct.is_none()),
+            "1235 42000 Locking grouped or distinct joins is unsupported",
+        )?;
         let group_error = if exprs.is_empty() {
             "1140 42000 Nonaggregated column without GROUP BY"
         } else {

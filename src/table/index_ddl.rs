@@ -91,6 +91,7 @@ impl Table {
             && changes.rename_indexes.is_empty()
             && changes.visibility.is_empty()
         {
+            options.index_comments.extend(changes.index_comments.clone());
             options
                 .hidden_indexes
                 .extend(changes.hidden_indexes.iter().cloned());
@@ -137,6 +138,29 @@ impl Table {
                 "1061 42000 Duplicate key name",
             )?;
         }
+        options.descending = std::mem::take(&mut options.descending)
+            .into_iter()
+            .filter(|(key, _)| !dropped.contains(key))
+            .map(|(key, field)| {
+                let name = renames
+                    .get(&key)
+                    .map_or(key, |n| n.value.to_ascii_lowercase());
+                (name, field)
+            })
+            .collect();
+        options.index_comments = std::mem::take(&mut options.index_comments)
+            .into_iter()
+            .filter(|(key, _)| !dropped.contains(key))
+            .map(|(key, comment)| {
+                let name = renames
+                    .get(&key)
+                    .map_or(key, |n| n.value.to_ascii_lowercase());
+                (name, comment)
+            })
+            .collect();
+        options
+            .index_comments
+            .extend(changes.index_comments.clone());
         options.prefixes = std::mem::take(&mut options.prefixes)
             .into_iter()
             .filter(|((key, _), _)| !dropped.contains(key))

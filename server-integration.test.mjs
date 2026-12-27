@@ -3576,3 +3576,74 @@ test("SHOW CREATE TABLE accepts effective table grants and rejects column-only a
       await client.end();
     }
   }, {version:"8.4"}));
+
+test("global read locks commit pending changes, allow reads and block other writers until the last unlock", () =>
+  withServer(async server => {
+    const owner = await server.connect({multipleStatements:true});
+    const second = await server.connect();
+    const writer = await server.connect({multipleStatements:true});
+    try {
+      await server.query("CREATE TABLE backup_rows(id INT PRIMARY KEY)");
+      await owner.beginTransaction();
+      await owner.query("INSERT INTO backup_rows VALUES(1)");
+      await owner.query("FLUSH TABLES WITH READ LOCK");
+      await owner.query("FLUSH TABLES WITH READ LOCK");
+      await second.query("FLUSH TABLES WITH READ LOCK");
+      assert.deepEqual(await server.query("SELECT * FROM backup_rows"),[{id:1}]);
+      await assert.rejects(owner.query("INSERT INTO backup_rows VALUES(2)"),{errno:1223});
+      await assert.rejects(owner.query("CREATE TABLE unavailable(i INT)"),{errno:1223});
+      await owner.query("CREATE TEMPORARY TABLE scratch(i INT); INSERT INTO scratch VALUES(1)");
+      await owner.query("UNLOCK TABLES");
+      const [batch] = await writer.query("USE `ddl_test`; SET lock_wait_timeout=5; SELECT @@session.lock_wait_timeout AS n");
+      assert.deepEqual(batch[2],[{n:5}]);
+      const insert = writer.query("INSERT INTO backup_rows VALUES(2)");
+      try {
+        const deadline = Date.now()+3000;
+        while (!(await server.query("SHOW PROCESSLIST")).some(r=>r.Id===writer.threadId && r.State==="Waiting for global read lock")) {
+          assert.ok(Date.now()<deadline,"writer never waited for the global lock");
+          await new Promise(resolve=>setTimeout(resolve,20));
+        }
+        assert.deepEqual(await server.query("SELECT * FROM backup_rows"),[{id:1}]);
+      } finally {
+        await second.query("UNLOCK TABLES");
+        await insert;
+      }
+      assert.deepEqual(await server.query("SELECT * FROM backup_rows ORDER BY id"),[{id:1},{id:2}]);
+    } finally {
+      await Promise.all([owner.end(),second.end(),writer.end()]);
+    }
+  }, {version:"8.4"}));
+
+test("FLUSH_TABLES privilege, metadata timeout and disconnect release", () =>
+  withServer(async server => {
+    await server.query("CREATE TABLE backup_target(id INT)");
+    await server.query("CREATE USER 'backup'@'%'");
+    const connect = () => server.connect({user:"backup",password:"",database:undefined});
+    const denied = await connect();
+    try {
+      await assert.rejects(denied.query("FLUSH TABLES WITH READ LOCK"),{errno:1227});
+    } finally {
+      await denied.end();
+    }
+    await server.query("GRANT FLUSH_TABLES ON *.* TO 'backup'@'%'");
+    const holder = await connect();
+    await server.query("SET SESSION lock_wait_timeout=1");
+    try {
+      await holder.query("FLUSH TABLES WITH READ LOCK");
+      await assert.rejects(server.query("INSERT INTO backup_target VALUES(1)"),{errno:1205});
+    } finally {
+      await holder.end();
+    }
+    await server.query("INSERT INTO backup_target VALUES(2)");
+    assert.deepEqual(await server.query("SELECT * FROM backup_target"),[{id:2}]);
+  }, {version:"8.4"}));
+
+test("legacy authentication fails with the unloaded plugin error and leaves no account", () =>
+  withServer(async server => {
+    await assert.rejects(
+      server.query("CREATE USER 'legacy'@'%' IDENTIFIED WITH mysql_native_password AS '*0123456789012345678901234567890123456789'"),
+      {errno:1524,sqlState:"HY000",sqlMessage:"Plugin 'mysql_native_password' is not loaded"});
+    await server.query("CREATE USER 'legacy'@'%' IDENTIFIED WITH caching_sha2_password BY 'fixture'");
+    const client = await server.connect({user:"legacy",password:"fixture",database:undefined});
+    await client.end();
+  }, {version:"8.4"}));

@@ -27,6 +27,25 @@ pub(super) fn parent(schema: &str, name: &ObjectName) -> Result<String> {
         &local.value,
     ))
 }
+pub(crate) fn server_charset(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "utf8mb4" => Some("utf8mb4"),
+        "utf8" | "utf8mb3" => Some("utf8mb3"),
+        "ascii" => Some("ascii"),
+        "latin1" => Some("latin1"),
+        _ => None,
+    }
+}
+
+pub(crate) fn server_collation(charset: &str) -> &'static str {
+    match charset {
+        "utf8mb3" => "utf8mb3_general_ci",
+        "ascii" => "ascii_general_ci",
+        "latin1" => "latin1_swedish_ci",
+        _ => collation::DEFAULT,
+    }
+}
+
 impl Database {
     pub(super) fn schema_defaults(&self, name: &str) -> (String, String) {
         self.schema_defaults
@@ -71,13 +90,10 @@ impl Database {
                 .or_else(|| explicit.and_then(|c| c.split_once('_').map(|(cs, _)| cs)))
                 .unwrap_or("utf8mb4")
                 .to_ascii_lowercase();
-            let default = match charset.as_str() {
-                "utf8mb4" => collation::DEFAULT,
-                "utf8" | "utf8mb3" => "utf8mb3_general_ci",
-                "latin1" => "latin1_swedish_ci",
-                "ascii" => "ascii_general_ci",
-                _ => return Err(format!("1115 42000 Unknown character set: '{charset}'")),
-            };
+            let default = server_collation(
+                server_charset(&charset)
+                    .ok_or_else(|| format!("1115 42000 Unknown character set: '{charset}'"))?,
+            );
             let canonical = explicit.unwrap_or(default);
             require(
                 canonical.split('_').next() == default.split('_').next(),
@@ -88,6 +104,19 @@ impl Database {
         }
         if options.schema_alter {
             return Ok(json!({"affectedRows":0}));
+        }
+        if options.schema_charset.is_none()
+            && options.schema_collation.is_none()
+            && !self.server_charset.is_empty()
+            && self.server_charset != "utf8mb4"
+        {
+            self.schema_defaults.insert_mut(
+                name.clone(),
+                (
+                    self.server_charset.into(),
+                    server_collation(self.server_charset).into(),
+                ),
+            );
         }
         self.schemas.insert_mut(name.clone());
         Ok(json!({"affectedRows":1}))

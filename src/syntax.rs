@@ -41,8 +41,11 @@ pub(crate) struct Options {
     pub relaxed: bool,
     pub column_visibility: BTreeMap<String, bool>,
     pub invisible: BTreeSet<String>,
+    pub unsigned_decimals: BTreeSet<String>,
+    pub descending: BTreeSet<(String, String)>,
     pub prefixes: BTreeMap<(String, String), u64>,
-    pub expressions: Vec<Expr>,
+    pub expressions: Vec<(String, Expr)>,
+    pub index_comments: BTreeMap<String, String>,
     pub original: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     pub binlog_ddl: Option<String>,
@@ -95,6 +98,25 @@ pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -
         }
     }
     let first = tokens.first().ok_or("empty table element")?;
+    if matches!(
+        tokens.get(1).map(word).as_deref(),
+        Some("DECIMAL" | "DEC" | "NUMERIC")
+    ) {
+        let pos = if tokens.get(2) == Some(&Token::LParen) {
+            closing(tokens, 2)? + 1
+        } else {
+            2
+        };
+        if tokens.get(pos).is_some_and(|t| word(t) == "UNSIGNED") {
+            require(
+                opts.unsigned_decimals.insert(ident(first)?),
+                "duplicate UNSIGNED",
+            )?;
+            let mut rest = tokens.to_vec();
+            rest.remove(pos);
+            return item(&rest, opts, out);
+        }
+    }
     if !matches!(word(first).as_str(), "KEY" | "INDEX" | "UNIQUE" | "PRIMARY") {
         if tokens.len() > 2
             && matches!(
@@ -117,6 +139,14 @@ pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -
         .ok_or("missing index fields")?;
     let close = closing(tokens, open)?;
     let body = &tokens[open + 1..close];
+    let (tokens, comment) = match &tokens[close + 1..] {
+        [keyword, Token::SingleQuotedString(s) | Token::DoubleQuotedString(s)]
+            if word(keyword) == "COMMENT" =>
+        {
+            (&tokens[..=close], Some(s))
+        }
+        _ => (tokens, None),
+    };
     if body.first() == Some(&Token::LParen) && closing(body, 0)? == body.len() - 1 {
         require(
             matches!(word(first).as_str(), "KEY" | "INDEX") && close + 1 == tokens.len(),
@@ -128,7 +158,16 @@ pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -
             parser.peek_token().token == Token::EOF,
             "trailing expression tokens",
         )?;
-        opts.expressions.push(expr);
+        let label = match &tokens[1..open] {
+            [Token::Word(w)] => w.value.clone(),
+            [] => format!("functional_index_{}", opts.expressions.len()),
+            _ => return Err("unsupported expression index".into()),
+        };
+        if let Some(comment) = comment {
+            opts.index_comments
+                .insert(label.to_ascii_lowercase(), comment.clone());
+        }
+        opts.expressions.push((label, expr));
         return Ok(());
     }
     out.extend_from_slice(&tokens[..=open]);
@@ -139,8 +178,12 @@ pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -
     } else {
         ident(&tokens[open - 1])?
     };
+    if let Some(comment) = comment {
+        opts.index_comments.insert(key.clone(), comment.clone());
+    }
     let mut pos = 0;
     while pos < body.len() {
+        let start = pos;
         if let [name, Token::LParen, Token::Number(size, _), Token::RParen, ..] = &body[pos..] {
             opts.prefixes.insert(
                 (key.clone(), ident(name)?),
@@ -151,6 +194,17 @@ pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -
         } else {
             out.push(body[pos].clone());
             pos += 1;
+        }
+        if (start == 0 || body[start - 1] == Token::Comma) && matches!(body[start], Token::Word(_))
+        {
+            match body.get(pos).map(word).as_deref() {
+                Some("DESC") => {
+                    opts.descending.insert((key.clone(), ident(&body[start])?));
+                    pos += 1;
+                }
+                Some("ASC") => pos += 1,
+                _ => {}
+            }
         }
     }
     out.extend_from_slice(&tokens[close..]);
@@ -741,7 +795,8 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
         "REVOKE",
         "PRIVILEGES",
         "TRANSACTION",
-        "INNODB_LOCK_WAIT_TIMEOUT",
+        "LOCK_WAIT_TIMEOUT",
+        "CHARACTER_SET_SERVER",
         "GTID_NEXT",
         "SQL_LOG_BIN",
         "FOREIGN_KEY_CHECKS",
@@ -754,7 +809,10 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
         "GLOBAL",
         "STATUS",
         "PROCESSLIST",
+        "FLUSH",
+        "COMMENT",
         "ROW_FORMAT",
+        "0X",
         "VISIBLE",
         "ENFORCED",
         "ALTER TABLE",
@@ -799,9 +857,22 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
     } else {
         sql
     };
-    let mut tokens = Tokenizer::new(&MySqlDialect {}, sql)
-        .tokenize()
-        .map_err(|e| e.to_string())?;
+    let mut tokens: Vec<Token> = Tokenizer::new(&MySqlDialect {}, sql)
+        .tokenize_with_location()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|mut located| {
+            // The tokenizer merges 0xabc and X'abc' into the same token.
+            // Only the two-character prefix allows implicit zero padding.
+            if let Token::HexStringLiteral(s) = &mut located.token {
+                let span = located.span;
+                if s.len() % 2 == 1 && span.end.column == span.start.column + 2 + s.len() as u64 {
+                    s.insert(0, '0');
+                }
+            }
+            located.token
+        })
+        .collect();
     for token in &mut tokens {
         match token {
             Token::Overlap => *token = Token::make_keyword("AND"),
@@ -810,6 +881,39 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
         }
     }
     tokens.retain(|t| !matches!(t, Token::Whitespace(_)));
+    // sqlparser decodes \_ and \% as bare wildcards. Preserve them in
+    // SHOW ... LIKE patterns without changing other literals in a batch.
+    if upper.contains("SHOW") && (sql.contains(r"\_") || sql.contains(r"\%")) {
+        let mut escaped = String::with_capacity(sql.len());
+        let mut chars = sql.chars();
+        while let Some(c) = chars.next() {
+            escaped.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.next() {
+                    if matches!(next, '_' | '%') {
+                        escaped.push('\\');
+                    }
+                    escaped.push(next);
+                }
+            }
+        }
+        for (i, token) in Tokenizer::new(&MySqlDialect {}, &escaped)
+            .tokenize()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|t| !matches!(t, Token::Whitespace(_)))
+            .enumerate()
+        {
+            if i >= 3
+                && i < tokens.len()
+                && word(&tokens[i - 3]) == "SHOW"
+                && matches!(word(&tokens[i - 2]).as_str(), "DATABASES" | "SCHEMAS")
+                && word(&tokens[i - 1]) == "LIKE"
+            {
+                tokens[i] = token;
+            }
+        }
+    }
     let parts = statement_ranges(&tokens);
     #[cfg(not(target_arch = "wasm32"))]
     let sources = std::cell::OnceCell::new();

@@ -5,6 +5,9 @@ use super::*;
 pub(super) fn defaults() -> BTreeMap<String, Cell> {
     let mut vars = BTreeMap::new();
     vars.insert("event_scheduler".into(), Text("OFF".into()));
+    vars.insert("character_set_server".into(), Text("utf8mb4".into()));
+    vars.insert("collation_server".into(), Text(collation::DEFAULT.into()));
+    vars.insert("innodb_max_dirty_pages_pct".into(), Cell::Real(90.into()));
     for (name, value) in [
         ("read_only", 0),
         ("local_infile", 0),
@@ -12,6 +15,8 @@ pub(super) fn defaults() -> BTreeMap<String, Cell> {
         ("automatic_sp_privileges", 1),
         ("super_read_only", 0),
         ("sync_binlog", 1),
+        ("binlog_expire_logs_seconds", 2592000),
+        ("lock_wait_timeout", 31536000),
         ("replica_net_timeout", 60),
         ("max_connections", 151),
         ("max_user_connections", 0),
@@ -49,6 +54,16 @@ impl State {
         }
         if key == "read_only" && value == Num(0) {
             self.vars.insert("super_read_only".into(), Num(0));
+        }
+        if key == "character_set_server" {
+            if let Text(charset) = &value {
+                self.vars.insert(
+                    "collation_server".into(),
+                    Text(schema::server_collation(charset).into()),
+                );
+                self.variable_sources
+                    .insert("collation_server".into(), source);
+            }
         }
         self.variable_sources.insert(key.clone(), source);
         self.vars.insert(key, value);
@@ -106,7 +121,11 @@ impl Database {
                     Ok(zone) => Text(zone),
                     Err(_) => continue,
                 },
-                "event_scheduler" => Text(stored),
+                "event_scheduler" | "character_set_server" => Text(stored),
+                "innodb_max_dirty_pages_pct" => match stored.parse() {
+                    Ok(n) => Cell::Real(n),
+                    Err(_) => continue,
+                },
                 // Legacy storage-engine startup hint, not a modeled variable.
                 "innodb_log_file_size" => continue,
                 _ => match stored.as_str() {
@@ -155,7 +174,8 @@ pub(super) fn bounds(key: &str, only: bool) -> Option<(i64, i64)> {
         "password_history" | "password_reuse_interval" => u32::MAX as i64,
         "default_password_lifetime" => u16::MAX as i64,
         "disconnect_on_expired_password" if only => 1,
-        "sync_binlog" => u32::MAX as i64,
+        "sync_binlog" | "binlog_expire_logs_seconds" => u32::MAX as i64,
+        "lock_wait_timeout" => return Some((1, 31536000)),
         "replica_net_timeout" => 31536000,
         "innodb_flush_log_at_trx_commit" => 2,
         "max_connections" | "max_user_connections" => 100000,

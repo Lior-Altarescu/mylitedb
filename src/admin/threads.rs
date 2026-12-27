@@ -13,6 +13,7 @@ const SESSION_KEYS: &[&str] = &[
     "foreign_key_checks",
     "gtid_next",
     "innodb_lock_wait_timeout",
+    "lock_wait_timeout",
     "interactive_timeout",
     "auto_increment_increment",
     "net_write_timeout",
@@ -118,7 +119,7 @@ impl Database {
         if result.as_ref().is_err_and(|e| {
             e == gtid::PENDING
                 || e == gtid::CLAIM_PENDING
-                || (e.starts_with("1205 ") && !self.blockers.is_empty())
+                || (e.starts_with("1205 ") && (!self.blockers.is_empty() || self.global_blocker().is_some()))
         }) {
             return;
         }

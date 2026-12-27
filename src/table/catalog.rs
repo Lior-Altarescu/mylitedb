@@ -1,4 +1,5 @@
 use super::*;
+mod definition;
 
 impl Table {
     #[cfg(not(target_arch = "wasm32"))]
@@ -42,6 +43,7 @@ impl Table {
             }
         }
         if display {
+            self.display_definition(&mut definition);
             for ident in &mut definition.name.0 {
                 ident.quote_style = Some('`');
             }
@@ -62,6 +64,14 @@ impl Table {
             }
         }
         for (i, column) in definition.columns.iter_mut().enumerate() {
+            if self.options.unsigned_decimals.contains(&column.name.value.to_ascii_lowercase()) {
+                column.options.insert(0, ColumnOptionDef {
+                    name: None,
+                    option: ColumnOption::DialectSpecific(vec![
+                        sqlparser::tokenizer::Token::make_keyword("unsigned"),
+                    ]),
+                });
+            }
             if self.hidden(i) {
                 column.options.push(ColumnOptionDef {
                     name: None,
@@ -98,7 +108,9 @@ impl Table {
             let lines = format!("(\n  {}\n)", fields.join(",\n  "));
             sql = sql.replacen(&raw, &lines, 1);
         }
-        if !self.options.prefixes.is_empty()
+        if display || !self.options.prefixes.is_empty()
+            || !self.options.index_comments.is_empty()
+            || !self.options.descending.is_empty()
             || !self.options.hidden_indexes.is_empty()
             || !self.options.disabled_checks.is_empty()
         {
@@ -139,19 +151,26 @@ impl Table {
                         let parts = columns
                             .iter()
                             .map(|col| {
-                                match self
-                                    .options
-                                    .prefixes
-                                    .get(&(name.clone(), col.value.to_ascii_lowercase()))
-                                {
-                                    Some(len) => format!("{col}({len})"),
-                                    None => col.to_string(),
+                                let key = (name.clone(), col.value.to_ascii_lowercase());
+                                let mut part = col.to_string();
+                                if let Some(len) = self.options.prefixes.get(&key) {
+                                    part.push_str(&format!("({len})"));
                                 }
+                                if self.options.descending.contains(&key) {
+                                    part.push_str(" DESC");
+                                }
+                                part
                             })
                             .collect::<Vec<_>>()
-                            .join(", ");
+                            .join(if display { "," } else { ", " });
                         if raw != parts {
                             s = s.replacen(&format!("({raw})"), &format!("({parts})"), 1);
+                        }
+                        if let Some(comment) = self.options.index_comments.get(&name) {
+                            s.push_str(&format!(
+                                " COMMENT {}",
+                                Literal::SingleQuotedString(comment.clone())
+                            ));
                         }
                     }
                     if index_ddl::name_of(key)
@@ -789,6 +808,7 @@ impl Database {
                         Text("VIEW".into()),
                         Null,
                         Null,
+                        Null,
                     ]);
                 }
                 for (key_name, t) in self.permanent() {
@@ -837,6 +857,7 @@ impl Database {
                             }
                             .into()
                         })),
+                        Num(t.estimated_data_length()),
                     ]);
                 }
                 &[
@@ -848,6 +869,7 @@ impl Database {
                     "TABLE_COMMENT",
                     "ROW_FORMAT",
                     "TABLE_COLLATION",
+                    "DATA_LENGTH",
                 ]
             }
             "PARTITIONS" => {
@@ -907,7 +929,7 @@ impl Database {
                             DataType::LongText => Some((4294967295, 4294967295)),
                             _ => binary::width(&c.kind).map(|size| (size, size)),
                         };
-                        let ty = c.kind.to_string();
+                        let ty = t.column_type_name(c);
                         let simple = ty.split(['(', ' ']).next().unwrap().to_ascii_lowercase();
                         let (digits, scale) = match c.kind {
                             DataType::Decimal(spec) => {
@@ -1234,19 +1256,23 @@ impl Database {
             }
             "STATISTICS" => {
                 for (key_name, t) in self.permanent() {
-                    let (db_name, local) = schema::parts(key_name);
-                    let name = &local.to_string();
+                    let (db, name) = schema::parts(key_name);
                     for (index, idx) in &t.indexes {
-                        for (i, field) in idx.fields.iter().enumerate() {
-                            let label = idx.label.as_str();
+                        for (i, part) in t.index_parts(index, idx).into_iter().enumerate() {
                             rows.push(vec![
-                                Text(db_name.into()),
-                                Text(name.clone()),
-                                Text(label.into()),
+                                Text("def".into()),
+                                Text(db.into()),
+                                Text(name.into()),
                                 Num((!idx.unique) as i64),
+                                Text(db.into()),
+                                Text(idx.label.clone()),
                                 Num((i + 1) as i64),
-                                Text(t.columns[*field].name.clone()),
-                                idx.prefixes[i].map_or(Null, |n| Num(n as i64)),
+                                part.column.map_or(Null, Text),
+                                Text(part.collation.into()),
+                                Num(idx.cardinality(i) as i64),
+                                part.prefix.map_or(Null, |n| Num(n as i64)),
+                                Null,
+                                Text(part.nullable.into()),
                                 Text(
                                     if t.spatial_keys.contains(index) {
                                         "SPATIAL"
@@ -1255,25 +1281,39 @@ impl Database {
                                     }
                                     .into(),
                                 ),
+                                Text(String::new()),
+                                Text(
+                                    t.options
+                                        .index_comments
+                                        .get(index)
+                                        .cloned()
+                                        .unwrap_or_default(),
+                                ),
                                 Text(t.visibility(index).into()),
-                                Text("A".into()),
-                                Num(idx.cardinality(i) as i64),
+                                part.expression.map_or(Null, Text),
                             ]);
                         }
                     }
                 }
                 &[
+                    "TABLE_CATALOG",
                     "TABLE_SCHEMA",
                     "TABLE_NAME",
-                    "INDEX_NAME",
                     "NON_UNIQUE",
+                    "INDEX_SCHEMA",
+                    "INDEX_NAME",
                     "SEQ_IN_INDEX",
                     "COLUMN_NAME",
-                    "SUB_PART",
-                    "INDEX_TYPE",
-                    "IS_VISIBLE",
                     "COLLATION",
                     "CARDINALITY",
+                    "SUB_PART",
+                    "PACKED",
+                    "NULLABLE",
+                    "INDEX_TYPE",
+                    "COMMENT",
+                    "INDEX_COMMENT",
+                    "IS_VISIBLE",
+                    "EXPRESSION",
                 ]
             }
             _ => return Err("unsupported information_schema relation".into()),
@@ -1341,7 +1381,7 @@ fn record(names: &[&str], values: Vec<Value>, arrays: bool) -> Value {
 impl Index {
     // Index keys are ordered, so each distinct prefix starts a contiguous run.
     fn cardinality(&self, field: usize) -> usize {
-        if field + 1 == self.fields.len() {
+        if self.expression.is_some() || field + 1 == self.fields.len() {
             return self.entries.size();
         }
         let mut last = None;
@@ -1357,7 +1397,74 @@ impl Index {
     }
 }
 
+struct IndexPart {
+    column: Option<String>,
+    expression: Option<String>,
+    prefix: Option<usize>,
+    nullable: &'static str,
+    collation: &'static str,
+}
+
 impl Table {
+    // Functional keys have one expression in place of a physical column.
+    // SHOW INDEX and STATISTICS must expose identical key parts.
+    fn index_parts(&self, name: &str, idx: &Index) -> Vec<IndexPart> {
+        if let Some(term) = &idx.expression {
+            let expression = self
+                .options
+                .expressions
+                .iter()
+                .find(|(label, _)| label.eq_ignore_ascii_case(name))
+                .map(|(_, e)| {
+                    let mut expr = match e {
+                        Expr::Nested(inner) => (**inner).clone(),
+                        _ => e.clone(),
+                    };
+                    let _ = visit_expressions_mut(&mut expr, |e| {
+                        if let Expr::Identifier(id) = e {
+                            id.quote_style = Some('`');
+                        }
+                        std::ops::ControlFlow::<()>::Continue(())
+                    });
+                    if matches!(expr, Expr::BinaryOp { .. }) {
+                        format!("({expr})")
+                    } else {
+                        expr.to_string()
+                    }
+                });
+            let nullable = self
+                .columns
+                .iter()
+                .enumerate()
+                .any(|(i, c)| !c.required && term.references(i));
+            return vec![IndexPart {
+                column: None,
+                expression,
+                prefix: None,
+                nullable: if nullable { "YES" } else { "" },
+                collation: "A",
+            }];
+        }
+        idx.fields
+            .iter()
+            .enumerate()
+            .map(|(i, &field)| {
+                let c = &self.columns[field];
+                let descending = self
+                    .options
+                    .descending
+                    .contains(&(name.to_owned(), c.name.to_ascii_lowercase()));
+                IndexPart {
+                    column: Some(c.name.clone()),
+                    expression: None,
+                    prefix: idx.prefixes[i],
+                    nullable: if c.required { "" } else { "YES" },
+                    collation: if descending { "D" } else { "A" },
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn show_indexes(&self, table: &str, arrays: bool) -> Value {
         let columns = [
             "Table",
@@ -1382,8 +1489,7 @@ impl Table {
         for (name, idx) in indexes {
             let label = idx.label.as_str();
             let spatial = self.spatial_keys.contains(name);
-            for (i, &field) in idx.fields.iter().enumerate() {
-                let c = &self.columns[field];
+            for (i, part) in self.index_parts(name, idx).into_iter().enumerate() {
                 rows.push(record(
                     &columns,
                     vec![
@@ -1391,17 +1497,21 @@ impl Table {
                         json!(u8::from(!idx.unique)),
                         json!(label),
                         json!(i + 1),
-                        json!(c.name),
-                        json!("A"),
+                        json!(part.column),
+                        json!(part.collation),
                         json!(idx.cardinality(i)),
-                        json!(idx.prefixes[i]),
+                        json!(part.prefix),
                         Value::Null,
-                        json!(if c.required { "" } else { "YES" }),
+                        json!(part.nullable),
                         json!(if spatial { "SPATIAL" } else { "BTREE" }),
                         json!(""),
-                        json!(""),
+                        json!(self
+                            .options
+                            .index_comments
+                            .get(name)
+                            .map_or("", String::as_str)),
                         json!(self.visibility(name)),
-                        Value::Null,
+                        json!(part.expression),
                     ],
                     arrays,
                 ));
@@ -1505,7 +1615,7 @@ impl Table {
                 }
                 let mut values = vec![
                     json!(c.name),
-                    json!(c.kind.to_string().to_ascii_lowercase()),
+                    json!(self.column_type_name(c).to_ascii_lowercase()),
                     json!(if c.required { "NO" } else { "YES" }),
                     json!(self.key_flag(i)),
                     self.column_default(i).json(),
@@ -1619,6 +1729,16 @@ impl Database {
                 )
             });
         }
+        if !key.to_ascii_lowercase().starts_with("@@global.") {
+            match name.as_str() {
+                "lock_wait_timeout" => return Some(Num(self.metadata_lock_wait_seconds().into())),
+                "character_set_server" => return Some(Text(self.server_charset.into())),
+                "collation_server" => {
+                    return Some(Text(schema::server_collation(self.server_charset).into()))
+                }
+                _ => {}
+            }
+        }
         if name == "innodb_lock_wait_timeout" && !key.to_ascii_lowercase().starts_with("@@global.")
         {
             return Some(Num(self.lock_wait_seconds().into()));
@@ -1670,8 +1790,7 @@ impl Database {
             {
                 Null
             }
-            "character_set_server"
-            | "character_set_client"
+            "character_set_client"
             | "character_set_connection"
             | "character_set_results" => Text("utf8mb4".into()),
             "collation_connection" => Text(
@@ -1679,7 +1798,6 @@ impl Database {
                     .unwrap_or(collation::DEFAULT)
                     .into(),
             ),
-            "collation_server" => Text("utf8mb4_0900_ai_ci".into()),
             "sql_mode" => Text(
                 self.mode
                     .as_deref()

@@ -12,6 +12,7 @@ enum Output {
     Window(sets::Analytic, Box<sets::WindowUse>),
     Field(usize),
     Concat(concat::GroupConcat),
+    JsonAggregate(Box<document::Aggregate>),
     Aggregate(String, Option<usize>, bool),
 }
 impl Output {
@@ -189,6 +190,11 @@ impl Output {
                 Box::new(sets::WindowUse::bind(w, s, params)?),
             ));
         }
+        if matches!(name.as_str(), "JSON_ARRAYAGG" | "JSON_OBJECTAGG") {
+            return Ok(Self::JsonAggregate(Box::new(document::Aggregate::bind(
+                f, name == "JSON_OBJECTAGG", s, params,
+            )?)));
+        }
         if name == "GROUP_CONCAT" {
             return Ok(Self::Concat(concat::GroupConcat::bind(f, s, params)?));
         }
@@ -222,6 +228,7 @@ impl Output {
     }
     fn compute(&self, rows: &[Row], db: &Database) -> Result<Cell> {
         let (name, i) = match self {
+            Self::JsonAggregate(agg) => return agg.compute(rows),
             Self::Concat(c) => return c.compute(rows, db),
             Self::Window(..) => return Ok(Null),
             Self::Routine(t, args, signature, relaxed, truncate) => {
@@ -1023,7 +1030,9 @@ impl Database {
             || !inputs.values.is_empty()
             || outputs
                 .iter()
-                .any(|(_, o)| matches!(o, Output::Aggregate(..) | Output::Concat(_)));
+                .any(|(_, o)| {
+                    matches!(o, Output::Aggregate(..) | Output::Concat(_) | Output::JsonAggregate(_))
+                });
         require(locks.is_none() || (!grouped && !has_windows && having.is_none() && s.distinct.is_none()),
             "1235 42000 Locking grouped or distinct joins is unsupported")?;
         let group_error = if exprs.is_empty() {
@@ -1316,12 +1325,7 @@ fn bind_aggregates(
     args: &mut Args,
 ) -> Result<()> {
     match e {
-        Expr::Function(f)
-            if matches!(
-                f.name.to_string().to_ascii_uppercase().as_str(),
-                "SUM" | "COUNT" | "MIN" | "MAX" | "AVG" | "GROUP_CONCAT"
-            ) =>
-        {
+        e if grouped::is_aggregate(e) => {
             let name = format!("\0having{}", outputs.len());
             outputs.push((name.clone(), Output::parse(e, scope, db, args)?));
             *e = Expr::Identifier(Ident::new(name));

@@ -2,6 +2,9 @@ name: Publish npm package
 
 on:
   push:
+    # Main builds downloadable test artifacts. Only release events and
+    # explicitly allowed tags can enter the publish job.
+    branches: [main]
     tags: ['v0.1.0-rc.10']
   release:
     types: [published]
@@ -37,7 +40,7 @@ jobs:
           const { RELEASE_TAG, PRERELEASE, GITHUB_EVENT_NAME } = process.env;
           const preview = version.includes('-');
           if (name !== 'mylitedb') throw Error('Unexpected package name');
-          if (GITHUB_EVENT_NAME === 'push' && (RELEASE_TAG !== 'v0.1.0-rc.10' || RELEASE_TAG !== 'v' + version))
+          if (GITHUB_EVENT_NAME === 'push' && process.env.GITHUB_REF_TYPE === 'tag' && (RELEASE_TAG !== 'v0.1.0-rc.10' || RELEASE_TAG !== 'v' + version))
             throw Error('Unexpected prerelease tag');
           if (GITHUB_EVENT_NAME === 'release') {
             if (RELEASE_TAG !== 'v' + version) throw Error('Tag must match v' + version);
@@ -155,7 +158,9 @@ jobs:
           npm test
           npm install --no-save --package-lock=false --ignore-scripts mysql2@3.27.0
           npm run test:server
-          node .github/scripts/release-readme.mjs
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            node .github/scripts/release-readme.mjs
+          fi
           npm pack --ignore-scripts
           node .github/scripts/check-package.mjs mylitedb-*.tgz
           tar -xOf mylitedb-*.tgz package/README.md | cmp - README.md

@@ -170,6 +170,23 @@ impl Database {
         !self.server.column_grants(db, name).is_empty()
     }
 
+    pub(super) fn has_table_privilege(&self, key: &str) -> bool {
+        let (db, name) = schema::parts(key);
+        ACTIONS
+            .iter()
+            .chain(&[
+                "DELETE",
+                "CREATE",
+                "DROP",
+                "ALTER",
+                "INDEX",
+                "CREATE VIEW",
+                "SHOW VIEW",
+                "TRIGGER",
+            ])
+            .any(|p| self.server.permits(p, db, name))
+    }
+
     // A table-level DELETE or SHOW VIEW grant allows the report but exposes
     // no fields on its own. Check access before resolving the table or view.
     pub(crate) fn describe_privileges(&self, key: &str) -> Result<impl Fn(&str) -> String> {
@@ -177,20 +194,7 @@ impl Database {
         let grants = self.server.column_grants(db, name);
         let table = ACTIONS.map(|p| self.server.permits(p, db, name));
         require(
-            table.contains(&true)
-                || !grants.is_empty()
-                || [
-                    "DELETE",
-                    "CREATE",
-                    "DROP",
-                    "ALTER",
-                    "INDEX",
-                    "CREATE VIEW",
-                    "SHOW VIEW",
-                    "TRIGGER",
-                ]
-                .iter()
-                .any(|p| self.server.permits(p, db, name)),
+            !grants.is_empty() || self.has_table_privilege(key),
             TABLE_DENIED,
         )?;
         Ok(move |column: &str| {

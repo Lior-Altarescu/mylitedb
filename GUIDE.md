@@ -856,6 +856,10 @@ See [the compatibility report](COMPATIBILITY.md) for measurements, commands and 
 | Reads | Optional `FROM DUAL` on scalar queries, DISTINCT, LIMIT, OFFSET, named columns, wildcards, aliases, WHERE, chained INNER and LEFT JOIN with an equality between columns, GROUP BY and ORDER BY with columns, aliases, positions and simple expressions |
 | Aggregates | `GROUP_CONCAT([DISTINCT] expr [, expr ...] [ORDER BY ...] [SEPARATOR ...])`, DISTINCT on single input fields, COUNT(*), COUNT(column), MIN, MAX, SUM and AVG. NULL inputs are skipped. Integer and fixed-point SUM and AVG return decimal strings. AVG uses four extra fractional digits within the supported precision |
 
+`JSON_ARRAYAGG(value)` includes SQL NULL as JSON null. `JSON_OBJECTAGG(key, value)` keeps the last value for a repeated key and rejects NULL keys with error 3158. Both aggregates return SQL NULL for empty input. Input order can vary with the query plan.
+
+`SHOW CREATE TABLE` accepts a table privilege granted directly or through an active role, including schema-wide and global grants. A grant on individual columns alone does not expose the full definition.
+
 For deterministic concatenation, put the sort inside the aggregate. For example, `GROUP_CONCAT(column_name ORDER BY ordinal_position SEPARATOR ', ')` lists column names in declaration order. Rows with a NULL input are skipped. An empty group returns NULL. The default `group_concat_max_len` is 1024 bytes. Use `SET SESSION group_concat_max_len = 8192` to raise the limit. Truncation produces warning 1260 and preserves UTF-8 character boundaries.
 
 Use a named window to share a partition and ordering across functions. Here each row shows the number of orders so far and the total for the current order and up to two previous orders.

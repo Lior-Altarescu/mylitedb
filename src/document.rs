@@ -24,10 +24,78 @@ pub(super) fn parse(c: &Cell) -> Result<Value> {
 fn item(c: &Cell) -> Value {
     match c {
         Num(n) => json!(n),
+        Unsigned(n) => json!(n),
+        Wide(n) => serde_json::from_str(&n.to_plain_string()).unwrap_or(Value::Null),
         Fixed(d) => serde_json::from_str(&d.to_string()).unwrap_or(Value::Null),
         _ => c.json(),
     }
 }
+pub(super) struct Aggregate {
+    key: Option<Term>,
+    value: Term,
+}
+
+impl Aggregate {
+    pub(super) fn bind(f: &Function, object: bool, scope: &Scope, args: &mut Args) -> Result<Self> {
+        let FunctionArguments::List(list) = &f.args else {
+            return Err("expected JSON aggregate arguments".into());
+        };
+        require(
+            list.duplicate_treatment.is_none()
+                && list.clauses.is_empty()
+                && f.filter.is_none()
+                && f.null_treatment.is_none()
+                && f.within_group.is_empty()
+                && f.parameters == FunctionArguments::None,
+            "invalid JSON aggregate options",
+        )?;
+        require(
+            list.args.len() == if object { 2 } else { 1 },
+            "1582 42000 Incorrect parameter count for JSON aggregate",
+        )?;
+        let mut bind = |arg: &FunctionArg| {
+            let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg else {
+                return Err("expected JSON aggregate expression".into());
+            };
+            Term::bind(e, scope, args)
+        };
+        let key = if object {
+            Some(bind(&list.args[0])?)
+        } else {
+            None
+        };
+        Ok(Self {
+            key,
+            value: bind(&list.args[usize::from(object)])?,
+        })
+    }
+
+    pub(super) fn compute(&self, rows: &[Row]) -> Result<Cell> {
+        if rows.is_empty() {
+            return Ok(Null);
+        }
+        if let Some(key) = &self.key {
+            let mut map = serde_json::Map::new();
+            for row in rows {
+                let name = key.eval(row)?;
+                require(
+                    name != Null,
+                    "3158 22032 JSON documents may not contain NULL member names.",
+                )?;
+                // MySQL keeps the last value for each duplicate member name.
+                map.insert(functions::string(&name), item(&self.value.eval(row)?));
+            }
+            Ok(doc(Value::Object(map)))
+        } else {
+            let mut array = Vec::with_capacity(rows.len());
+            for row in rows {
+                array.push(item(&self.value.eval(row)?));
+            }
+            Ok(doc(Value::Array(array)))
+        }
+    }
+}
+
 enum Step {
     AnyIndex,
     AnyKey,

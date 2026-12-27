@@ -251,6 +251,8 @@ A fork shares unchanged data with its seed. Writes copy the affected tree paths.
 
 ## Contributing
 
+To test the latest `main` build without Rust, open a successful [build on GitHub Actions](https://github.com/Lior-Altarescu/mylitedb/actions/workflows/publish.yml?query=branch%3Amain), download the **npm-package** artifact and unzip it. In the extracted directory, run `npm install --save-dev ./mylitedb-*.tgz mysql2`. GitHub requires sign-in for artifact downloads. These builds do not change the npm release.
+
 Include the smallest SQL example that reproduces the issue, the MySQL version, and the expected and actual results. Remove credentials and customer data before sharing.
 
 The npm package includes native servers. For a Git checkout, build the server locally with Rust before running the server suite. Rebuild after changing the engine or switching revisions.

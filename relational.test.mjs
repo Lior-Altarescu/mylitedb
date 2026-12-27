@@ -513,3 +513,13 @@ blobConcat.close();
     db.close();
   }
 }
+
+{
+  const {jsonAggregates} = await import("./differential/json-aggregates.mjs");
+  const db = new MyLiteDB();
+  try {
+    await jsonAggregates((sql,args) => db.query(sql,args).rows);
+  } finally {
+    db.close();
+  }
+}

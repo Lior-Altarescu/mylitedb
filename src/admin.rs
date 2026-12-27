@@ -823,6 +823,22 @@ impl Database {
                 self.check_write()?;
                 return s.authorize_view(&self.table_key(name)?, *or_replace, opts);
             }
+            // SHOW CREATE DATABASE uses a synthetic table AST. Never grant
+            // database access through a same-named table.
+            program::Command::Sql(
+                Statement::ShowCreate {
+                    obj_type: ShowCreateObject::Table,
+                    obj_name,
+                },
+                opts,
+            ) if !opts.schema_show => {
+                let key = self.table_key(obj_name)?;
+                self.check_table_lock(&key, false)?;
+                return require(
+                    admin || self.temporary.contains(&key) || self.has_table_privilege(&key),
+                    "1142 42000 SHOW command denied for table",
+                );
+            }
             program::Command::Sql(stmt, _) => stmt,
             program::Command::ShowEvents(_) => return Ok(()),
             program::Command::Program(program::Definition::Event(e), ..) => {

@@ -2,7 +2,7 @@ use super::*;
 use std::{borrow::Cow, ops::ControlFlow};
 
 pub(super) fn is_aggregate(e: &Expr) -> bool {
-    matches!(e,Expr::Function(f) if f.over.is_none() && matches!(f.name.to_string().to_ascii_uppercase().as_str(),"GROUP_CONCAT"|"COUNT"|"SUM"|"AVG"|"MIN"|"MAX"))
+    matches!(e,Expr::Function(f) if f.over.is_none() && matches!(f.name.to_string().to_ascii_uppercase().as_str(),"JSON_ARRAYAGG"|"JSON_OBJECTAGG"|"GROUP_CONCAT"|"COUNT"|"SUM"|"AVG"|"MIN"|"MAX"))
 }
 
 // Group aggregates inside OVER and its arguments are evaluated once per group.

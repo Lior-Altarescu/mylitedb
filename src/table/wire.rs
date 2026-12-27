@@ -918,6 +918,11 @@ fn computed_field<'a>(
     signed_difference: bool,
 ) -> Option<Value> {
     match expr {
+        Expr::Function(f) if matches!(f.name.to_string().to_ascii_uppercase().as_str(),
+            "JSON_ARRAYAGG" | "JSON_OBJECTAGG") => {
+            Some(json!({"type":245, "length":u32::MAX-3, "flags":128,
+                "decimals":31, "charset":charset}))
+        }
         Expr::Nested(inner) => computed_field(inner, lookup, charset, version, signed_difference),
         Expr::Convert {
             charset: Some(cs), ..

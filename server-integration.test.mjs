@@ -3529,3 +3529,50 @@ test("server and cluster reject stale or unversioned native builds", {
     }
   }
 });
+
+test("JSON aggregates preserve JSON types, metadata and NULL values", () =>
+  withServer(async server => {
+    const {jsonAggregates} = await import("./differential/json-aggregates.mjs");
+    await jsonAggregates(server.query.bind(server));
+    const client = await server.connect();
+    try {
+      const [rows,fields] = await client.execute(
+        "SELECT JSON_ARRAYAGG(v) a, JSON_OBJECTAGG(id,v) o FROM agg WHERE id>?", [3]);
+      assert.deepEqual(rows,[{a:null,o:null}]);
+      assert.deepEqual(fields.map(f=>f.columnType),[245,245]);
+    } finally {
+      await client.end();
+    }
+  }, {version:"8.4"}));
+
+test("SHOW CREATE TABLE accepts effective table grants and rejects column-only access", () =>
+  withServer(async server => {
+    await server.query("CREATE TABLE t(id INT, secret INT)");
+    await server.query("CREATE TABLE other_t(id INT)");
+    await server.query("CREATE USER 'reader'@'%'");
+    await server.query("GRANT SELECT(id) ON ddl_test.t TO 'reader'@'%'");
+    const client = await server.connect({user:"reader",password:""});
+    try {
+      const show = () => client.query("SHOW CREATE TABLE ddl_test.t");
+      await assert.rejects(show(),{errno:1142});
+      for (const grant of ["SELECT","TRIGGER"]) {
+        await server.query(`GRANT ${grant} ON ddl_test.t TO 'reader'@'%'`);
+        assert.match((await show())[0][0]["Create Table"], /secret/);
+        await assert.rejects(client.query("SHOW CREATE TABLE other_t"),{errno:1142});
+        await server.query(`REVOKE ${grant} ON ddl_test.t FROM 'reader'@'%'`);
+        await assert.rejects(show(),{errno:1142});
+      }
+      await server.query("CREATE ROLE inspect_role");
+      await server.query("GRANT SELECT ON ddl_test.* TO inspect_role");
+      await server.query("GRANT inspect_role TO 'reader'@'%'");
+      await client.query("SET ROLE ALL");
+      assert.match((await show())[0][0]["Create Table"], /secret/);
+      await client.query("SET ROLE NONE");
+      await assert.rejects(show(),{errno:1142});
+      await server.query("GRANT SELECT, TRIGGER ON *.* TO 'reader'@'%'");
+      assert.match((await show())[0][0]["Create Table"], /secret/);
+      await assert.rejects(client.query("SHOW CREATE DATABASE ddl_test"),{errno:1227});
+    } finally {
+      await client.end();
+    }
+  }, {version:"8.4"}));

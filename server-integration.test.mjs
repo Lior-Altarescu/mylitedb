@@ -3738,3 +3738,49 @@ test("single-return CHAR function and generated primary key prefix work through 
     assert.equal(indexes[2].Index_type, "FULLTEXT");
     assert.equal(indexes[2].Collation, null);
   }, {version:"8.4"}));
+
+test("column discovery follows the selected schema and respects read grants", () =>
+  withServer(async server => {
+    const admin = await server.connect();
+    try {
+      await admin.query("CREATE TABLE reference_records(batch_key VARBINARY(16), serial_code VARCHAR(36), payload JSON, PRIMARY KEY(batch_key,serial_code))");
+      await admin.query("CREATE DATABASE reference_catalog");
+      await admin.query("CREATE TABLE reference_catalog.reference_records(other_code INT)");
+      await admin.query("CREATE TABLE reference_catalog.reference_private(private_code INT)");
+      await admin.query("CREATE TABLE reference_catalog.reference_partial(public_code INT, private_code INT)");
+      const password = randomBytes(24).toString("hex");
+      await admin.query("CREATE USER reference_observer IDENTIFIED BY ?", [password]);
+      await admin.query("GRANT SELECT ON reference_archive.* TO reference_observer");
+      await admin.query("GRANT SELECT ON reference_catalog.reference_records TO reference_observer");
+      await admin.query("GRANT SELECT(public_code) ON reference_catalog.reference_partial TO reference_observer");
+      const reader = await server.connect({user:"reference_observer", password, database:undefined});
+      try {
+        const lookup = "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION";
+        const expected = ["batch_key", "serial_code", "payload"];
+        for (const client of [admin, reader]) {
+          await client.query("USE reference_archive");
+          const [literal] = await client.query(lookup.replace("DATABASE()", "'reference_archive'"), ["reference_records"]);
+          assert.deepEqual(literal.map(row => row.COLUMN_NAME), expected);
+          assert.deepEqual((await client.query(lookup, ["reference_records"]))[0], literal);
+          assert.deepEqual((await client.execute(lookup, ["reference_records"]))[0], literal);
+          assert.deepEqual((await client.execute(lookup, ["reference_missing"]))[0], []);
+          for (const command of ["SHOW COLUMNS", "SHOW FULL COLUMNS"]) {
+            const [fields] = await client.query(command + " FROM reference_records");
+            assert.deepEqual(fields.map(row => row.Field), expected);
+          }
+          await client.query("USE reference_catalog");
+          assert.deepEqual((await client.execute(lookup, ["reference_records"]))[0], [{COLUMN_NAME:"other_code"}]);
+        }
+        for (const command of ["SHOW COLUMNS", "SHOW FULL COLUMNS"]) {
+          assert.deepEqual((await reader.query(command + " FROM reference_records"))[0].map(row => row.Field), ["other_code"]);
+          assert.deepEqual((await reader.query(command + " FROM reference_partial"))[0].map(row => row.Field), ["public_code"]);
+          await assert.rejects(reader.query(command + " FROM reference_private"), {errno:1142});
+        }
+        await assert.rejects(reader.query("DELETE FROM reference_records"), {errno:1142});
+      } finally {
+        await reader.end();
+      }
+    } finally {
+      await admin.end();
+    }
+  }, {version:"8.4", database:"reference_archive"}));

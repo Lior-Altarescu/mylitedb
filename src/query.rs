@@ -81,13 +81,10 @@ impl Output {
                         "1305 42000 FUNCTION ddl_test.version_with_update does not exist".into(),
                     )
                 }
-                "DATABASE" if db.catalog.is_none() && db.schema().is_empty() => {
-                    return Ok(Self::Constant(Null))
-                }
                 "DATABASE" => {
-                    return Ok(Self::Constant(Text(
-                        db.catalog.clone().unwrap_or_else(|| db.schema().to_owned()),
-                    )))
+                    return Ok(Self::Constant(
+                        db.current_database().map_or(Null, |n| Text(n.into())),
+                    ))
                 }
                 "CURRENT_ROLE" => return Ok(Self::Constant(Text(db.server.current_roles()))),
                 "USER" | "SESSION_USER" => {
@@ -652,6 +649,11 @@ impl Database {
         }
     }
 
+    fn current_database(&self) -> Option<&str> {
+        let name = self.catalog.as_deref().unwrap_or_else(|| self.schema());
+        (!name.is_empty()).then_some(name)
+    }
+
     pub(crate) fn select(
         &self, q: &Query, args: &mut Args, arrays: bool, labels: &[(usize, String)],
         locks: Option<&mut JoinLocks>,
@@ -938,9 +940,29 @@ impl Database {
             grouped::check_filter(e, &[])?;
             let mut filter = e.clone();
             let _ = visit_expressions_mut(&mut filter, |expr| {
-                if matches!(expr,Expr::Function(f) if matches!(f.name.to_string().to_ascii_uppercase().as_str(),"CONNECTION_ID"|"PS_CURRENT_THREAD_ID") && matches!(&f.args,FunctionArguments::List(a) if a.args.is_empty() && a.clauses.is_empty()) && f.over.is_none())
-                {
-                    *expr = Expr::Value(Literal::Number(self.session_id.to_string(), false));
+                // Resolve session functions on the execution copy, so prepared
+                // queries observe USE without modifying their cached expression.
+                if let Expr::Function(f) = expr {
+                    if f.over.is_none()
+                        && matches!(&f.args, FunctionArguments::List(a) if a.args.is_empty() && a.clauses.is_empty())
+                    {
+                        match f.name.to_string().to_ascii_uppercase().as_str() {
+                            "DATABASE" => {
+                                *expr = Expr::Value(
+                                    self.current_database().map_or(Literal::Null, |name| {
+                                        Literal::SingleQuotedString(name.into())
+                                    }),
+                                );
+                            }
+                            "CONNECTION_ID" | "PS_CURRENT_THREAD_ID" => {
+                                *expr = Expr::Value(Literal::Number(
+                                    self.session_id.to_string(),
+                                    false,
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 std::ops::ControlFlow::<()>::Continue(())
             });

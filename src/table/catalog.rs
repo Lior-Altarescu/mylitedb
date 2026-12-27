@@ -218,11 +218,9 @@ impl Table {
                 sql.replace_range(start..start + raw.len(), &rendered);
             }
         }
-        if display {
-            if let Some(format) = &self.options.row_format {
-                sql.push_str(" ROW_FORMAT=");
-                sql.push_str(format);
-            }
+        if let Some(format) = &self.options.row_format {
+            sql.push_str(" ROW_FORMAT=");
+            sql.push_str(format);
         }
         if !self.options.partition.is_empty() {
             sql.push_str(" PARTITION BY ");

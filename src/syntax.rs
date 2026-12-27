@@ -656,7 +656,7 @@ fn extended(tokens: &[Token]) -> Result<(Statement, Options)> {
                 continue;
             }
             if word(t) == "ROW_FORMAT" {
-                preserve = true;
+                // Stored structurally so ALTER can rebuild and serialize the table.
                 tail = &tail[1..];
                 if tail.first() == Some(&Token::Eq) {
                     tail = &tail[1..];

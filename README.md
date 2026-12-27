@@ -14,6 +14,11 @@ If you only need SQL, run the same Rust engine inside Node.js or a browser with 
 >
 > MyLiteDB implements a subset of MySQL 8.4 and newer. Keep real MySQL tests for [behaviors your application depends on](#compatibility).
 
+**Testing the latest changes?** [Download a build from `main`](#contributing). The install commands below use the published npm release.
+
+- **RC18** resolves `DATABASE()` in metadata filters on each execution, including after `USE`. Tables created with `ROW_FORMAT=DYNAMIC` can keep that setting through primary key changes. Readers can inspect permitted columns with `SHOW COLUMNS` and `SHOW FULL COLUMNS`.
+- **RC17** added index size estimates, single-table `EXPLAIN` plans, and optional legacy authentication for MySQL 8.4 test fixtures. See the [user guide](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md) for options and limitations.
+
 ## See it in action
 
 MyLiteDB is an embedded, MySQL-compatible database for Node.js and browsers. See how to run SQL in memory, connect with `mysql2`, isolate parallel tests, and promote a local replica.

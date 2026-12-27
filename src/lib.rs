@@ -27,6 +27,7 @@ mod online;
 mod prepared;
 mod program;
 mod query;
+pub const SLEEP_PENDING: &str = "Internal sleep pending";
 mod schema;
 mod session;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1107,6 +1108,9 @@ impl Database {
                 self.modify(prior, tables.pop().unwrap(), None, d.selection, args)
             }
             Statement::Query(q) => {
+                if let Some(result) = self.sleep_query(&q, args, arrays, &options.labels)? {
+                    return Ok(result);
+                }
                 let mut result = self.select(
                     &q,
                     args,

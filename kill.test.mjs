@@ -96,3 +96,31 @@ test("KILL respects session ownership and SYSTEM_USER", async () => {
     }
   }, { executable: process.env.MYLITEDB_TEST_BINARY });
 });
+
+test("SLEEP yields to other sessions and KILL QUERY returns 1", async () => {
+  await helpers.withServer(async (server) => {
+    const sleeper = await server.connect();
+    try {
+      const start = performance.now();
+      const [rows] = await sleeper.execute("SELECT SLEEP(?) AS waited", [0.05]);
+      assert.deepEqual(rows, [{ waited: 0 }]);
+      assert.ok(performance.now() - start >= 45);
+      const pending = sleeper.query("SELECT SLEEP(8) AS interrupted");
+      const deadline = Date.now() + 3000;
+      while (!(await server.query("SHOW PROCESSLIST")).some(
+        (r) => r.Id === sleeper.threadId && r.State === "User sleep",
+      )) {
+        assert.ok(Date.now() < deadline, "SLEEP was not visible");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await server.query(`KILL QUERY ${sleeper.threadId}`);
+      assert.deepEqual((await pending)[0], [{ interrupted: 1 }]);
+      assert.deepEqual((await sleeper.query("SELECT SLEEP(0)"))[0], [{"SLEEP(0)": 0}]);
+      for (const value of ["NULL", "-1"]) {
+        await assert.rejects(sleeper.query(`SELECT SLEEP(${value})`), {errno: 1210});
+      }
+    } finally {
+      await sleeper.end();
+    }
+  }, { executable: process.env.MYLITEDB_TEST_BINARY });
+});

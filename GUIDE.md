@@ -1078,7 +1078,7 @@ Under `READ UNCOMMITTED`, a plain read can see successful statements from anothe
 
 Locking reads and writes use current committed rows. Disjoint updates can merge on commit. Single-table reads and joins over base tables support `FOR UPDATE`, `FOR SHARE`, `NOWAIT` and `SKIP LOCKED`. Embedded conflicting writes return 1205 immediately. NOWAIT returns 3572. The server uses the session innodb_lock_wait_timeout value for blocked writes, defaulting to 50 seconds. When the server detects a deadlock, it rolls back the transaction with the lowest estimated weight in the cycle. The victim receives error 1213 with SQLSTATE 40001. Retry the whole transaction. A lock timeout (1205) can leave earlier writes pending, so roll back before retrying.
 
-Inspect `information_schema.innodb_trx` for `trx_weight`, `trx_rows_modified`, `trx_rows_locked`, `trx_lock_structs`, `trx_isolation_level` and `trx_is_read_only`. Lock counts approximate small tables and can differ from InnoDB on multi-page scans and secondary indexes.
+Inspect `information_schema.innodb_trx` for `trx_tables_locked`, `trx_started`, `trx_wait_started`, `trx_weight`, `trx_rows_modified`, `trx_rows_locked`, `trx_lock_structs`, `trx_isolation_level` and `trx_is_read_only`. Lock IDs are local to MyLiteDB. Memory use and lock counts approximate small tables and can differ from InnoDB on multi-page scans and secondary indexes.
 
 Commit, full rollback, reset and close release locks. A new BEGIN and ordinary non-temporary table DDL commit pending shared writes. Locking reads support LIMIT with simple column ordering.
 
@@ -1493,7 +1493,9 @@ The server adapter uses asynchronous queries, a dedicated session and disposable
 
 ### Schema inspection and query plans
 
-`EXPLAIN FORMAT=JSON SELECT COUNT(*) FROM t` returns a single `EXPLAIN` column. Parse it with `JSON.parse(rows[0].EXPLAIN)` to read `query_block.table.rows_examined_per_scan`. MyLiteDB estimates a scan from the current row count for simple single-table queries. Costs and filter selectivity are estimates. Joins and grouped plans are outside this subset.
+`EXPLAIN FORMAT=JSON SELECT COUNT(*) FROM t` returns a single `EXPLAIN` column. Parse it with `JSON.parse(rows[0].EXPLAIN)` to read `query_block.table.rows_examined_per_scan`. MyLiteDB estimates a scan from the current row count for simple single-table queries. For an ordered query such as `EXPLAIN FORMAT=JSON SELECT * FROM e ORDER BY id`, read `query_block.ordering_operation.table`. MyLiteDB sorts in memory and reports `using_filesort: true`. Costs and filter selectivity are estimates. Joins and grouped plans are outside this subset.
+
+Text prefix indexes such as `CREATE TABLE t (d LONGTEXT, INDEX i (d(50)))` use character counts. The engine checks key size in bytes using the character set. Query `information_schema.COLUMNS` for `CHARACTER_SET_NAME`, `COLLATION_NAME` and `GENERATION_EXPRESSION`.
 
 A composite index can combine ordinary columns and expressions, including one array cast. For example,
 
@@ -1508,6 +1510,8 @@ CREATE TABLE inventory (
 Use `SHOW INDEX` or `information_schema.STATISTICS` to inspect each key part. The engine maintains these entries on writes. It does not use them to accelerate JSON membership predicates.
 
 ## Server administration for tests
+
+- A standalone `SELECT SLEEP(0.5)` waits half a second and returns 0 on the native server. Other connections remain usable. `KILL QUERY` interrupts the sleep and returns 1 to the caller. Positive delays are unsupported in the synchronous WebAssembly engine.
 
 - Use `FLUSH TABLES WITH READ LOCK` with the global `RELOAD` or `FLUSH_TABLES` privilege. It commits pending work and holds a global read lock until `UNLOCK TABLES`, session reset or disconnect. Other sessions can read. On TCP, conflicting writers wait up to `lock_wait_timeout` seconds. Each holder must release its own lock.
 - `SET GLOBAL max_connections = DEFAULT` restores the compiled default. The server also tracks `sync_binlog`, `innodb_max_dirty_pages_pct`, `innodb_flush_log_at_trx_commit`, `binlog_expire_logs_seconds` and `character_set_server`. The storage settings support configuration tests without simulating physical disk flushes or automatic log expiration.

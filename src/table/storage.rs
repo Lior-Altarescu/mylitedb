@@ -62,7 +62,8 @@ impl Table {
                     1
                 }
             }
-            Text | TinyBlob | Blob(_) | MediumBlob | LongBlob => 10,
+            TinyText | Text | MediumText | LongText | TinyBlob | Blob(_) | MediumBlob
+            | LongBlob => 10,
             _ => 4,
         };
         require(width <= 65535, "column too large")?;
@@ -110,7 +111,15 @@ impl Table {
                 require(
                     !matches!(
                         c.kind,
-                        Text | TinyBlob | Blob(_) | MediumBlob | LongBlob | JSON
+                        TinyText
+                            | Text
+                            | MediumText
+                            | LongText
+                            | TinyBlob
+                            | Blob(_)
+                            | MediumBlob
+                            | LongBlob
+                            | JSON
                     ),
                     "1163 42000 The used table type doesn't support BLOB/TEXT columns",
                 )?;
@@ -156,31 +165,53 @@ impl Table {
                 .prefixes
                 .get(&(name.into(), c.name.to_ascii_lowercase()))
                 .copied();
-            let unit = match c.kind {
-                Char(_) | Varchar(_) | Text => self.charset_bytes(),
-                _ => 1,
+            // Row storage uses a small descriptor for large objects. Index
+            // prefixes refer to the value itself, in characters for text
+            // and bytes for binary data.
+            let text = matches!(c.kind, TinyText | Text | MediumText | LongText);
+            let unit = if text {
+                match c.collation.split('_').next() {
+                    Some("ascii" | "latin1" | "binary") => 1,
+                    Some("utf8" | "utf8mb3") => 3,
+                    _ => 4,
+                }
+            } else if matches!(c.kind, Char(_) | Varchar(_)) {
+                self.charset_bytes()
+            } else {
+                1
             };
-            if matches!(c.kind, Text | TinyBlob | Blob(_) | MediumBlob | LongBlob) {
-                require(prefix.is_some(), "TEXT and BLOB keys need a prefix")?;
-                width = crate::binary::width(&c.kind).unwrap_or(65535);
+            let large = text || matches!(c.kind, TinyBlob | Blob(_) | MediumBlob | LongBlob);
+            if large {
+                if prefix.is_none() {
+                    return Err(format!("1170 42000 BLOB/TEXT column '{}' used in key specification without a key length", c.name));
+                }
+                width = match c.kind {
+                    TinyText | TinyBlob => 255,
+                    MediumText | MediumBlob => 16_777_215,
+                    LongText | LongBlob => 4_294_967_295,
+                    _ => 65_535,
+                };
             }
             if let Some(n) = prefix {
+                if n == 0 {
+                    return Err(format!(
+                        "1391 HY000 Key part '{}' length cannot be 0",
+                        c.name
+                    ));
+                }
+                if large && n > width / unit {
+                    return Err(format!(
+                        "1071 42000 Specified key was too long; max key length is {} bytes",
+                        width.min(part_max)
+                    ));
+                }
                 require(
-                    matches!(
-                        c.kind,
-                        Text | TinyBlob
-                            | Blob(_)
-                            | MediumBlob
-                            | LongBlob
-                            | Varchar(_)
-                            | Char(_)
-                            | Binary(_)
-                            | Varbinary(_)
-                    ) && n > 0
-                        && n <= width / unit,
+                    large
+                        || matches!(c.kind, Varchar(_) | Char(_) | Binary(_) | Varbinary(_))
+                            && n <= width / unit,
                     "invalid key prefix",
                 )?;
-                if n * unit == width {
+                if !large && n * unit == width {
                     prefix = None;
                 }
                 width = n * unit;
@@ -189,11 +220,19 @@ impl Table {
                 prefix = Some(part_max / unit);
                 width = part_max;
             }
-            require(width <= part_max, "index part too wide")?;
+            if width > part_max {
+                return Err(format!(
+                    "1071 42000 Specified key was too long; max key length is {part_max} bytes"
+                ));
+            }
             total += width;
             widths.push(prefix.map(|n| n as usize));
         }
-        require(total <= max, "index too wide")?;
+        if total > max {
+            return Err(format!(
+                "1071 42000 Specified key was too long; max key length is {max} bytes"
+            ));
+        }
         Ok(widths)
     }
 }

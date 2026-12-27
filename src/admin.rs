@@ -193,15 +193,21 @@ struct Activity {
     modified: usize,
     locked: usize,
     structures: usize,
+    tables_locked: usize,
+    started: chrono::NaiveDateTime,
+    wait_started: Option<chrono::NaiveDateTime>,
+    unique_checks: bool,
+    foreign_key_checks: bool,
     isolation: Option<TransactionIsolationLevel>,
     read_only: bool,
     waiting: Vec<u32>,
     global_wait: Option<u32>,
-    gtid_wait: Option<GtidWait>,
+    query_wait: Option<QueryWait>,
     #[cfg(not(target_arch = "wasm32"))]
     state_since: Option<std::time::Instant>,
 }
-struct GtidWait {
+struct QueryWait {
+    sleeping: bool,
     assignment: bool,
     sql: Option<String>,
 }
@@ -365,6 +371,10 @@ impl Server {
         a.transaction = db.transaction.is_some();
         if let Some(tx) = &db.transaction {
             a.modified = tx.work.modified;
+            a.started = tx.started;
+            a.tables_locked = tx.work.tables_locked();
+            a.unique_checks = !db.unique_checks_disabled;
+            a.foreign_key_checks = !db.foreign_checks_disabled;
             a.structures = tx.work.structures() + usize::from(!db.blockers.is_empty());
             a.locked = tx.work.locked + usize::from(!db.blockers.is_empty());
             a.isolation = Some(tx.isolation);
@@ -372,8 +382,13 @@ impl Server {
         }
         // Polling the same pending command must not restart its timer.
         #[cfg(not(target_arch = "wasm32"))]
-        if a.gtid_wait.is_none() && (a.waiting.is_empty() || db.blockers.is_empty()) {
+        if a.query_wait.is_none() && (a.waiting.is_empty() || db.blockers.is_empty()) {
             a.state_since = Some(std::time::Instant::now());
+        }
+        if db.blockers.is_empty() {
+            a.wait_started = None;
+        } else if a.waiting.is_empty() {
+            a.wait_started = Some(temporal::clock());
         }
         a.waiting.clone_from(&db.blockers);
         a.account = self.account.clone();
@@ -897,7 +912,11 @@ impl Database {
         self.server.permits(privilege, "*", "*")
     }
     pub fn begin_gtid_wait(&self, assignment: bool, sql: Option<&str>) {
-        self.server.activity.borrow_mut().gtid_wait = Some(GtidWait {
+        self.begin_query_wait(assignment, false, sql);
+    }
+    pub fn begin_query_wait(&self, assignment: bool, sleeping: bool, sql: Option<&str>) {
+        self.server.activity.borrow_mut().query_wait = Some(QueryWait {
+            sleeping,
             assignment,
             sql: sql.map(str::to_owned),
         });
@@ -906,13 +925,13 @@ impl Database {
         self.server
             .activity
             .borrow()
-            .gtid_wait
+            .query_wait
             .as_ref()
             .is_some_and(|w| w.assignment)
     }
     pub fn end_wait(&mut self) {
         self.clear_global_wait();
-        self.server.activity.borrow_mut().gtid_wait = None;
+        self.server.activity.borrow_mut().query_wait = None;
         self.blockers.clear();
         self.server.observe(self);
     }
@@ -1167,6 +1186,7 @@ impl Database {
                     t.to_ascii_lowercase().as_str(),
                     "views"
                         | "columns"
+                        | "innodb_trx"
                         | "character_sets"
                         | "collations"
                         | "collation_character_set_applicability"
@@ -2372,7 +2392,7 @@ impl Database {
                     Text("localhost".into()),
                     Text(a.db.clone()),
                     Text(
-                        if me || !a.waiting.is_empty() || a.gtid_wait.is_some() || a.global_wait.is_some() {
+                        if me || !a.waiting.is_empty() || a.query_wait.is_some() || a.global_wait.is_some() {
                             "Query"
                         } else {
                             "Sleep"
@@ -2381,7 +2401,9 @@ impl Database {
                     ),
                     Num(elapsed),
                     Text(
-                        if a.gtid_wait.is_some() {
+                        if a.query_wait.as_ref().is_some_and(|w| w.sleeping) {
+                            "User sleep"
+                        } else if a.query_wait.is_some() {
                             "Waiting for GTID to be committed"
                         } else if a.global_wait.is_some() {
                             "Waiting for global read lock"
@@ -2392,7 +2414,7 @@ impl Database {
                         }
                         .into(),
                     ),
-                    a.gtid_wait
+                    a.query_wait
                         .as_ref()
                         .and_then(|w| w.sql.clone())
                         .map_or(Null, Text),
@@ -2786,45 +2808,76 @@ impl Database {
                     &[
                         "trx_id",
                         "trx_state",
+                        "trx_started",
+                        "trx_requested_lock_id",
+                        "trx_wait_started",
+                        "trx_weight",
                         "trx_mysql_thread_id",
                         "trx_query",
-                        "trx_weight",
+                        "trx_operation_state",
+                        "trx_tables_in_use",
+                        "trx_tables_locked",
                         "trx_lock_structs",
+                        "trx_lock_memory_bytes",
                         "trx_rows_locked",
                         "trx_rows_modified",
+                        "trx_concurrency_tickets",
                         "trx_isolation_level",
+                        "trx_unique_checks",
+                        "trx_foreign_key_checks",
+                        "trx_last_foreign_key_error",
+                        "trx_adaptive_hash_latched",
+                        "trx_adaptive_hash_timeout",
                         "trx_is_read_only",
+                        "trx_autocommit_non_locking",
+                        "trx_schedule_weight",
                     ],
                     s.sessions
                         .iter()
                         .filter_map(Weak::upgrade)
                         .filter_map(|r| {
                             let a = r.borrow();
-                            a.transaction.then(|| {
-                                vec![
-                                    Text(a.id.to_string()),
-                                    Text(
-                                        if !a.waiting.is_empty() {
-                                            "LOCK WAIT"
-                                        } else {
-                                            "RUNNING"
-                                        }
-                                        .into(),
-                                    ),
-                                    Num(a.id as i64),
-                                    Null,
-                                    Num((a.structures + a.modified) as i64),
-                                    Num(a.structures as i64),
-                                    Num(a.locked as i64),
-                                    Num(a.modified as i64),
-                                    Text(
-                                        a.isolation
-                                            .unwrap_or(TransactionIsolationLevel::RepeatableRead)
-                                            .to_string(),
-                                    ),
-                                    Num(a.read_only.into()),
-                                ]
-                            })
+                            if !a.transaction {
+                                return None;
+                            }
+                            let timestamp = |dt: chrono::NaiveDateTime| {
+                                Text(temporal::display_timestamp(
+                                    &dt.format("%Y-%m-%d %H:%M:%S").to_string(),
+                                ))
+                            };
+                            let waiting = !a.waiting.is_empty();
+                            // The lock model tracks owners, not InnoDB pages. The
+                            // requested ID is local to this wait. Estimate the first
+                            // small lock heap, without reporting physical allocations.
+                            Some(vec![
+                                Text(a.id.to_string()),
+                                Text(if waiting { "LOCK WAIT" } else { "RUNNING" }.into()),
+                                timestamp(a.started),
+                                a.waiting.first().map_or(Null, |id| Text(format!("{}:{id}", a.id))),
+                                a.wait_started.map_or(Null, timestamp),
+                                Num((a.structures + a.modified) as i64),
+                                Num(a.id as i64),
+                                a.query_wait.as_ref().and_then(|w| w.sql.clone()).map_or(Null, Text),
+                                Null,
+                                Num(waiting.into()),
+                                Num(a.tables_locked.max(usize::from(waiting)) as i64),
+                                Num(a.structures as i64),
+                                Num(if a.structures == 0 { 0 } else { 1128 }),
+                                Num(a.locked as i64),
+                                Num(a.modified as i64),
+                                Num(0),
+                                Text(a.isolation
+                                    .unwrap_or(TransactionIsolationLevel::RepeatableRead)
+                                    .to_string()),
+                                Num(a.unique_checks.into()),
+                                Num(a.foreign_key_checks.into()),
+                                Null,
+                                Num(0),
+                                Num(0),
+                                Num(a.read_only.into()),
+                                Num(0),
+                                if waiting { Num(1) } else { Null },
+                            ])
                         })
                         .collect(),
                 )
@@ -3032,7 +3085,7 @@ impl State {
                 .sessions
                 .iter()
                 .filter_map(Weak::upgrade)
-                .filter(|a| a.borrow().gtid_wait.is_some())
+                .filter(|a| a.borrow().query_wait.is_some())
                 .count();
         let mut status = vec![
             (

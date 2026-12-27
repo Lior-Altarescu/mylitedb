@@ -39,3 +39,28 @@ fn explain_counts_and_conditions_without_committing() {
         .execute("EXPLAIN FORMAT=JSON SELECT 1 FROM missing", &[])
         .is_err());
 }
+
+#[test]
+fn explain_ordering_binds_columns_aliases_and_positions() {
+    let mut db = Database::new();
+    db.execute("CREATE TABLE e(id INT PRIMARY KEY, value INT)", &[])
+        .unwrap();
+    for sql in [
+        "EXPLAIN FORMAT=JSON SELECT * FROM e ORDER BY id",
+        "EXPLAIN FORMAT=JSON SELECT value v FROM e ORDER BY v DESC, id ASC",
+        "EXPLAIN FORMAT=JSON SELECT * FROM e ORDER BY 2",
+    ] {
+        let result = db.execute(sql, &[]).unwrap();
+        let plan: Value =
+            serde_json::from_str(result["rows"][0]["EXPLAIN"].as_str().unwrap()).unwrap();
+        let sort = &plan["query_block"]["ordering_operation"];
+        assert_eq!(sort["table"]["table_name"], "e");
+        assert_eq!(sort["using_filesort"], true);
+    }
+    for sql in [
+        "EXPLAIN FORMAT=JSON SELECT * FROM e ORDER BY 3",
+        "EXPLAIN FORMAT=JSON SELECT * FROM e ORDER BY missing",
+    ] {
+        assert!(db.execute(sql, &[]).is_err());
+    }
+}

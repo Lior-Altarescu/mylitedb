@@ -117,7 +117,8 @@ impl Database {
     pub(crate) fn record_statement(&self, event: &'static str, result: &Result<Value>) {
         // A blocked command can be retried by the wire scheduler.
         if result.as_ref().is_err_and(|e| {
-            e == gtid::PENDING
+            e == crate::SLEEP_PENDING
+                || e == gtid::PENDING
                 || e == gtid::CLAIM_PENDING
                 || (e.starts_with("1205 ") && (!self.blockers.is_empty() || self.global_blocker().is_some()))
         }) {

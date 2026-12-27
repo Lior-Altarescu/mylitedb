@@ -24,12 +24,31 @@ impl IntegerType {
 
     pub(super) fn parse<'a>(ty: &Token, rest: &'a [Token]) -> Result<(Self, &'a [Token])> {
         let bits = match word(ty).as_str() {
+            "BOOL" | "BOOLEAN" => {
+                return Ok((
+                    Self {
+                        bits: 8,
+                        unsigned: false,
+                    },
+                    rest,
+                ))
+            }
             "TINYINT" => 8,
             "SMALLINT" => 16,
             "MEDIUMINT" => 24,
             "INT" | "INTEGER" => 32,
             "BIGINT" => 64,
             _ => return Err("1064 42000 Expected variable declaration".into()),
+        };
+        // An integer display width never changes its storage range.
+        let rest = match rest {
+            [Token::LParen, Token::Number(width, _), Token::RParen, tail @ ..] => {
+                width
+                    .parse::<u8>()
+                    .map_err(|_| "1439 42000 Display width out of range")?;
+                tail
+            }
+            _ => rest,
         };
         let (unsigned, rest) = match rest {
             [t, tail @ ..] if word(t) == "UNSIGNED" => (true, tail),

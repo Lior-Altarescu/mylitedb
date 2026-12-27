@@ -11,7 +11,6 @@ impl Database {
         require(
             s.into.is_none()
                 && s.having.is_none()
-                && q.order_by.is_none()
                 && matches!(&s.group_by, GroupByExpr::Expressions(v, _) if v.is_empty()),
             "unsupported EXPLAIN clause",
         )?;
@@ -47,7 +46,7 @@ impl Database {
             }
             _ => return Err("unsupported EXPLAIN source".into()),
         };
-        projection(
+        let outputs = projection(
             &mut grouped::Inputs::new(&scope),
             &[],
             &hidden,
@@ -63,6 +62,29 @@ impl Database {
             Term::bind(filter, &scope, args)?;
             if let Some(table) = block.get_mut("table") {
                 table["attached_condition"] = json!(filter.to_string());
+            }
+        }
+        if let Some(order) = &q.order_by {
+            require(order.interpolate.is_none(), "unsupported ordering")?;
+            for key in &order.exprs {
+                require(
+                    key.nulls_first.is_none() && key.with_fill.is_none(),
+                    "unsupported ordering options",
+                )?;
+                let expr = positions::unwrap(&key.expr);
+                if positions::selected(expr, &outputs, "order clause")?.is_none() {
+                    Term::bind(expr, &scope, args)?;
+                }
+            }
+            // The executor sorts the selected rows in memory, including
+            // primary key order. Do not claim a covering index scan.
+            if let Some(table) = block.as_object_mut().unwrap().remove("table") {
+                let rows = table["rows_examined_per_scan"].as_f64().unwrap_or_default();
+                block["cost_info"]["query_cost"] = json!(format!("{:.2}", 0.25 + rows * 1.1));
+                block["ordering_operation"] = json!({
+                    "using_filesort":true, "cost_info":{"sort_cost":format!("{rows:.2}")},
+                    "table":table
+                });
             }
         }
         page_bounds(q, args)?;

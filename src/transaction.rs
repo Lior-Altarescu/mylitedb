@@ -31,6 +31,9 @@ impl Work {
             self.groups.insert_mut(key.0.clone(), modes);
         }
     }
+    pub(super) fn tables_locked(&self) -> usize {
+        self.groups.size()
+    }
     pub(super) fn structures(&self) -> usize {
         self.groups
             .iter()
@@ -41,6 +44,7 @@ impl Work {
 #[derive(Clone)]
 pub(super) struct Transaction {
     pub(super) work: Work,
+    pub(super) started: chrono::NaiveDateTime,
     pub(super) isolation: TransactionIsolationLevel,
     pub(super) read_only: bool,
     pub(super) start: Snapshot,
@@ -89,6 +93,7 @@ impl Database {
         // A second BEGIN commits the previous transaction.
         self.transaction = Some(Transaction {
             work: Default::default(),
+            started: temporal::clock(),
             isolation: self
                 .next_isolation
                 .take()

@@ -938,6 +938,17 @@ impl Database {
                         {
                             continue;
                         }
+                        let character = matches!(
+                            c.kind,
+                            DataType::Varchar(_)
+                                | DataType::Char(_)
+                                | DataType::Text
+                                | DataType::TinyText
+                                | DataType::MediumText
+                                | DataType::LongText
+                                | DataType::Enum(..)
+                                | DataType::Set(_)
+                        );
                         let charset = c.collation.split('_').next().unwrap_or("utf8mb4");
                         let bytes = match charset {
                             "latin1" | "ascii" => 1,
@@ -999,21 +1010,7 @@ impl Database {
                             scale,
                             Text(t.key_flag(i).into()),
                             Text(t.extra(i)),
-                            if matches!(
-                                c.kind,
-                                DataType::Varchar(_)
-                                    | DataType::Char(_)
-                                    | DataType::Text
-                                    | DataType::TinyText
-                                    | DataType::MediumText
-                                    | DataType::LongText
-                                    | DataType::Enum(..)
-                                    | DataType::Set(_)
-                            ) {
-                                Text(c.collation.clone())
-                            } else {
-                                Null
-                            },
+                            if character { Text(c.collation.clone()) } else { Null },
                             lengths.map_or(Null, |(n, _)| Num(n as i64)),
                             lengths.map_or(Null, |(_, n)| Num(n as i64)),
                             Text(t.column_comment(i).into()),
@@ -1023,6 +1020,8 @@ impl Database {
                                 | DataType::Timestamp(p, _) => Num(p.unwrap_or(0) as i64),
                                 _ => Null,
                             },
+                            if character { Text(charset.into()) } else { Null },
+                            Text(t.generation_expression(i)),
                         ]);
                     }
                 }
@@ -1044,6 +1043,8 @@ impl Database {
                     "CHARACTER_OCTET_LENGTH",
                     "COLUMN_COMMENT",
                     "DATETIME_PRECISION",
+                    "CHARACTER_SET_NAME",
+                    "GENERATION_EXPRESSION",
                 ]
             }
             "REFERENTIAL_CONSTRAINTS" | "KEY_COLUMN_USAGE" => {
@@ -1355,6 +1356,7 @@ impl Database {
                 "ROUTINE_NAME"
                 | "EVENT_NAME"
                 | "TRIGGER_NAME"
+                | "CHARACTER_SET_NAME"
                 | "COLLATION_NAME"
                 | "TABLE_COLLATION"
                 | "DEFAULT_COLLATION_NAME"
@@ -1375,7 +1377,7 @@ impl Database {
             for column in &mut table.columns {
                 if matches!(
                     column.name.as_str(),
-                    "COLUMN_DEFAULT" | "COLUMN_TYPE" | "COLUMN_COMMENT" | "DATA_TYPE"
+                    "COLUMN_DEFAULT" | "COLUMN_TYPE" | "COLUMN_COMMENT" | "DATA_TYPE" | "GENERATION_EXPRESSION"
                 ) {
                     column.collation = "utf8mb3_bin".into();
                 }
@@ -1398,6 +1400,62 @@ impl Database {
             }
         }
         Ok(table)
+    }
+}
+
+// MySQL stores the normalized formula in COLUMNS, including identifier
+// quotes, escaped string literals and expanded JSON extraction operators.
+fn generation_sql(expr: &Expr) -> String {
+    use BinaryOperator::{Arrow, LongArrow};
+    match expr {
+        Expr::Nested(e) => generation_sql(e),
+        Expr::Identifier(id) => Ident::with_quote('`', &id.value).to_string(),
+        Expr::Value(Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s)) => {
+            let literal = Literal::SingleQuotedString(s.clone()).to_string();
+            format!(
+                "_utf8mb4{}",
+                literal.replace('\\', "\\\\").replace('\'', "\\'")
+            )
+        }
+        Expr::BinaryOp { left, op, right } => {
+            let l = generation_sql(left);
+            let r = generation_sql(right);
+            match op {
+                Arrow => format!("json_extract({l},{r})"),
+                LongArrow => format!("json_unquote(json_extract({l},{r}))"),
+                _ => format!("({l} {op} {r})"),
+            }
+        }
+        Expr::Floor { expr, .. } => format!("floor({})", generation_sql(expr)),
+        Expr::Ceil { expr, .. } => format!("ceiling({})", generation_sql(expr)),
+        Expr::Function(f) => {
+            let name = f.name.to_string().to_ascii_lowercase();
+            if let FunctionArguments::List(list) = &f.args {
+                let args = list
+                    .args
+                    .iter()
+                    .map(|a| match a {
+                        FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => generation_sql(e),
+                        _ => a.to_string(),
+                    })
+                    .collect::<Vec<_>>();
+                if name == "mod" && args.len() == 2 {
+                    return format!("({} % {})", args[0], args[1]);
+                }
+                return format!("{name}({})", args.join(","));
+            }
+            f.to_string()
+        }
+        _ => {
+            let mut copy = expr.clone();
+            let _ = visit_expressions_mut(&mut copy, |e| {
+                if let Expr::Identifier(id) = e {
+                    id.quote_style = Some('`');
+                }
+                std::ops::ControlFlow::<()>::Continue(())
+            });
+            copy.to_string()
+        }
     }
 }
 
@@ -1593,6 +1651,26 @@ impl Table {
             ""
         }
         .into()
+    }
+    fn generation_expression(&self, i: usize) -> String {
+        if !self.rules.generated.contains_key(&i) {
+            return String::new();
+        }
+        self.ddl().columns[i]
+            .options
+            .iter()
+            .find_map(|o| {
+                if let ColumnOption::Generated {
+                    generation_expr: Some(expr),
+                    ..
+                } = &o.option
+                {
+                    Some(generation_sql(expr))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default()
     }
     fn column_comment(&self, i: usize) -> &str {
         self.definition

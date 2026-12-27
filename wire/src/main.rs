@@ -1285,18 +1285,24 @@ fn main() -> io::Result<()> {
                             if let Some(index) =
                                 waiting.iter().position(|request| request.id == target)
                             {
-                                let interrupted = waiting.remove(index);
-                                target_client.checkpoint = None;
-                                if interrupted.upload {
-                                    target_client.upload = None
+                                if waiting[index].sleeping {
+                                    // A standalone interrupted SLEEP returns 1 with the
+                                    // original query's metadata and protocol encoding.
+                                    waiting[index].interrupted = true;
                                 } else {
-                                    target_client.finish_execute(&interrupted.packet)
+                                    let interrupted = waiting.remove(index);
+                                    target_client.checkpoint = None;
+                                    if interrupted.upload {
+                                        target_client.upload = None
+                                    } else {
+                                        target_client.finish_execute(&interrupted.packet)
+                                    }
+                                    let _ = target_client.reply.send(vec![error(if assignment {
+                                        "1210 HY000 Incorrect arguments to SET"
+                                    } else {
+                                        "1317 70100 Query execution was interrupted"
+                                    })]);
                                 }
-                                let _ = target_client.reply.send(vec![error(if assignment {
-                                    "1210 HY000 Incorrect arguments to SET"
-                                } else {
-                                    "1317 70100 Query execution was interrupted"
-                                })]);
                             }
                         }
                         vec![ok(0, 0, status)]
@@ -1310,6 +1316,8 @@ fn main() -> io::Result<()> {
                     upload,
                     more,
                     started: None,
+                    sleeping: false,
+                    interrupted: false,
                     metadata_deadline: std::time::Instant::now()
                         + std::time::Duration::from_secs(
                             sessions
@@ -1367,6 +1375,8 @@ struct Pending {
     more: bool,
 
     started: Option<std::time::Instant>,
+    sleeping: bool,
+    interrupted: bool,
     metadata_deadline: std::time::Instant,
     deadline: std::time::Instant,
 }
@@ -1466,9 +1476,11 @@ fn dispatch(
         let prior = cluster.0[node].before_unlogged(&client.db);
         let before = cluster.0[node].db.committed_revision();
         let marker = cluster.0[node].publication_marker();
-        client
-            .db
-            .set_wait_elapsed(request.started.map(|t| t.elapsed()));
+        client.db.set_wait_elapsed(if request.interrupted {
+            Some(std::time::Duration::MAX)
+        } else {
+            request.started.map(|t| t.elapsed())
+        });
         // Compare and publish on the same owner thread as the write. No
         // second importer can advance this channel between these steps.
         let mut draft = None;
@@ -1508,10 +1520,11 @@ fn dispatch(
             client.request(&request.packet, cluster, request.more)
         };
         client.db.set_wait_elapsed(None);
-        if result
-            .as_ref()
-            .is_err_and(|e| e == mylite::GTID_WAIT_PENDING || e == mylite::GTID_CLAIM_PENDING)
-        {
+        if result.as_ref().is_err_and(|e| {
+            e == mylite::SLEEP_PENDING
+                || e == mylite::GTID_WAIT_PENDING
+                || e == mylite::GTID_CLAIM_PENDING
+        }) {
             if request.started.is_none() {
                 let sql = request
                     .packet
@@ -1520,7 +1533,10 @@ fn dispatch(
                 let assignment = result
                     .as_ref()
                     .is_err_and(|e| e == mylite::GTID_CLAIM_PENDING);
-                client.db.begin_gtid_wait(assignment, sql);
+                request.sleeping = result.as_ref().is_err_and(|e| e == mylite::SLEEP_PENDING);
+                client
+                    .db
+                    .begin_query_wait(assignment, request.sleeping, sql);
                 request.started = Some(std::time::Instant::now());
             }
             waiting.push(request);

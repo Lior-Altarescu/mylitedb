@@ -185,6 +185,15 @@ pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -
             return item(&rest, opts, out);
         }
     }
+    // A named UNIQUE constraint supplies the index name when KEY has none.
+    let (first, constraint) = match tokens {
+        [prefix, name, kind, ..]
+            if word(prefix) == "CONSTRAINT" && matches!(word(kind).as_str(), "UNIQUE" | "PRIMARY") =>
+        {
+            (kind, Some(name))
+        }
+        _ => (first, None),
+    };
     if !matches!(word(first).as_str(), "KEY" | "INDEX" | "UNIQUE" | "PRIMARY") {
         if tokens.len() > 2
             && matches!(
@@ -206,6 +215,17 @@ pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -
         .position(|t| *t == Token::LParen)
         .ok_or("missing index fields")?;
     let close = closing(tokens, open)?;
+    // sqlparser accepts USING BTREE before the column list on a plain KEY.
+    // MySQL also accepts it after the list. Keep it out of the index name.
+    let normalized;
+    let (tokens, open, close) = match &tokens[close + 1..] {
+        [using, kind, ..] if word(using) == "USING" && word(kind) == "BTREE" => {
+            normalized = [&tokens[..open], &tokens[close + 1..close + 3],
+                &tokens[open..=close], &tokens[close + 3..]].concat();
+            (normalized.as_slice(), open + 2, close + 2)
+        }
+        _ => (tokens, open, close),
+    };
     let body = &tokens[open + 1..close];
     let (tokens, comment) = match &tokens[close + 1..] {
         [keyword, Token::SingleQuotedString(s) | Token::DoubleQuotedString(s)]
@@ -234,12 +254,17 @@ pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -
         return Ok(());
     }
     out.extend_from_slice(&tokens[..=open]);
+    let head = match &tokens[..open] {
+        [head @ .., using, kind] if word(using) == "USING" && word(kind) == "BTREE" => head,
+        head => head,
+    };
+    let last = head.last().ok_or("missing index name")?;
     let key = if word(first) == "PRIMARY" {
         "primary".into()
-    } else if matches!(word(&tokens[open - 1]).as_str(), "KEY" | "INDEX" | "UNIQUE") {
-        ident(body.first().ok_or("missing field")?)?
+    } else if matches!(word(last).as_str(), "KEY" | "INDEX" | "UNIQUE") {
+        ident(constraint.or_else(|| body.first()).ok_or("missing field")?)?
     } else {
-        ident(&tokens[open - 1])?
+        ident(last)?
     };
     if let Some(comment) = comment {
         opts.index_comments.insert(key.clone(), comment.clone());
@@ -888,6 +913,8 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
         "VISIBLE",
         "ENFORCED",
         "ALTER TABLE",
+        "CREATE INDEX",
+        "CREATE UNIQUE INDEX",
         "CONSTRAINT",
         "CHECK (",
         "CHECK(",

@@ -200,7 +200,16 @@ pub(crate) fn parse(tokens: &[Token]) -> Result<Option<Definition>> {
         let [Token::Eq, tail @ ..] = rest else {
             return Err("expected DEFINER = account".into());
         };
-        let (account, tail) = admin::account(tail)?;
+        // An omitted definer and the CURRENT_USER keyword both bind to
+        // the creator. Quoted account names still take the normal path.
+        let (account, tail) = match tail {
+            [user, Token::LParen, Token::RParen, tail @ ..] | [user, tail @ ..]
+                if word(user) == "CURRENT_USER" => (None, tail),
+            _ => {
+                let (account, tail) = admin::account(tail)?;
+                (Some(account), tail)
+            }
+        };
         let [kind, rest @ ..] = tail else {
             return Err("expected object definition".into());
         };
@@ -208,7 +217,7 @@ pub(crate) fn parse(tokens: &[Token]) -> Result<Option<Definition>> {
             matches!(word(kind).as_str(), "TRIGGER" | "PROCEDURE" | "FUNCTION"),
             "unsupported DEFINER clause",
         )?;
-        (kind, rest, Some(account))
+        (kind, rest, account)
     } else {
         (kind, rest, None)
     };

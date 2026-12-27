@@ -698,6 +698,16 @@ impl Database {
             }
             return self.admin(&t, arrays);
         }
+        // Authorization resolves qualified names before execute_command
+        // refreshes its draft. A pooled session may predate the schema.
+        if self.transaction.is_none()
+            && self
+                .shared
+                .as_ref()
+                .is_some_and(|s| s.revision != s.hub.borrow().revision)
+        {
+            self.refresh();
+        }
         self.authorize(&c)?;
         self.blockers.clear();
         if let Command::Warnings(request) = c {

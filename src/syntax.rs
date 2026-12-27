@@ -509,16 +509,25 @@ fn extended(tokens: &[Token]) -> Result<(Statement, Options)> {
         opts.schema_show = true;
         return Ok((stmt, opts));
     }
-    if let [rename, table, n, to, target] = tokens {
-        if word(rename) == "RENAME" && word(table) == "TABLE" && word(to) == "TO" {
-            let (stmt, mut opts) = extended(&[
-                Token::make_keyword("ALTER"),
-                table.clone(),
-                n.clone(),
-                rename.clone(),
-                to.clone(),
-                target.clone(),
-            ])?;
+    if let [rename, table, rest @ ..] = tokens {
+        if word(rename) == "RENAME" && word(table) == "TABLE" {
+            let name = |t: &[Token]| {
+                matches!(
+                    t,
+                    [Token::Word(_)] | [Token::Word(_), Token::Period, Token::Word(_)]
+                )
+            };
+            let (source, tail) = rest.split_at(
+                rest.iter()
+                    .position(|t| word(t) == "TO")
+                    .ok_or("expected TO")?,
+            );
+            require(name(source) && name(&tail[1..]), "expected table name")?;
+            let mut normalized = vec![Token::make_keyword("ALTER"), table.clone()];
+            normalized.extend_from_slice(source);
+            normalized.push(rename.clone());
+            normalized.extend_from_slice(tail);
+            let (stmt, mut opts) = extended(&normalized)?;
             opts.rename_statement = true;
             return Ok((stmt, opts));
         }

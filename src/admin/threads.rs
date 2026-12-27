@@ -118,6 +118,7 @@ impl Database {
         // A blocked command can be retried by the wire scheduler.
         if result.as_ref().is_err_and(|e| {
             e == crate::SLEEP_PENDING
+                || e == crate::INSERT_SLEEP_PENDING
                 || e == gtid::PENDING
                 || e == gtid::CLAIM_PENDING
                 || (e.starts_with("1205 ") && (!self.blockers.is_empty() || self.global_blocker().is_some()))

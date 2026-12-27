@@ -109,3 +109,31 @@ fn show_and_describe_share_set_declarations_in_the_view_schema() {
         ])
     );
 }
+
+#[test]
+fn pooled_sessions_resolve_new_schemas_and_rename_views() {
+    let mut owner = Database::new();
+    let mut pool = owner.session().unwrap();
+    owner
+        .exec(
+            "CREATE DATABASE d; CREATE TABLE d.t(id INT); INSERT INTO d.t VALUES (42)",
+            false,
+        )
+        .unwrap();
+    pool.execute("CREATE VIEW `d`.`v` AS SELECT * FROM `d`.`t`", &[])
+        .unwrap();
+    owner
+        .execute("RENAME TABLE `d`.`v` TO `d`.`v2`", &[])
+        .unwrap();
+    assert!(pool.execute("SELECT * FROM d.v", &[]).is_err());
+    assert!(pool.execute("RENAME TABLE d.v2 TO d.t", &[]).is_err());
+    owner.execute("CREATE DATABASE other", &[]).unwrap();
+    assert!(pool
+        .execute("RENAME TABLE d.v2 TO other.v", &[])
+        .unwrap_err()
+        .starts_with("1450"));
+    assert_eq!(
+        pool.execute("SELECT * FROM d.v2", &[]).unwrap()["rows"],
+        json!([{"id":42}])
+    );
+}

@@ -38,6 +38,21 @@ impl Database {
                 && f.filter.is_none(),
             "SLEEP requires a standalone SELECT",
         )?;
+        let duration = Self::sleep_duration(f, args)?;
+        self.wait_for_sleep(duration, SLEEP_PENDING)?;
+        let interrupted = self.wait_elapsed == Some(std::time::Duration::MAX);
+        let fallback = f.to_string();
+        let label = alias
+            .or_else(|| labels.first().map(|(_, s)| s.as_str()))
+            .unwrap_or(&fallback);
+        Ok(Some(self.report(
+            &[label],
+            vec![vec![json!(u8::from(interrupted))]],
+            arrays,
+        )))
+    }
+
+    pub(crate) fn sleep_duration(f: &Function, args: &mut Args) -> Result<std::time::Duration> {
         let bad = "1210 HY000 Incorrect arguments to sleep.";
         let FunctionArguments::List(list) = &f.args else {
             return Err(bad.into());
@@ -49,7 +64,10 @@ impl Database {
             );
         };
         require(
-            list.duplicate_treatment.is_none() && list.clauses.is_empty(),
+            f.over.is_none()
+                && f.filter.is_none()
+                && list.duplicate_treatment.is_none()
+                && list.clauses.is_empty(),
             bad,
         )?;
         let v = Term::bind(expr, &vec![], args)?.eval(&[])?;
@@ -57,11 +75,17 @@ impl Database {
             .trim()
             .parse::<f64>()
             .map_err(|_| bad)?;
-        let duration = std::time::Duration::try_from_secs_f64(seconds).map_err(|_| bad)?;
-        let interrupted = self.wait_elapsed == Some(std::time::Duration::MAX);
+        std::time::Duration::try_from_secs_f64(seconds).map_err(|_| bad.into())
+    }
+
+    pub(crate) fn wait_for_sleep(
+        &self,
+        duration: std::time::Duration,
+        pending: &str,
+    ) -> Result<()> {
         if self.wire_columns {
             if self.wait_elapsed.unwrap_or_default() < duration {
-                return Err(SLEEP_PENDING.into());
+                return Err(pending.into());
             }
         } else if !duration.is_zero() {
             #[cfg(not(target_arch = "wasm32"))]
@@ -69,14 +93,6 @@ impl Database {
             #[cfg(target_arch = "wasm32")]
             return Err("1235 42000 Timed SLEEP requires the native server".into());
         }
-        let fallback = f.to_string();
-        let label = alias
-            .or_else(|| labels.first().map(|(_, s)| s.as_str()))
-            .unwrap_or(&fallback);
-        Ok(Some(self.report(
-            &[label],
-            vec![vec![json!(u8::from(interrupted))]],
-            arrays,
-        )))
+        Ok(())
     }
 }

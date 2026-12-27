@@ -1202,6 +1202,8 @@ impl Table {
                 return Err("expected VALUES".into());
             };
             require(!values.rows.is_empty(), "empty VALUES")?;
+            // Wait once for the entire batch before allocating IDs or writing rows.
+            let mut delay = std::time::Duration::ZERO;
             let mut batch = Vec::with_capacity(values.rows.len());
             for (position, exprs) in values.rows.iter().enumerate() {
                 if fields.len() != exprs.len() {
@@ -1210,11 +1212,17 @@ impl Table {
                         position + 1
                     ));
                 }
-                batch.push(exprs.iter().map(|e| {
-                    if matches!(e,Expr::Identifier(n) if n.quote_style.is_none()&&n.value.eq_ignore_ascii_case("DEFAULT")){Ok(None)}
-                    else {db.insert_value(e,args).map(Some)}
+                batch.push(exprs.iter().map(|e| match e {
+                    Expr::Identifier(n) if n.quote_style.is_none() && n.value.eq_ignore_ascii_case("DEFAULT") => Ok(None),
+                    Expr::Function(f) if matches!(f.name.0.as_slice(), [n] if n.value.eq_ignore_ascii_case("sleep")) => {
+                        delay = delay.checked_add(Database::sleep_duration(f, args)?)
+                            .ok_or("1210 HY000 Incorrect arguments to sleep.")?;
+                        Ok(Some(Num(0)))
+                    }
+                    _ => db.insert_value(e, args).map(Some),
                 }).collect::<Result<_>>()?);
             }
+            db.wait_for_sleep(delay, crate::INSERT_SLEEP_PENDING)?;
             batch
         };
         let table = &table_name(&i.table_name)?.value;

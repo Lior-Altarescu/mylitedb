@@ -917,6 +917,8 @@ impl Database {
                     "SUBPARTITION_NAME",
                     "PARTITION_METHOD",
                     "SUBPARTITION_METHOD",
+                    "PARTITION_EXPRESSION",
+                    "SUBPARTITION_EXPRESSION",
                     "PARTITION_DESCRIPTION",
                     "PARTITION_ORDINAL_POSITION",
                     "SUBPARTITION_ORDINAL_POSITION",

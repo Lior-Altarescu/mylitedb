@@ -122,6 +122,7 @@ pub(super) struct Scheme {
     fields: Vec<usize>,
     method: String,
     year: bool,
+    implicit_key: bool,
     key_widths: Vec<usize>,
     sub: Option<usize>,
     parts: Vec<Part>,
@@ -148,7 +149,8 @@ impl Scheme {
         }
         let mut args = Cursor(p.group()?);
         let year = method == "RANGE" && !columns && args.eat("YEAR");
-        let fields = if method == "KEY" && args.0.is_empty() {
+        let implicit_key = method == "KEY" && args.0.is_empty();
+        let fields = if implicit_key {
             t.indexes
                 .get("primary")
                 .or_else(|| {
@@ -349,6 +351,7 @@ impl Scheme {
             fields,
             method,
             year,
+            implicit_key,
             sub,
             parts,
         })
@@ -469,9 +472,28 @@ impl Table {
                 Null,
                 Null,
                 Null,
+                Null,
+                Null,
             ]);
             return;
         };
+        let column = |i: usize| Ident::with_quote('`', &self.columns[i].name).to_string();
+        // KEY() routes by the inferred unique key but has no explicit expression.
+        let expression = if s.implicit_key {
+            Null
+        } else if s.year {
+            Text(format!("year({})", column(s.fields[0])))
+        } else {
+            Text(
+                s.fields
+                    .iter()
+                    .copied()
+                    .map(column)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
+        };
+        let sub_expression = s.sub.map_or(Null, |i| Text(column(i)));
         for (i, p) in s.parts.iter().enumerate() {
             for j in 0..p.subs.len().max(1) {
                 let (sub, method, order) = if let Some(n) = p.subs.get(j) {
@@ -486,6 +508,8 @@ impl Table {
                     sub,
                     Text(s.method.clone()),
                     method,
+                    expression.clone(),
+                    sub_expression.clone(),
                     p.bound.description(),
                     Num(i as i64 + 1),
                     order,

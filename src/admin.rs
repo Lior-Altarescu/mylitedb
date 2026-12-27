@@ -1187,6 +1187,7 @@ impl Database {
                     "views"
                         | "columns"
                         | "innodb_trx"
+                        | "processlist"
                         | "character_sets"
                         | "collations"
                         | "collation_character_set_applicability"

@@ -129,6 +129,18 @@ impl Term {
     pub fn bind(e: &Expr, s: &Scope, args: &mut Args) -> Result<Self> {
         Self::bind_inner(e, s, args, false)
     }
+    fn shift(date: Self, amount: Self, interval: &Interval, subtract: bool) -> Result<Self> {
+        let unit = interval
+            .leading_field
+            .as_ref()
+            .ok_or("expected interval unit")?;
+        Ok(Shift(
+            Box::new(date),
+            Box::new(amount),
+            unit.to_string(),
+            subtract,
+        ))
+    }
     fn bind_inner(e: &Expr, s: &Scope, args: &mut Args, count: bool) -> Result<Self> {
         if let Some(c) = temporal::current(e) {
             return c;
@@ -285,15 +297,12 @@ impl Term {
                 else {
                     return Err("expected date and INTERVAL".into());
                 };
-                Shift(
-                    Box::new(Self::bind(d, s, args)?),
-                    Box::new(Self::bind(&i.value, s, args)?),
-                    i.leading_field
-                        .as_ref()
-                        .ok_or("expected interval unit")?
-                        .to_string(),
+                Self::shift(
+                    Self::bind(d, s, args)?,
+                    Self::bind(&i.value, s, args)?,
+                    i,
                     f.name.to_string().eq_ignore_ascii_case("date_sub"),
-                )
+                )?
             }
             Expr::Function(f) => {
                 let name = f.name.to_string().to_ascii_uppercase();
@@ -625,6 +634,20 @@ impl Term {
                 }
             }
             Expr::BinaryOp { left, op, right } => {
+                match (left.as_ref(), op, right.as_ref()) {
+                    (date, Op::Plus | Op::Minus, Expr::Interval(i)) => {
+                        let date = Self::bind_inner(date, s, args, count)?;
+                        let amount = Self::bind_inner(&i.value, s, args, count)?;
+                        return Self::shift(date, amount, i, *op == Op::Minus);
+                    }
+                    (Expr::Interval(i), Op::Plus, date) => {
+                        // Consume placeholders in SQL order even for reversed addition.
+                        let amount = Self::bind_inner(&i.value, s, args, count)?;
+                        let date = Self::bind_inner(date, s, args, count)?;
+                        return Self::shift(date, amount, i, false);
+                    }
+                    _ => {}
+                }
                 require(
                     matches!(
                         op,

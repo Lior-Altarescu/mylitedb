@@ -1522,6 +1522,7 @@ fn dispatch(
         client.db.set_wait_elapsed(None);
         if result.as_ref().is_err_and(|e| {
             e == mylite::SLEEP_PENDING
+                || e == mylite::INSERT_SLEEP_PENDING
                 || e == mylite::GTID_WAIT_PENDING
                 || e == mylite::GTID_CLAIM_PENDING
         }) {
@@ -1534,9 +1535,11 @@ fn dispatch(
                     .as_ref()
                     .is_err_and(|e| e == mylite::GTID_CLAIM_PENDING);
                 request.sleeping = result.as_ref().is_err_and(|e| e == mylite::SLEEP_PENDING);
+                let sleeping = request.sleeping
+                    || result.as_ref().is_err_and(|e| e == mylite::INSERT_SLEEP_PENDING);
                 client
                     .db
-                    .begin_query_wait(assignment, request.sleeping, sql);
+                    .begin_query_wait(assignment, sleeping, sql);
                 request.started = Some(std::time::Instant::now());
             }
             waiting.push(request);

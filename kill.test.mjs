@@ -124,3 +124,32 @@ test("SLEEP yields to other sessions and KILL QUERY returns 1", async () => {
     }
   }, { executable: process.env.MYLITEDB_TEST_BINARY });
 });
+
+test("INSERT waits for SLEEP values and can be interrupted before writing", async () => {
+  await helpers.withServer(async (server) => {
+    const writer = await server.connect();
+    try {
+      await writer.query("CREATE TABLE waits (id INT)");
+      const start = performance.now();
+      await writer.execute("INSERT INTO waits VALUES (?), (SLEEP(?)), (SLEEP(?))", [7, 0.03, 0.03]);
+      assert.ok(performance.now() - start >= 55);
+      const pending = assert.rejects(
+        writer.query("INSERT INTO waits (id) VALUES (9), (SLEEP(8))"), { errno: 1317 },
+      );
+      const deadline = Date.now() + 3000;
+      while (!(await server.query("SHOW PROCESSLIST")).some(
+        (r) => r.Id === writer.threadId && r.State === "User sleep",
+      )) {
+        assert.ok(Date.now() < deadline, "INSERT sleep was not visible");
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      await server.query(`KILL QUERY ${writer.threadId}`);
+      await pending;
+      await assert.rejects(writer.query("INSERT INTO waits VALUES (SLEEP(-1))"), { errno: 1210 });
+      assert.deepEqual((await writer.query("SELECT id FROM waits ORDER BY id"))[0],
+        [{ id: 0 }, { id: 0 }, { id: 7 }]);
+    } finally {
+      await writer.end();
+    }
+  }, { executable: process.env.MYLITEDB_TEST_BINARY });
+});

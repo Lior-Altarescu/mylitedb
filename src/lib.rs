@@ -28,6 +28,7 @@ mod prepared;
 mod program;
 mod query;
 pub const SLEEP_PENDING: &str = "Internal sleep pending";
+pub const INSERT_SLEEP_PENDING: &str = "Internal insert sleep pending";
 mod schema;
 mod session;
 #[cfg(not(target_arch = "wasm32"))]
@@ -913,6 +914,27 @@ impl Database {
                             || !self.triggers.iter().any(|(_, t)| t.table == n),
                         "1435 HY000 Trigger in wrong schema",
                     )?;
+                    if options.rename_statement {
+                        if let Some(view) = self.views.get(&n).cloned() {
+                            let (db, old) = schema::parts(&n);
+                            let (dest, new) = schema::parts(&target);
+                            require(
+                                db == dest,
+                                "1450 HY000 Changing schema of a view is not allowed",
+                            )?;
+                            require(
+                                self.server.privileged()
+                                    || (self.server.permits("DROP", db, old)
+                                        && self.server.permits("CREATE", db, new)
+                                        && self.server.permits("INSERT", db, new)),
+                                "1142 42000 RENAME command denied for view",
+                            )?;
+                            self.server.check_protected_definer(Some(&view.definer))?;
+                            self.views.remove_mut(&n);
+                            self.views.insert_mut(target, view);
+                            return Ok(json!({"affectedRows":0}));
+                        }
+                    }
                     let t = self.table(&n)?.renamed(table_name.clone())?;
                     self.tables.remove_mut(&n);
                     if self.temporary.contains(&n) {

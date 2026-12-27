@@ -1062,7 +1062,7 @@ fn add_nodes(
     }
     let primary = storage.map(|s| s.install(cluster, dual)).transpose()?;
     Ok(
-        json!({"primary":primary,"ports":ports, "index":start, "standalone":standalone, "tls":tls_config.is_some(),"persistedGlobals":persisted,"tableStorage":durable}),
+        json!({"wireVersion":env!("CARGO_PKG_VERSION"),"primary":primary,"ports":ports, "index":start, "standalone":standalone, "tls":tls_config.is_some(),"persistedGlobals":persisted,"tableStorage":durable}),
     )
 }
 

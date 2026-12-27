@@ -3497,3 +3497,35 @@ test("serializable three-table reads block updates to every matching source unti
       await Promise.allSettled([a.end(), b.end()]);
     }
   }));
+
+test("GROUP_CONCAT with metadata joins and FROM DUAL", () =>
+  withServer(async server => {
+    const {groupConcat} = await import("./differential/group-concat.mjs");
+    await groupConcat(server.query.bind(server));
+    const client = await server.connect();
+    try {
+      const [rows] = await client.execute("SELECT GROUP_CONCAT(v ORDER BY id) AS c FROM g WHERE id>?", [1]);
+      assert.deepEqual(rows, [{c:"a,a"}]);
+    } finally {
+      await client.end();
+    }
+  }, {version:"8.4"}));
+
+test("server and cluster reject stale or unversioned native builds", {
+  skip: process.platform === "win32",
+}, async t => {
+  const {mkdtemp, writeFile, rm} = await import("node:fs/promises");
+  const {tmpdir} = await import("node:os");
+  const {join} = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "mylite-version-"));
+  t.after(() => rm(dir, {recursive:true,force:true}));
+  const executable = join(dir, "mylite-wire");
+  for (const wireVersion of [undefined, "0.1.0-rc.8"]) {
+    const hello = JSON.stringify({ports:[3306,3307],wireVersion});
+    await writeFile(executable, `#!/bin/sh\nread -r config\necho '${hello}'\nread -r command\n`, {mode:0o700});
+    for (const start of [withServer,withCluster]) {
+      await assert.rejects(start(() => assert.fail("stale native build started"), {executable}),
+        /mylite-wire version mismatch.*Expected .*got (unversioned|0\.1\.0-rc\.8)/);
+    }
+  }
+});

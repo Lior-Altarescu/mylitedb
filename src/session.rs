@@ -189,6 +189,7 @@ impl Database {
         other.server = self.server.session();
         other.week_format = self.default_week_format();
         other.max_execution_time = self.default_execution_time();
+        other.group_concat_max_len = self.default_concat_length();
         other.foreign_checks_disabled = self.default_checks_disabled("foreign_key_checks");
         other.unique_checks_disabled = self.default_checks_disabled("unique_checks");
         other.catalog = None;

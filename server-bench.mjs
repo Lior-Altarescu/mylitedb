@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import mysql from "mysql2/promise";
 import { MyLiteDBServer } from "mylitedb/server";
@@ -106,7 +106,7 @@ for (const release of ["8.4.10", "9.7.4", "26.7.0", "26.10.0"]) {
   if (process.platform === "linux") {
     const tmp = await mkdtemp(resolve(tmpdir(), "mylitedb-bench-"));
     const child = spawn(
-      resolve(executable || "bin/mylite-wire"),
+      resolve(executable || (existsSync("bin/mylite-wire") ? "bin/mylite-wire" : "target/release/mylite-wire")),
       [resolve(tmp, "private"), version],
       { stdio: ["ignore", "pipe", "inherit"] },
     );

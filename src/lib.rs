@@ -87,6 +87,7 @@ pub struct Database {
     gtid_tag: Option<String>,
     week_format: u8,
     max_execution_time: u32,
+    group_concat_max_len: u32,
     locked_tables: std::collections::BTreeMap<String, String>,
     advisory: std::cell::OnceCell<session::Advisory>,
     wire_columns: bool,
@@ -1100,6 +1101,7 @@ impl Database {
         use std::sync::atomic::{AtomicU32, Ordering};
         static NEXT: AtomicU32 = AtomicU32::new(1);
         Self {
+            group_concat_max_len: 1024,
             session_id: NEXT.fetch_add(1, Ordering::Relaxed),
             ..Self::default()
         }
@@ -1144,6 +1146,7 @@ impl Database {
             catalog: self.catalog.clone(),
             connection_collation: self.connection_collation,
             raw_results: self.raw_results,
+            group_concat_max_len: self.group_concat_max_len,
             manual_commit: self.manual_commit,
             zone: self.zone.clone(),
             isolation: self.isolation,
@@ -1189,6 +1192,7 @@ impl Database {
         self.gtid_tag = None;
         self.week_format = self.default_week_format();
         self.max_execution_time = self.default_execution_time();
+        self.group_concat_max_len = self.default_concat_length();
         self.release_table_locks();
         self.locked_tables.clear();
         self.cache.reset();

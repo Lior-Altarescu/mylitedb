@@ -503,3 +503,13 @@ assert.deepEqual(
   [{encoded: "FF0021"}, {encoded: null}],
 );
 blobConcat.close();
+
+{
+  const {groupConcat} = await import("./differential/group-concat.mjs");
+  const db = new MyLiteDB();
+  try {
+    await groupConcat((sql,args) => db.query(sql,args).rows);
+  } finally {
+    db.close();
+  }
+}

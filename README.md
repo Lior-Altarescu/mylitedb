@@ -253,11 +253,12 @@ A fork shares unchanged data with its seed. Writes copy the affected tree paths.
 
 Include the smallest SQL example that reproduces the issue, the MySQL version, and the expected and actual results. Remove credentials and customer data before sharing.
 
-Run the local suites from the repository root.
+The npm package includes native servers. For a Git checkout, build the server locally with Rust before running the server suite. Rebuild after changing the engine or switching revisions.
 
 ```sh
 npm install --no-save mysql2
 npm test
+npm run build:server
 npm run test:server
 cargo test --release --locked
 ```

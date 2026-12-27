@@ -1,3 +1,4 @@
+mod concat;
 mod grouped;
 pub(crate) mod positions;
 use super::*;
@@ -10,6 +11,7 @@ enum Output {
     Routine(Term, Vec<Term>, program::Signature, bool, bool),
     Window(sets::Analytic, Box<sets::WindowUse>),
     Field(usize),
+    Concat(concat::GroupConcat),
     Aggregate(String, Option<usize>, bool),
 }
 impl Output {
@@ -187,6 +189,9 @@ impl Output {
                 Box::new(sets::WindowUse::bind(w, s, params)?),
             ));
         }
+        if name == "GROUP_CONCAT" {
+            return Ok(Self::Concat(concat::GroupConcat::bind(f, s, params)?));
+        }
         if !matches!(name.as_str(), "COUNT" | "MIN" | "MAX" | "SUM" | "AVG") {
             require(
                 f.over.is_none() && f.filter.is_none(),
@@ -217,6 +222,7 @@ impl Output {
     }
     fn compute(&self, rows: &[Row], db: &Database) -> Result<Cell> {
         let (name, i) = match self {
+            Self::Concat(c) => return c.compute(rows, db),
             Self::Window(..) => return Ok(Null),
             Self::Routine(t, args, signature, relaxed, truncate) => {
                 let mut warnings = db.function_warnings.borrow_mut();
@@ -1017,7 +1023,7 @@ impl Database {
             || !inputs.values.is_empty()
             || outputs
                 .iter()
-                .any(|(_, o)| matches!(o, Output::Aggregate(..)));
+                .any(|(_, o)| matches!(o, Output::Aggregate(..) | Output::Concat(_)));
         require(locks.is_none() || (!grouped && !has_windows && having.is_none() && s.distinct.is_none()),
             "1235 42000 Locking grouped or distinct joins is unsupported")?;
         let group_error = if exprs.is_empty() {
@@ -1313,7 +1319,7 @@ fn bind_aggregates(
         Expr::Function(f)
             if matches!(
                 f.name.to_string().to_ascii_uppercase().as_str(),
-                "SUM" | "COUNT" | "MIN" | "MAX" | "AVG"
+                "SUM" | "COUNT" | "MIN" | "MAX" | "AVG" | "GROUP_CONCAT"
             ) =>
         {
             let name = format!("\0having{}", outputs.len());

@@ -58,16 +58,16 @@ Use a separate handle for each session. Reset clears handles and user variables.
 
 ## Connect a MySQL driver
 
-The optional Rust executable hosts a fresh in-memory database inside its own process. This process shares committed changes between socket connections. An embedded mylitedb instance runs separately. The packaged executable targets Linux x86-64. Build from source on a compatible Unix host with the following command.
+The optional Rust executable hosts a fresh in-memory database inside its own process. This process shares committed changes between socket connections. An embedded mylitedb instance runs separately. For a Unix socket server in a Git checkout, build from source on a compatible Unix host.
 
 ```sh
-cargo build --release --locked --manifest-path wire/Cargo.toml
+npm run build:server
 ```
 
-Start the packaged build from this directory. Give it a new directory under a trusted parent. On Linux keep the full socket path under 108 bytes. It creates that directory with mode 0700 and prints the socket path.
+Start the local build from this directory. Give it a new directory under a trusted parent. On Linux keep the full socket path under 108 bytes. It creates that directory with mode 0700 and prints the socket path.
 
 ```sh
-./bin/mylite-wire "$PWD/test-socket" 26.10
+./target/release/mylite-wire "$PWD/test-socket" 26.10
 ```
 
 With mysql2 installed, use a second terminal in the same directory.
@@ -102,7 +102,7 @@ Use only with trusted local tests. The Unix directory permissions control access
 
 ## TCP test servers
 
-Run `npm install -D mylitedb@0.1.0-rc.10 mysql2` for this release. Use `mylitedb@latest` or `mylitedb@next` to follow an npm channel. These entry points run in Node. Native builds are included for Linux and macOS on x64 and arm64, plus Windows x64. The integration suite ran on Linux x64, native Windows x64, and Linux ARM64 under QEMU. Both macOS binaries were cross-compiled and still need a macOS runtime check. To build locally, run `cargo build --release --locked --manifest-path wire/Cargo.toml` and pass the output path as `executable`.
+Run `npm install -D mylitedb@0.1.0-rc.10 mysql2` for this release. Use `mylitedb@latest` or `mylitedb@next` to follow an npm channel. These entry points run in Node. Native builds are included for Linux and macOS on x64 and arm64, plus Windows x64. The integration suite ran on Linux x64, native Windows x64, and Linux ARM64 under QEMU. Both macOS binaries were cross-compiled and still need a macOS runtime check. In a Git checkout, run `npm run build:server`. Both launchers find the local release build automatically. You can also pass an explicit `executable` path. The server and cluster launchers reject binaries that omit the package version or report a different version.
 
 ```js
 import { MyLiteDBServer } from "mylitedb/server";
@@ -853,8 +853,10 @@ See [the compatibility report](COMPATIBILITY.md) for measurements, commands and 
 | Query composition | Nonrecursive and simple recursive CTEs, derived tables, UNION, INTERSECT and EXCEPT with DISTINCT or ALL, scalar, EXISTS and IN subqueries with selected qualified correlations, HAVING |
 | Windows | Named and inline windows, ROW_NUMBER, RANK, DENSE_RANK, PERCENT_RANK, CUME_DIST, NTILE, LAG, LEAD, FIRST_VALUE, LAST_VALUE, NTH_VALUE and aggregates. ROWS supports integer offsets and parameters. RANGE supports numeric offsets and single-unit temporal intervals on one ordering column, plus CURRENT ROW and unbounded endpoints. |
 | Scalar expressions | Selected CAST conversions, IF, IFNULL, CONCAT, SUBSTRING, LENGTH, CHAR_LENGTH, MOD, CEIL, FLOOR and other numeric and string functions |
-| Reads | DISTINCT, LIMIT, OFFSET, named columns, wildcards, aliases, WHERE, chained INNER and LEFT JOIN with an equality between columns, GROUP BY and ORDER BY with columns, aliases, positions and simple expressions |
-| Aggregates | DISTINCT on single input fields, COUNT(*), COUNT(column), MIN, MAX, SUM and AVG. NULL inputs are skipped. Integer and fixed-point SUM and AVG return decimal strings. AVG uses four extra fractional digits within the supported precision |
+| Reads | Optional `FROM DUAL` on scalar queries, DISTINCT, LIMIT, OFFSET, named columns, wildcards, aliases, WHERE, chained INNER and LEFT JOIN with an equality between columns, GROUP BY and ORDER BY with columns, aliases, positions and simple expressions |
+| Aggregates | `GROUP_CONCAT([DISTINCT] expr [, expr ...] [ORDER BY ...] [SEPARATOR ...])`, DISTINCT on single input fields, COUNT(*), COUNT(column), MIN, MAX, SUM and AVG. NULL inputs are skipped. Integer and fixed-point SUM and AVG return decimal strings. AVG uses four extra fractional digits within the supported precision |
+
+For deterministic concatenation, put the sort inside the aggregate. For example, `GROUP_CONCAT(column_name ORDER BY ordinal_position SEPARATOR ', ')` lists column names in declaration order. Rows with a NULL input are skipped. An empty group returns NULL. The default `group_concat_max_len` is 1024 bytes. Use `SET SESSION group_concat_max_len = 8192` to raise the limit. Truncation produces warning 1260 and preserves UTF-8 character boundaries.
 
 Use a named window to share a partition and ordering across functions. Here each row shows the number of orders so far and the total for the current order and up to two previous orders.
 

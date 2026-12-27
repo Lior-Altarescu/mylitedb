@@ -27,6 +27,7 @@
   },
   "scripts": {
     "test": "node verify.mjs",
+    "build:server": "cargo build --release --locked --manifest-path wire/Cargo.toml --target-dir target",
     "test:differential": "bash differential/run.sh",
     "test:replication": "node cluster-live.mjs",
     "bench:server": "node server-bench.mjs",

@@ -670,9 +670,64 @@ fn view_definition(t: &[Token]) -> Result<Option<program::Command>> {
     Ok(Some(program::Command::Sql(stmt, opts)))
 }
 
+// Unquoted, unqualified FROM DUAL has the same one-row input as a
+// SELECT without FROM. Normalize before permissions and metadata binding.
+struct DummyTable;
+impl VisitorMut for DummyTable {
+    type Break = ();
+    fn pre_visit_query(&mut self, query: &mut Query) -> std::ops::ControlFlow<()> {
+        fn normalize(body: &mut SetExpr) {
+            match body {
+                SetExpr::SetOperation { left, right, .. } => {
+                    normalize(left);
+                    normalize(right);
+                }
+                SetExpr::Select(s) => {
+                    if let [TableWithJoins {
+                        relation:
+                            TableFactor::Table {
+                                name,
+                                alias: None,
+                                args: None,
+                                partitions,
+                                with_hints,
+                                version: None,
+                                ..
+                            },
+                        joins,
+                    }] = s.from.as_slice()
+                    {
+                        if joins.is_empty()
+                            && partitions.is_empty()
+                            && with_hints.is_empty()
+                            && matches!(name.0.as_slice(),[id] if id.quote_style.is_none() && id.value.eq_ignore_ascii_case("dual"))
+                        {
+                            s.from.clear();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        normalize(&mut query.body);
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
 pub(crate) fn parse(sql: &str) -> Result<Vec<program::Command>> {
     let mut commands = parse_commands(sql)?;
     labels::capture(sql, &mut commands);
+    if sql
+        .as_bytes()
+        .windows(4)
+        .any(|w| w.eq_ignore_ascii_case(b"dual"))
+    {
+        for command in &mut commands {
+            if let program::Command::Sql(statement, _) = command {
+                let _ = VisitMut::visit(statement, &mut DummyTable);
+            }
+        }
+    }
     Ok(commands)
 }
 
@@ -694,6 +749,7 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
         "GTID_PURGED",
         "DEFAULT_WEEK_FORMAT",
         "MAX_EXECUTION_TIME",
+        "GROUP_CONCAT_MAX_LEN",
         "PERSIST",
         "GLOBAL",
         "STATUS",

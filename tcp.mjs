@@ -6,6 +6,9 @@ import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
+
+const packageVersion = createRequire(import.meta.url)("./package.json").version;
 
 function executable(path) {
   if (path) return resolve(path);
@@ -17,10 +20,14 @@ function executable(path) {
     ),
   );
   if (existsSync(platform)) return platform;
-  if (process.platform === "linux" && process.arch === "x64")
-    return fileURLToPath(new URL("./bin/mylite-wire", import.meta.url));
+  if (process.platform === "linux" && process.arch === "x64") {
+    const linux = fileURLToPath(new URL("./bin/mylite-wire", import.meta.url));
+    if (existsSync(linux)) return linux;
+  }
+  const local = fileURLToPath(new URL(`./target/release/${name}`, import.meta.url));
+  if (existsSync(local)) return local;
   throw new Error(
-    "Build wire/Cargo.toml for your platform and pass executable",
+    "Missing mylite-wire. Install the npm package, run npm run build:server in a checkout, or pass executable",
   );
 }
 export class MyLiteDBServer {
@@ -370,8 +377,11 @@ async function startHost(path, config) {
   };
   try {
     child.stdin.write(JSON.stringify(config) + "\n");
-    const { ports, error, standalone, tls, persistedGlobals, tableStorage, primary } = await next();
+    const { ports, error, standalone, tls, persistedGlobals, tableStorage, primary, wireVersion } = await next();
     if (error) throw Error(error);
+    if (wireVersion !== packageVersion) {
+      throw Error(`mylite-wire version mismatch at ${path}. Expected ${packageVersion}, got ${wireVersion ?? "unversioned"}. Reinstall mylitedb or rebuild with npm run build:server.`);
+    }
     if (config.clusterDir) {
       if (!Number.isInteger(primary) || primary < 0 || primary >= ports.length)
         throw Error("Wire executable lacks cluster storage support");

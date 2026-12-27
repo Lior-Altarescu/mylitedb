@@ -13,3 +13,4 @@ node_modules/
 *.tar.gz
 .npmrc
 .DS_Store
+/bin/

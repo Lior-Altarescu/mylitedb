@@ -1626,6 +1626,9 @@ impl Database {
         if name == "default_week_format" && !key.to_ascii_lowercase().starts_with("@@global.") {
             return Some(Num(self.week_format.into()));
         }
+        if name == "group_concat_max_len" && !key.to_ascii_lowercase().starts_with("@@global.") {
+            return Some(Num(self.group_concat_max_len.into()));
+        }
         if name == "max_execution_time" && !key.to_ascii_lowercase().starts_with("@@global.") {
             return Some(Num(self.max_execution_time.into()));
         }

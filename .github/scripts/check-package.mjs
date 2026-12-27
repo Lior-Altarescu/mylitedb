@@ -7,6 +7,12 @@ import { tmpdir } from "node:os";
 
 const file = process.argv[2];
 const entries = execFileSync("tar", ["-tzf", file], {encoding:"utf8"}).trimEnd().split("\n");
+const native = ["mylite-wire", "linux-arm64/mylite-wire", "darwin-arm64/mylite-wire",
+  "darwin-x64/mylite-wire", "win32-x64/mylite-wire.exe"].map(path => "package/bin/" + path);
+if (native.some(path => !entries.includes(path)) ||
+    entries.some(path => path.startsWith("package/bin/") && !native.includes(path))) {
+  throw Error("Unexpected or missing platform binary in npm archive");
+}
 const forbidden = /(^|\/)(\.env(?:\..*)?|\.npmrc|\.git|id_rsa|id_ed25519|[^/]+\.(?:key|pem|crt|p12|pfx|log|sqlite|db))$/i;
 const signatures = [
   /-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY|CERTIFICATE)-----/,

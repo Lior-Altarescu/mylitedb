@@ -146,6 +146,7 @@ jobs:
           CHANNEL: ${{ needs.version.outputs.channel }}
         run: |
           cp -R artifacts/bindings/{pkg,web} .
+          mkdir -p bin/{linux-arm64,darwin-arm64,darwin-x64,win32-x64}
           install -m 755 artifacts/server-linux-x64/mylite-wire bin/mylite-wire
           for platform in linux-arm64 darwin-arm64 darwin-x64; do
             install -m 755 "artifacts/server-$platform/mylite-wire" "bin/$platform/mylite-wire"

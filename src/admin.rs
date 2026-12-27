@@ -600,7 +600,8 @@ pub(super) fn handles(t: &[Token]) -> bool {
                     | "@@INNODB_LOCK_WAIT_TIMEOUT"
                     | "MAX_EXECUTION_TIME"
                     | "@@MAX_EXECUTION_TIME"
-            ) || gtid_offset(t, "DEFAULT_WEEK_FORMAT").is_some()
+            ) || gtid_offset(t, "GROUP_CONCAT_MAX_LEN").is_some()
+                || gtid_offset(t, "DEFAULT_WEEK_FORMAT").is_some()
                 || gtid_offset(t, "EVENT_SCHEDULER").is_some()
                 || gtid_offset(t, "PASSWORD_HISTORY").is_some()
                 || gtid_offset(t, "PASSWORD_REUSE_INTERVAL").is_some()
@@ -1287,6 +1288,26 @@ impl Database {
             }
         }
         if op == "SET" && !matches!(kind.as_str(), "GLOBAL" | "@@GLOBAL") {
+            if let Some(i) = gtid_offset(t, "GROUP_CONCAT_MAX_LEN") {
+                let n = match &t[i + 1..] {
+                    [Token::Eq, v] if word(v) == "DEFAULT" => {
+                        i64::from(self.default_concat_length())
+                    }
+                    [Token::Eq, Token::Number(n, _)] => n.parse::<i64>().map_err(|_| INVALID)?,
+                    [Token::Eq, Token::Minus, Token::Number(n, _)] => {
+                        -n.parse::<i64>().map_err(|_| INVALID)?
+                    }
+                    _ => return Err(INVALID.into()),
+                };
+                if !(4..=u32::MAX as i64).contains(&n) {
+                    self.warnings.push((
+                        1292,
+                        format!("Truncated incorrect group_concat_max_len value: '{n}'"),
+                    ));
+                }
+                self.group_concat_max_len = n.clamp(4, u32::MAX as i64) as u32;
+                return Ok(json!({"affectedRows":0}));
+            }
             if let Some(i) = gtid_offset(t, "DEFAULT_WEEK_FORMAT") {
                 let n = match &t[i + 1..] {
                     [Token::Eq, v] if word(v) == "DEFAULT" => i64::from(self.default_week_format()),
@@ -1733,6 +1754,12 @@ impl Database {
         match self.server.variable("default_week_format") {
             Some(Num(value)) => value as u8,
             _ => 0,
+        }
+    }
+    pub(super) fn default_concat_length(&self) -> u32 {
+        match self.server.variable("group_concat_max_len") {
+            Some(Num(value)) => value as u32,
+            _ => 1024,
         }
     }
     pub(super) fn default_execution_time(&self) -> u32 {

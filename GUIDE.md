@@ -1495,6 +1495,8 @@ The server adapter uses asynchronous queries, a dedicated session and disposable
 
 `EXPLAIN FORMAT=JSON SELECT COUNT(*) FROM t` returns a single `EXPLAIN` column. Parse it with `JSON.parse(rows[0].EXPLAIN)` to read `query_block.table.rows_examined_per_scan`. MyLiteDB estimates a scan from the current row count for simple single-table queries. For an ordered query such as `EXPLAIN FORMAT=JSON SELECT * FROM e ORDER BY id`, read `query_block.ordering_operation.table`. MyLiteDB sorts in memory and reports `using_filesort: true`. Costs and filter selectivity are estimates. Joins and grouped plans are outside this subset.
 
+MyLiteDB accepts `FULLTEXT KEY` declarations on compatible text columns, including stored generated columns. Schema tools can read them through `SHOW CREATE TABLE`, `SHOW INDEX` and `information_schema.STATISTICS`. Cardinality uses the row count as an estimate. Full-text search with `MATCH ... AGAINST` is unsupported.
+
 Text prefix indexes such as `CREATE TABLE t (d LONGTEXT, INDEX i (d(50)))` use character counts. The engine checks key size in bytes using the character set. Query `information_schema.COLUMNS` for `CHARACTER_SET_NAME`, `COLLATION_NAME` and `GENERATION_EXPRESSION`.
 
 A composite index can combine ordinary columns and expressions, including one array cast. For example,

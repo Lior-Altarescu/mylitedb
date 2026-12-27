@@ -270,6 +270,7 @@ impl Column {
 
 #[derive(Clone)]
 struct Index {
+    fulltext: bool,
     label: String,
     fields: Vec<usize>,
     unique: bool,
@@ -296,6 +297,11 @@ impl Index {
         Ok(key)
     }
     fn change(&mut self, id: u64, row: &Row, add: bool) -> Result<()> {
+        // FULLTEXT is DDL metadata only. Never treat a document as a
+        // B-tree key or use this index for equality or FK checks.
+        if self.fulltext {
+            return Ok(());
+        }
         if self.expression.is_some() {
             return self.change_functional(id, row, add);
         }
@@ -712,7 +718,19 @@ impl Table {
                     false,
                     false,
                 ),
-                _ => return Err("unsupported table constraint".into()),
+                TableConstraint::FulltextOrSpatial {
+                    fulltext: true,
+                    columns,
+                    opt_index_name,
+                    ..
+                } => {
+                    let name = opt_index_name
+                        .as_ref()
+                        .or(columns.first())
+                        .ok_or("empty fulltext index")?;
+                    t.install_index(name.value.clone(), t.fields(&columns)?, false, true)?;
+                    continue;
+                }
             };
             keys.push(spec);
         }
@@ -746,6 +764,7 @@ impl Table {
                     fields: vec![],
                     unique: false,
                     prefixes: vec![],
+                    fulltext: false,
                     expression: Some(std::rc::Rc::new(terms)),
                     entries: Tree::new(),
                 },
@@ -769,6 +788,15 @@ impl Table {
             .collect()
     }
     pub fn index(&mut self, name: String, fields: Vec<usize>, unique: bool) -> Result<()> {
+        self.install_index(name, fields, unique, false)
+    }
+    fn install_index(
+        &mut self,
+        name: String,
+        fields: Vec<usize>,
+        unique: bool,
+        fulltext: bool,
+    ) -> Result<()> {
         let label = name;
         let name = label.to_ascii_lowercase();
         require(
@@ -789,8 +817,44 @@ impl Table {
                 .all(|&i| self.columns[i].kind != DataType::JSON),
             "3152 42000 JSON column cannot be indexed directly",
         )?;
-        let prefixes = self.key_parts(&name, &fields, unique)?;
+        let prefixes = if fulltext {
+            require(
+                name != "primary",
+                "1280 42000 Incorrect index name 'PRIMARY'",
+            )?;
+            require(
+                !self.ddl().temporary,
+                "1796 HY000 FULLTEXT index creation on temporary table is not supported",
+            )?;
+            require(
+                fields.len() <= 16 && self.indexes.len() < 65,
+                "too many fulltext index parts or keys",
+            )?;
+            let first = &self.columns[fields[0]];
+            for &field in &fields {
+                let col = &self.columns[field];
+                if !matches!(
+                    col.kind,
+                    DataType::Char(_)
+                        | DataType::Varchar(_)
+                        | DataType::TinyText
+                        | DataType::Text
+                        | DataType::MediumText
+                        | DataType::LongText
+                ) || col.collation != first.collation
+                {
+                    return Err(format!(
+                        "1283 HY000 Column '{}' cannot be part of FULLTEXT index",
+                        col.name
+                    ));
+                }
+            }
+            vec![None; fields.len()]
+        } else {
+            self.key_parts(&name, &fields, unique)?
+        };
         let mut idx = Index {
+            fulltext,
             label,
             prefixes,
             expression: None,
@@ -821,7 +885,8 @@ impl Table {
             return Ok(Some(vec![]));
         }
         let Some((_, idx)) = self.indexes.iter().find(|(name, idx)| {
-            !self.options.hidden_indexes.contains(*name)
+            !idx.fulltext
+                && !self.options.hidden_indexes.contains(*name)
                 && idx.fields == [i]
                 && idx.prefixes == [None]
         }) else {

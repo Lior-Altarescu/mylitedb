@@ -89,6 +89,12 @@ impl Table {
                 true
             });
             if self.rules.generated.contains_key(&i) {
+                if c.required && !not_null {
+                    col.options.push(ColumnOptionDef {
+                        name: None,
+                        option: ColumnOption::NotNull,
+                    });
+                }
                 continue;
             }
             let option = if c.required && !not_null {
@@ -122,6 +128,18 @@ impl Table {
         }
         for key in &mut definition.constraints {
             match key {
+                TableConstraint::FulltextOrSpatial {
+                    fulltext: true,
+                    opt_index_name,
+                    index_type_display,
+                    columns,
+                    ..
+                } => {
+                    *index_type_display = KeyOrIndexDisplay::Key;
+                    opt_index_name
+                        .get_or_insert_with(|| columns[0].clone())
+                        .quote_style = Some('`');
+                }
                 TableConstraint::Index {
                     name,
                     display_as_key,

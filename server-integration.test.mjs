@@ -3672,3 +3672,14 @@ test("EXPLAIN FORMAT=JSON respects table privileges and works over the prepared 
       await reader.end();
     }
   }, {version:"8.4"}));
+
+test("single-return CHAR function and generated primary key prefix work through mysql2", () =>
+  withServer(async server => {
+    await server.query("CREATE FUNCTION f (s CHAR(20)) RETURNS CHAR(50) DETERMINISTIC RETURN CONCAT('Hello, ', s)");
+    assert.deepEqual(await server.query("SELECT f('World') AS greeting"), [{greeting: "Hello, World"}]);
+    await server.query("CREATE TABLE orders_testC (tenant_id INT, entity JSON, info JSON, entity_id VARCHAR(50) AS (entity->>'$._id') STORED, PRIMARY KEY (tenant_id,entity_id(10)), FULLTEXT KEY ft (entity_id))");
+    const indexes = await server.query("SHOW INDEX FROM orders_testC");
+    assert.equal(indexes[1].Sub_part, 10);
+    assert.equal(indexes[2].Index_type, "FULLTEXT");
+    assert.equal(indexes[2].Collation, null);
+  }, {version:"8.4"}));

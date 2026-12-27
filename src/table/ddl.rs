@@ -121,7 +121,8 @@ impl Rules {
                             stored.insert(i);
                         } else {
                             virtuals.insert(i);
-                            require(!primary, "virtual primary key")?;
+                            require(!primary, "3106 HY000 Defining a virtual generated column as primary key is not supported")?;
+                            require(!t.indexes.values().any(|k| k.fulltext && k.fields.contains(&i)), "3106 HY000 Fulltext index on virtual generated column is not supported")?;
                         }
                         rules.generated.insert(i, term);
                     }
@@ -688,7 +689,12 @@ impl Table {
                     c.constraints.retain_mut(|k| {
                         let index_name = index_ddl::name_of(k);
                         match k {
-                            TableConstraint::Index { columns, .. }
+                            TableConstraint::FulltextOrSpatial {
+                                fulltext: true,
+                                columns,
+                                ..
+                            }
+                            | TableConstraint::Index { columns, .. }
                             | TableConstraint::Unique { columns, .. }
                             | TableConstraint::PrimaryKey { columns, .. } => {
                                 columns
@@ -734,7 +740,13 @@ impl Table {
                         // The default key name is assigned when the index is
                         // created. Renaming its first column keeps that name.
                         match constraint {
-                            TableConstraint::Index { name, columns, .. }
+                            TableConstraint::FulltextOrSpatial {
+                                fulltext: true,
+                                opt_index_name: name,
+                                columns,
+                                ..
+                            }
+                            | TableConstraint::Index { name, columns, .. }
                             | TableConstraint::Unique {
                                 name: None,
                                 index_name: name,
@@ -750,7 +762,12 @@ impl Table {
                             _ => {}
                         }
                         match constraint {
-                            TableConstraint::Index { columns, .. }
+                            TableConstraint::FulltextOrSpatial {
+                                fulltext: true,
+                                columns,
+                                ..
+                            }
+                            | TableConstraint::Index { columns, .. }
                             | TableConstraint::PrimaryKey { columns, .. }
                             | TableConstraint::Unique { columns, .. }
                             | TableConstraint::ForeignKey { columns, .. } => {

@@ -3,7 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn name_of(key: &TableConstraint) -> Option<String> {
     let name = match key {
-        TableConstraint::Index { name, columns, .. } => name.as_ref().or(columns.first()),
+        TableConstraint::FulltextOrSpatial {
+            fulltext: true,
+            opt_index_name: name,
+            columns,
+            ..
+        }
+        | TableConstraint::Index { name, columns, .. } => name.as_ref().or(columns.first()),
         TableConstraint::Unique {
             index_name,
             name,
@@ -227,7 +233,12 @@ impl Table {
             }
             if let Some(new) = renames.remove(&name) {
                 match key {
-                    TableConstraint::Index { name, .. }
+                    TableConstraint::FulltextOrSpatial {
+                        fulltext: true,
+                        opt_index_name: name,
+                        ..
+                    }
+                    | TableConstraint::Index { name, .. }
                     | TableConstraint::Unique {
                         index_name: name, ..
                     } => *name = Some(new),

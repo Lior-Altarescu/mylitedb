@@ -68,7 +68,8 @@ pub(super) fn prepare(
 
 impl Index {
     fn supports(&self, fields: &[usize]) -> bool {
-        self.fields.starts_with(fields)
+        !self.fulltext
+            && self.fields.starts_with(fields)
             && self.prefixes.iter().take(fields.len()).all(Option::is_none)
     }
 }

@@ -57,7 +57,8 @@ impl Table {
             }
             for key in &mut definition.constraints {
                 match key {
-                    TableConstraint::PrimaryKey { columns, .. }
+                    TableConstraint::FulltextOrSpatial { columns, .. }
+                    | TableConstraint::PrimaryKey { columns, .. }
                     | TableConstraint::Unique { columns, .. }
                     | TableConstraint::Index { columns, .. } => {
                         for column in columns {
@@ -168,7 +169,8 @@ impl Table {
                             s.push_str(" NOT ENFORCED");
                         }
                     }
-                    if let TableConstraint::Index { columns, .. }
+                    if let TableConstraint::FulltextOrSpatial { fulltext: true, columns, .. }
+                    | TableConstraint::Index { columns, .. }
                     | TableConstraint::Unique { columns, .. }
                     | TableConstraint::PrimaryKey { columns, .. } = key
                     {
@@ -1299,13 +1301,23 @@ impl Database {
                                 Text(idx.label.clone()),
                                 Num((i + 1) as i64),
                                 part.column.map_or(Null, Text),
-                                Text(part.collation.into()),
-                                Num(idx.cardinality(i) as i64),
+                                if idx.fulltext {
+                                    Null
+                                } else {
+                                    Text(part.collation.into())
+                                },
+                                Num(if idx.fulltext {
+                                    t.rows.size()
+                                } else {
+                                    idx.cardinality(i)
+                                } as i64),
                                 part.prefix.map_or(Null, |n| Num(n as i64)),
                                 Null,
                                 Text(part.nullable.into()),
                                 Text(
-                                    if t.spatial_keys.contains(index) {
+                                    if idx.fulltext {
+                                        "FULLTEXT"
+                                    } else if t.spatial_keys.contains(index) {
                                         "SPATIAL"
                                     } else {
                                         "BTREE"
@@ -1579,12 +1591,26 @@ impl Table {
                         json!(label),
                         json!(i + 1),
                         json!(part.column),
-                        json!(part.collation),
-                        json!(idx.cardinality(i)),
+                        if idx.fulltext {
+                            Value::Null
+                        } else {
+                            json!(part.collation)
+                        },
+                        json!(if idx.fulltext {
+                            self.rows.size()
+                        } else {
+                            idx.cardinality(i)
+                        }),
                         json!(part.prefix),
                         Value::Null,
                         json!(part.nullable),
-                        json!(if spatial { "SPATIAL" } else { "BTREE" }),
+                        json!(if idx.fulltext {
+                            "FULLTEXT"
+                        } else if spatial {
+                            "SPATIAL"
+                        } else {
+                            "BTREE"
+                        }),
                         json!(""),
                         json!(self
                             .options

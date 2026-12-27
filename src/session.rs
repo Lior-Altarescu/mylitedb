@@ -871,6 +871,33 @@ impl Database {
                 preceding_commit = Some(Box::new(self.commit_image()));
             }
         }
+        // Authorization and the DDL implicit commit still apply. The general
+        // log belongs to this server only, outside table snapshots and replay.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Command::Sql(
+            Truncate {
+                table_names,
+                partitions: None,
+                only: false,
+                identity: None,
+                cascade: None,
+                on_cluster: None,
+                ..
+            },
+            _,
+        ) = &c
+        {
+            if let [target] = table_names.as_slice() {
+                if matches!(target.name.0.as_slice(), [schema, name]
+                    if schema.value.eq_ignore_ascii_case("mysql")
+                        && name.value.eq_ignore_ascii_case("general_log"))
+                {
+                    require(args.is_empty(), "unused parameters")?;
+                    self.clear_general_log()?;
+                    return Ok(json!({"affectedRows":0}));
+                }
+            }
+        }
         let mut table_read = false;
         let mut access = false;
         if let Command::Sql(stmt, _) = &c {

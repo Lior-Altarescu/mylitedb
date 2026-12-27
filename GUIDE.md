@@ -1532,6 +1532,14 @@ WHERE user_host LIKE 'u8-r7[%' AND command_type = 'Query'
 ORDER BY event_time;
 ```
 
+To clear one node’s log between tests, run the following on that node using an account with `DROP` on `mysql.general_log`. As with other DDL, finish any transaction you want to roll back first. Truncation implicitly commits pending writes.
+
+```sql
+TRUNCATE TABLE mysql.general_log;
+```
+
+Clearing the log leaves the capture setting unchanged. While logging is enabled, even a query that counts log entries records itself. To verify an empty log, disable capture before truncating, check the count, then enable capture for the next test.
+
 Each node keeps the last 1,024 commands in memory, including failed statements. Stopping capture retains the rows. Restarting clears them. Output modes are `TABLE` and `NONE`. File logging is unavailable. Reading the table requires `SELECT` access to it.
 
 Text queries retain hints and literal values. Binary-protocol `Prepare` and `Execute` entries show the template with placeholders. The log replaces recognized credential statements with `[redacted]` and SQL over 16 KiB with `[statement too large]`. Use synthetic data only. SQL literals and comments can contain sensitive information.

@@ -19,6 +19,15 @@ pub(super) struct GeneralLog {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Database {
+    pub(crate) fn clear_general_log(&self) -> Result<()> {
+        require(
+            self.server.permits("DROP", "mysql", "general_log"),
+            "1142 42000 DROP command denied for general_log",
+        )?;
+        self.server.state.borrow_mut().general_log = GeneralLog::default();
+        Ok(())
+    }
+
     // Take one timestamp on receipt, before execution. Keep ordering deterministic
     // for clients issuing several statements within the same clock tick.
     pub fn log_received(&self, command: &str, sql: &str) {

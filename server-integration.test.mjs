@@ -3829,3 +3829,47 @@ test("general log is opt-in and stops capturing on demand", () =>
     assert.deepEqual(rows.map(r => r.argument), ["SELECT 89", "SET GLOBAL log_output='NONE'"]);
     assert.equal(await count(), 2);
   }, {version:"8.4"}));
+
+test("general log reset requires DROP and leaves capture enabled", () =>
+  withServer(async server => {
+    const password = randomBytes(24).toString("hex");
+    await server.query("CREATE USER 'n5-v9'@'%' IDENTIFIED BY ?", [password]);
+    await server.query("GRANT SELECT ON mysql.general_log TO 'n5-v9'@'%'");
+    const observer = await server.connect({user:"n5-v9", password, database:undefined});
+    try {
+      await server.query("SELECT 713");
+      await assert.rejects(observer.query("TRUNCATE TABLE mysql.general_log"), {errno:1142});
+      const [prior] = await observer.query("SELECT argument FROM mysql.general_log WHERE argument='SELECT 713'");
+      assert.deepEqual(prior, [{argument:"SELECT 713"}]);
+      await server.query("TRUNCATE TABLE `mysql`.`general_log`");
+      const inspect = "SELECT argument FROM mysql.general_log ORDER BY event_time";
+      assert.deepEqual(await server.query(inspect), [{argument:inspect}]);
+      await server.query("SET GLOBAL general_log=OFF");
+      await server.query("GRANT DROP ON mysql.general_log TO 'n5-v9'@'%'");
+      await observer.query("TRUNCATE mysql.general_log");
+      assert.deepEqual(await server.query(inspect), []);
+    } finally {
+      await observer.end();
+    }
+  }, {version:"8.4", generalLog:true}));
+
+test("general log reset stays local and preserves preceding writes", () =>
+  withCluster(async cluster => {
+    const { primary, replicas: [replica] } = cluster;
+    const writer = await primary.connect();
+    try {
+      await writer.query("CREATE TABLE `b2-q9` (`c8-j3` INT)");
+      await replica.query("SELECT 927");
+      await writer.query("BEGIN");
+      await writer.query("INSERT INTO `b2-q9` VALUES (73)");
+      await writer.query("TRUNCATE TABLE mysql.general_log");
+      await writer.query("ROLLBACK");
+      await cluster.waitForReplication();
+      assert.deepEqual(await replica.query("SELECT * FROM `b2-q9`"), [{"c8-j3":73}]);
+      const inspect = "SELECT argument FROM mysql.general_log WHERE argument='SELECT 927'";
+      assert.deepEqual(await replica.query(inspect), [{argument:"SELECT 927"}]);
+      assert.deepEqual(await primary.query(inspect), []);
+    } finally {
+      await writer.end();
+    }
+  }, {version:"8.4", generalLog:true, replicas:1, binlog:true}));

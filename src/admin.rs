@@ -529,6 +529,7 @@ impl Server {
         self.permits("ALL PRIVILEGES", "*", "*")
     }
 }
+pub(crate) const WORKER_ALIAS_WARNING: &str = "'@@slave_parallel_workers' is deprecated and will be removed in a future release. Please use replica_parallel_workers instead.";
 const DENIED: &str = "1227 42000 Access denied";
 const INVALID: &str = "1064 42000 Invalid administrative statement";
 fn atom(t: &Token) -> Result<String> {
@@ -543,6 +544,24 @@ fn atom(t: &Token) -> Result<String> {
 }
 pub(super) fn account(t: &[Token]) -> Result<(Account, &[Token])> {
     let (u, tail) = t.split_first().ok_or(INVALID)?;
+    // MySqlDialect accepts @ inside bare identifiers, so u@'host'
+    // tokenizes as Word("u@") and a string, and u@localhost is one word.
+    // A quoted user name may itself contain @ and must stay intact.
+    if let Token::Word(w) = u {
+        if w.quote_style.is_none() {
+            if let Some((user, host)) = w.value.split_once('@') {
+                require(!user.is_empty() && !host.contains('@'), INVALID)?;
+                let (host, rest) = if host.is_empty() {
+                    let (h, rest) = tail.split_first().ok_or(INVALID)?;
+                    (atom(h)?, rest)
+                } else {
+                    (host.to_owned(), tail)
+                };
+                require(!host.is_empty(), INVALID)?;
+                return Ok(((user.to_owned(), host), rest));
+            }
+        }
+    }
     let u = atom(u)?;
     let (host, rest) = match tail {
         [at, h, r @ ..] if at.to_string() == "@" => (atom(h)?, r),
@@ -607,6 +626,8 @@ pub(super) fn handles(t: &[Token]) -> bool {
                 || gtid_offset(t, "GROUP_CONCAT_MAX_LEN").is_some()
                 || gtid_offset(t, "DEFAULT_WEEK_FORMAT").is_some()
                 || gtid_offset(t, "EVENT_SCHEDULER").is_some()
+                || gtid_offset(t, "REPLICA_PARALLEL_WORKERS").is_some()
+                || gtid_offset(t, "SLAVE_PARALLEL_WORKERS").is_some()
                 || gtid_offset(t, "PASSWORD_HISTORY").is_some()
                 || gtid_offset(t, "PASSWORD_REUSE_INTERVAL").is_some()
                 || gtid_offset(t, "PASSWORD_REQUIRE_CURRENT").is_some()
@@ -997,6 +1018,9 @@ impl Database {
                 name.0.last_mut().unwrap().value = local;
                 return s.require_execute("PROCEDURE", &schema::parent(self.schema(), &name)?);
             }
+            Explain { statement, .. } if matches!(**statement, Query(_)) => {
+                return self.authorize_sql(statement);
+            }
             Query(_) => "SELECT",
             Insert(i) => {
                 if (i.replace_into || i.on.is_some())
@@ -1373,6 +1397,8 @@ impl Database {
                 );
             }
             for name in [
+                "REPLICA_PARALLEL_WORKERS",
+                "SLAVE_PARALLEL_WORKERS",
                 "PASSWORD_HISTORY",
                 "PASSWORD_REUSE_INTERVAL",
                 "PASSWORD_REQUIRE_CURRENT",
@@ -1795,6 +1821,8 @@ impl Database {
                     word(k).as_str(),
                     "DEFAULT_WEEK_FORMAT"
                         | "LOCK_WAIT_TIMEOUT"
+                        | "REPLICA_PARALLEL_WORKERS"
+                        | "SLAVE_PARALLEL_WORKERS"
                         | "BINLOG_EXPIRE_LOGS_SECONDS"
                         | "INNODB_MAX_DIRTY_PAGES_PCT"
                         | "INNODB_FLUSH_LOG_AT_TRX_COMMIT"
@@ -1888,6 +1916,12 @@ impl Database {
         }
         let (min, max) = restart::bounds(&key, scope == "PERSIST_ONLY")
             .ok_or("1193 HY000 Unknown or immutable global variable")?;
+        let workers = restart::worker_alias(&key);
+        let min = if workers.is_some() && !matches!(self.version, Version::V84) {
+            1
+        } else {
+            min
+        };
         let mut value = match raw.as_str() {
             _ if key == "default_week_format"
                 && word(v) != "DEFAULT"
@@ -1912,9 +1946,14 @@ impl Database {
         };
         self.warnings.clear();
         self.has_error = false;
+        if key == "slave_parallel_workers" {
+            self.warnings.push((1287, WORKER_ALIAS_WARNING.into()));
+        }
         if matches!(
             key.as_str(),
             "default_week_format"
+                | "replica_parallel_workers"
+                | "slave_parallel_workers"
                 | "lock_wait_timeout"
                 | "binlog_expire_logs_seconds"
                 | "innodb_flush_log_at_trx_commit"
@@ -1928,6 +1967,9 @@ impl Database {
             self.warnings
                 .push((1292, format!("Truncated incorrect {key} value: '{value}'")));
             value = value.clamp(min, max);
+        }
+        if workers.is_some() && value == 0 {
+            self.warnings.push((1287, "'0' is deprecated and will be removed in a future release. Please use 1 instead".into()));
         }
         require(
             (min..=max).contains(&value),
@@ -1945,6 +1987,9 @@ impl Database {
                 value.to_string()
             };
             s.persist(|records| {
+                if let Some(alias) = workers {
+                    records.insert(alias.into(), stored.clone());
+                }
                 records.insert(key.clone(), stored);
             })?;
             if scope == "PERSIST_ONLY" {
@@ -2028,6 +2073,9 @@ impl Database {
         }
         self.server.state.borrow_mut().persist(|records| {
             if let Some(key) = name {
+                if let Some(alias) = restart::worker_alias(&key) {
+                    records.remove(alias);
+                }
                 records.remove(&key);
             } else {
                 records.clear();

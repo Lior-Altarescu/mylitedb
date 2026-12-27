@@ -537,7 +537,7 @@ impl Database {
             if let Some(field) = epoch_field(f, table) {
                 return Some(field);
             }
-            let key = schema::key(self.schema(), &f.name.to_string().to_ascii_lowercase());
+            let key = program::function_key(&f.name, self.schema())?;
             let (signature, _, _) = self.routines.get(&key)?;
             let mut field = signature
                 .output

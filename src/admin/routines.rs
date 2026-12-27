@@ -82,6 +82,7 @@ impl Server {
     ) -> Result<()> {
         use program::Definition::*;
         let db = match definition {
+            Function(n, ..) | DropFunction(n, _) => n.schema.as_deref().unwrap_or(db),
             Alter {
                 schema: Some(schema),
                 ..
@@ -91,9 +92,9 @@ impl Server {
         let (kind, name, security) = match definition {
             Alter { kind, name, .. } => (*kind, name, None),
             Define(n, p) => ("PROCEDURE", n, Some(&p.security)),
-            Function(n, _, _, s) => ("FUNCTION", n, Some(s)),
+            Function(n, _, _, s) => ("FUNCTION", &n.name, Some(s)),
             Remove(n, _, false) => ("PROCEDURE", n, None),
-            DropFunction(n, _) => ("FUNCTION", n, None),
+            DropFunction(n, _) => ("FUNCTION", &n.name, None),
             _ => return Err(DENIED.into()),
         };
         let key = schema::key(db, name);

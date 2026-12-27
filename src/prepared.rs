@@ -372,6 +372,11 @@ impl Database {
         Some(fields)
     }
     pub fn prepared_columns(&self, id: u32) -> Vec<(String, u8)> {
+        if matches!(self.cache.plans.get(&id).map(|p| &p.cmd),
+            Some(Command::Sql(Statement::Explain { format: Some(AnalyzeFormat::JSON), .. }, _)))
+        {
+            return vec![("EXPLAIN".into(), 253)];
+        }
         if let Some(Plan {
             cmd: Command::Admin(t),
             ..

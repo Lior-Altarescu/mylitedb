@@ -44,7 +44,7 @@ pub(crate) struct Options {
     pub unsigned_decimals: BTreeSet<String>,
     pub descending: BTreeSet<(String, String)>,
     pub prefixes: BTreeMap<(String, String), u64>,
-    pub expressions: Vec<(String, Expr)>,
+    pub expressions: Vec<(String, Vec<FunctionalPart>)>,
     pub index_comments: BTreeMap<String, String>,
     pub original: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -82,6 +82,74 @@ pub(crate) fn closing(tokens: &[Token], start: usize) -> Result<usize> {
         }
     }
     Err("unclosed parentheses".into())
+}
+#[derive(Clone)]
+pub(crate) struct FunctionalPart {
+    pub expr: Expr,
+    pub array: bool,
+    pub descending: bool,
+}
+
+// Split only at key-part boundaries. CAST and JSON paths can contain commas.
+fn key_parts(body: &[Token]) -> Result<Vec<&[Token]>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < body.len() {
+        if body[i] == Token::LParen {
+            i = closing(body, i)?;
+        } else if body[i] == Token::Comma {
+            parts.push(&body[start..i]);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    parts.push(&body[start..]);
+    Ok(parts)
+}
+
+fn functional_parts(parts: Vec<&[Token]>) -> Result<Vec<FunctionalPart>> {
+    require(parts.len() <= 16, "too many key parts")?;
+    let mut has_array = false;
+    let mut result = Vec::new();
+    for part in parts {
+        let (part, descending) = match part {
+            [part @ .., dir] if matches!(word(dir).as_str(), "ASC" | "DESC") => {
+                (part, word(dir) == "DESC")
+            }
+            _ => (part, false),
+        };
+        let mut array = false;
+        let expr = match part {
+            [Token::Word(w)] => Expr::Identifier(Ident::new(w.value.clone())),
+            [Token::LParen, inner @ .., Token::RParen] => {
+                let mut tokens = inner.to_vec();
+                // sqlparser has no MySQL postfix ARRAY modifier on CAST.
+                if let [cast, Token::LParen, .., modifier, Token::RParen] = inner {
+                    if word(cast) == "CAST" && word(modifier) == "ARRAY" {
+                        require(!has_array && !descending, "invalid multi-valued index")?;
+                        array = true;
+                        has_array = true;
+                        tokens.remove(inner.len() - 2);
+                    }
+                }
+                let mut parser = Parser::new(&MySqlDialect {}).with_tokens(tokens);
+                let expr = parser.parse_expr().map_err(|e| e.to_string())?;
+                require(
+                    parser.peek_token().token == Token::EOF,
+                    "trailing expression tokens",
+                )?;
+                Expr::Nested(Box::new(expr))
+            }
+            _ => return Err("invalid functional index part".into()),
+        };
+        result.push(FunctionalPart {
+            expr,
+            array,
+            descending,
+        });
+    }
+    Ok(result)
 }
 pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -> Result<()> {
     let mut depth = 0i32;
@@ -147,16 +215,11 @@ pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -
         }
         _ => (tokens, None),
     };
-    if body.first() == Some(&Token::LParen) && closing(body, 0)? == body.len() - 1 {
+    let parts = key_parts(body)?;
+    if parts.iter().any(|p| p.first() == Some(&Token::LParen)) {
         require(
             matches!(word(first).as_str(), "KEY" | "INDEX") && close + 1 == tokens.len(),
             "unsupported expression index",
-        )?;
-        let mut parser = Parser::new(&MySqlDialect {}).with_tokens(body.to_vec());
-        let expr = parser.parse_expr().map_err(|e| e.to_string())?;
-        require(
-            parser.peek_token().token == Token::EOF,
-            "trailing expression tokens",
         )?;
         let label = match &tokens[1..open] {
             [Token::Word(w)] => w.value.clone(),
@@ -167,7 +230,7 @@ pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -
             opts.index_comments
                 .insert(label.to_ascii_lowercase(), comment.clone());
         }
-        opts.expressions.push((label, expr));
+        opts.expressions.push((label, functional_parts(parts)?));
         return Ok(());
     }
     out.extend_from_slice(&tokens[..=open]);
@@ -340,6 +403,14 @@ fn expand_lock_lists(tokens: Vec<Token>) -> Vec<Token> {
 }
 
 fn extended(tokens: &[Token]) -> Result<(Statement, Options)> {
+    // sqlparser accepts FORMAT JSON but MySQL uses FORMAT=JSON.
+    if let [explain, format, Token::Eq, kind, ..] = tokens {
+        if word(explain) == "EXPLAIN" && word(format) == "FORMAT" && word(kind) == "JSON" {
+            let mut normalized = tokens.to_vec();
+            normalized.remove(2);
+            return extended(&normalized);
+        }
+    }
     if tokens.len() > 3
         && word(&tokens[0]) == "CREATE"
         && matches!(word(&tokens[1]).as_str(), "SCHEMA" | "DATABASE")
@@ -796,6 +867,7 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
         "PRIVILEGES",
         "TRANSACTION",
         "LOCK_WAIT_TIMEOUT",
+        "PARALLEL_WORKERS",
         "CHARACTER_SET_SERVER",
         "GTID_NEXT",
         "SQL_LOG_BIN",

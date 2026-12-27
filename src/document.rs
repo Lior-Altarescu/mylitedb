@@ -21,6 +21,57 @@ pub(super) fn parse(c: &Cell) -> Result<Value> {
         _ => Err("3146 22032 expected JSON document".into()),
     }
 }
+// CAST treats JSON null differently from SQL NULL. Invalid JSON scalars
+// yield zero with a warning, whereas a missing path stays SQL NULL.
+pub(super) fn numeric_cast(c: &Cell, integer: bool) -> Result<Cell> {
+    let warn = || {
+        let target = if integer { "INTEGER" } else { "DECIMAL" };
+        diagnostics::expression_warning(
+            3156,
+            format!("Invalid JSON value for CAST to {target} from column cast_as_json at row 1"),
+        );
+    };
+    let n = match parse(c)? {
+        Value::Bool(b) => return Ok(Num(i64::from(b))),
+        Value::Number(n) if integer && n.is_f64() => {
+            // MySQL rounds JSON doubles to the nearest even integer.
+            n.as_f64().unwrap().round_ties_even() as i128
+        }
+        Value::Number(n) if integer => n
+            .as_i64()
+            .map(i128::from)
+            .unwrap_or_else(|| i128::from(n.as_u64().unwrap())),
+        Value::String(s) if integer => {
+            let text = s.trim_ascii();
+            let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+            let len = digits.bytes().take_while(u8::is_ascii_digit).count();
+            let prefix = &text[..text.len() - digits.len() + len];
+            let parsed = prefix.parse::<i128>();
+            if len != digits.len() || parsed.is_err() {
+                warn();
+            }
+            parsed.unwrap_or_default()
+        }
+        Value::Number(n) => return Ok(Wide(n.to_string().parse().map_err(|_| "invalid decimal")?)),
+        Value::String(s) => {
+            if let Ok(n) = Text(s).big() {
+                return Ok(Wide(n));
+            }
+            warn();
+            0
+        }
+        _ => {
+            warn();
+            0
+        }
+    };
+    Ok(if n > i128::from(i64::MAX) {
+        Unsigned(n.min(i128::from(u64::MAX)) as u64)
+    } else {
+        Num(n.max(i128::from(i64::MIN)) as i64)
+    })
+}
+
 fn item(c: &Cell) -> Value {
     match c {
         Num(n) => json!(n),

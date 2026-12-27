@@ -12,7 +12,12 @@ impl Table {
     }
 
     fn render_definition(&self, display: bool) -> String {
-        if let Some(original) = &self.options.original {
+        if let Some(original) = self
+            .options
+            .original
+            .as_ref()
+            .filter(|_| !display || self.options.row_format.is_some())
+        {
             return original.clone();
         }
         let mut definition = self.ddl().clone();
@@ -62,6 +67,31 @@ impl Table {
                     _ => {}
                 }
             }
+        }
+        for (name, idx) in &self.indexes {
+            if idx.expression.is_none() {
+                continue;
+            }
+            let columns = self
+                .index_parts(name, idx)
+                .into_iter()
+                .map(|part| {
+                    let mut sql = match part.column {
+                        Some(column) => Ident::with_quote('`', column).to_string(),
+                        None => format!("({})", part.expression.unwrap()),
+                    };
+                    if part.collation == "D" {
+                        sql.push_str(" DESC");
+                    }
+                    Ident::new(sql)
+                })
+                .collect();
+            definition.constraints.push(TableConstraint::Index {
+                display_as_key: true,
+                name: Some(Ident::with_quote('`', &idx.label)),
+                index_type: None,
+                columns,
+            });
         }
         for (i, column) in definition.columns.iter_mut().enumerate() {
             if self.options.unsigned_decimals.contains(&column.name.value.to_ascii_lowercase()) {
@@ -1381,7 +1411,12 @@ fn record(names: &[&str], values: Vec<Value>, arrays: bool) -> Value {
 impl Index {
     // Index keys are ordered, so each distinct prefix starts a contiguous run.
     fn cardinality(&self, field: usize) -> usize {
-        if self.expression.is_some() || field + 1 == self.fields.len() {
+        if field + 1
+            == self
+                .expression
+                .as_ref()
+                .map_or(self.fields.len(), |parts| parts.len())
+        {
             return self.entries.size();
         }
         let mut last = None;
@@ -1406,44 +1441,32 @@ struct IndexPart {
 }
 
 impl Table {
-    // Functional keys have one expression in place of a physical column.
     // SHOW INDEX and STATISTICS must expose identical key parts.
     fn index_parts(&self, name: &str, idx: &Index) -> Vec<IndexPart> {
-        if let Some(term) = &idx.expression {
-            let expression = self
-                .options
-                .expressions
+        if let Some(parts) = &idx.expression {
+            return parts
                 .iter()
-                .find(|(label, _)| label.eq_ignore_ascii_case(name))
-                .map(|(_, e)| {
-                    let mut expr = match e {
-                        Expr::Nested(inner) => (**inner).clone(),
-                        _ => e.clone(),
-                    };
-                    let _ = visit_expressions_mut(&mut expr, |e| {
-                        if let Expr::Identifier(id) = e {
-                            id.quote_style = Some('`');
-                        }
-                        std::ops::ControlFlow::<()>::Continue(())
-                    });
-                    if matches!(expr, Expr::BinaryOp { .. }) {
-                        format!("({expr})")
-                    } else {
-                        expr.to_string()
+                .map(|part| {
+                    let nullable = part.array.is_some()
+                        || self
+                            .columns
+                            .iter()
+                            .enumerate()
+                            .any(|(i, c)| !c.required && part.term.references(i));
+                    IndexPart {
+                        column: match part.term {
+                            Term::Field(i) if part.expression.is_none() => {
+                                Some(self.columns[i].name.clone())
+                            }
+                            _ => None,
+                        },
+                        expression: part.expression.clone(),
+                        prefix: None,
+                        nullable: if nullable { "YES" } else { "" },
+                        collation: if part.descending { "D" } else { "A" },
                     }
-                });
-            let nullable = self
-                .columns
-                .iter()
-                .enumerate()
-                .any(|(i, c)| !c.required && term.references(i));
-            return vec![IndexPart {
-                column: None,
-                expression,
-                prefix: None,
-                nullable: if nullable { "YES" } else { "" },
-                collation: "A",
-            }];
+                })
+                .collect();
         }
         idx.fields
             .iter()
@@ -1655,6 +1678,8 @@ impl Database {
         if let Some((scope, name)) = key.split_once('.') {
             if scope.eq_ignore_ascii_case("@@session") || scope.eq_ignore_ascii_case("@@local") {
                 for variable in [
+                    "replica_parallel_workers",
+                    "slave_parallel_workers",
                     "default_password_lifetime",
                     "disconnect_on_expired_password",
                     "password_require_current",
@@ -1689,6 +1714,11 @@ impl Database {
         }
         if key.eq_ignore_ascii_case("@@global.gtid_next") {
             return Err("1238 HY000 Variable 'gtid_next' is a SESSION variable".into());
+        }
+        if key.eq_ignore_ascii_case("@@slave_parallel_workers")
+            || key.eq_ignore_ascii_case("@@global.slave_parallel_workers")
+        {
+            diagnostics::expression_warning(1287, admin::WORKER_ALIAS_WARNING.into());
         }
         self.variable(key)
             .ok_or("1193 HY000 Unknown system variable".into())

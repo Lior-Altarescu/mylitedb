@@ -3647,3 +3647,28 @@ test("legacy authentication fails with the unloaded plugin error and leaves no a
     const client = await server.connect({user:"legacy",password:"fixture",database:undefined});
     await client.end();
   }, {version:"8.4"}));
+
+test("EXPLAIN FORMAT=JSON respects table privileges and works over the prepared protocol", () =>
+  withServer(async server => {
+    await server.query("CREATE TABLE plan_rows(id INT PRIMARY KEY)");
+    await server.query("INSERT INTO plan_rows VALUES (1),(2)");
+    await server.query("CREATE USER IF NOT EXISTS viewer@'%'");
+    const connect = () => server.connect({user:"viewer", password:"", database:undefined});
+    const denied = await connect();
+    const sql = "EXPLAIN FORMAT=JSON SELECT COUNT(*) FROM ddl_test.plan_rows";
+    try {
+      await assert.rejects(denied.query(sql), {errno:1142});
+    } finally {
+      await denied.end();
+    }
+    await server.query("GRANT SELECT ON ddl_test.plan_rows TO viewer@'%'");
+    const reader = await connect();
+    try {
+      const [rows] = await reader.query(sql);
+      assert.equal(JSON.parse(rows[0].EXPLAIN).query_block.table.rows_examined_per_scan, 2);
+      const [plans] = await reader.execute(sql + " WHERE id > ?", [1]);
+      assert.equal(JSON.parse(plans[0].EXPLAIN).query_block.table.table_name, "plan_rows");
+    } finally {
+      await reader.end();
+    }
+  }, {version:"8.4"}));

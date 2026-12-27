@@ -704,7 +704,7 @@ impl Database {
             require(args.is_empty(), "unused parameters")?;
             return Ok(self.show_warnings(arrays, request));
         }
-        let reading = matches!(&c, Command::Sql(Statement::Query(_), _));
+        let reading = matches!(&c, Command::Sql(Statement::Query(_) | Statement::Explain { .. }, _));
         if !reading {
             self.warnings.clear();
             self.has_error = false;
@@ -740,9 +740,19 @@ impl Database {
         use program::Definition::*;
         let change = match c {
             Command::Program(Define(n, _), ..) => Some(("PROCEDURE", n, true)),
-            Command::Program(Function(n, ..), ..) => Some(("FUNCTION", n, true)),
+            Command::Program(Function(n, ..), ..) => {
+                let key = n.key(self.schema());
+                // IF NOT EXISTS must never grant EXECUTE on an existing function.
+                return if self.routines.contains_key(&key) {
+                    RoutineGrants::None
+                } else {
+                    RoutineGrants::Create("FUNCTION", key)
+                };
+            }
             Command::Program(Remove(n, _, false), ..) => Some(("PROCEDURE", n, false)),
-            Command::Program(DropFunction(n, _), ..) => Some(("FUNCTION", n, false)),
+            Command::Program(DropFunction(n, _), ..) => {
+                return RoutineGrants::Drop("FUNCTION", n.key(self.schema()));
+            }
             _ => None,
         }
         .map(|(kind, n, create)| (kind, schema::key(self.schema(), n), create));
@@ -1078,6 +1088,7 @@ impl Database {
                 Command::Sql(
                     Query(_)
                         | Use(_)
+                        | Explain { .. }
                         | ExplainTable { .. }
                         | ShowColumns { .. }
                         | ShowVariable { .. }

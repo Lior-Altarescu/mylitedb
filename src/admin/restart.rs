@@ -18,6 +18,8 @@ pub(super) fn defaults() -> BTreeMap<String, Cell> {
         ("binlog_expire_logs_seconds", 2592000),
         ("lock_wait_timeout", 31536000),
         ("replica_net_timeout", 60),
+        ("replica_parallel_workers", 4),
+        ("slave_parallel_workers", 4),
         ("max_connections", 151),
         ("max_user_connections", 0),
         ("default_password_lifetime", 0),
@@ -37,6 +39,16 @@ pub(super) fn defaults() -> BTreeMap<String, Cell> {
     }
     vars.insert("time_zone".into(), Text("SYSTEM".into()));
     vars
+}
+
+// Both system variable names refer to one server setting. MySQL also
+// exposes both rows through variables_info and persisted_variables.
+pub(super) fn worker_alias(key: &str) -> Option<&'static str> {
+    match key {
+        "replica_parallel_workers" => Some("slave_parallel_workers"),
+        "slave_parallel_workers" => Some("replica_parallel_workers"),
+        _ => None,
+    }
 }
 
 impl State {
@@ -64,6 +76,10 @@ impl State {
                 self.variable_sources
                     .insert("collation_server".into(), source);
             }
+        }
+        if let Some(alias) = worker_alias(&key) {
+            self.vars.insert(alias.into(), value.clone());
+            self.variable_sources.insert(alias.into(), source);
         }
         self.variable_sources.insert(key.clone(), source);
         self.vars.insert(key, value);
@@ -177,6 +193,7 @@ pub(super) fn bounds(key: &str, only: bool) -> Option<(i64, i64)> {
         "sync_binlog" | "binlog_expire_logs_seconds" => u32::MAX as i64,
         "lock_wait_timeout" => return Some((1, 31536000)),
         "replica_net_timeout" => 31536000,
+        "replica_parallel_workers" | "slave_parallel_workers" => 1024,
         "innodb_flush_log_at_trx_commit" => 2,
         "max_connections" | "max_user_connections" => 100000,
         "innodb_lock_wait_timeout" => 1073741824,

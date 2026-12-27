@@ -831,7 +831,7 @@ See [the compatibility report](COMPATIBILITY.md) for measurements, commands and 
 
 | Area | Scope |
 | --- | --- |
-| DDL | CREATE TABLE LIKE, RENAME TABLE, TRUNCATE TABLE, SET and DROP DEFAULT, ALTER TABLE ADD, DROP, MODIFY, CHANGE and RENAME COLUMN, FIRST and AFTER, named constraint and index changes, selected online DDL controls, multi-table DROP TABLE, inline prefix indexes, basic expression indexes, invisible columns |
+| DDL | CREATE TABLE LIKE, RENAME TABLE, TRUNCATE TABLE, SET and DROP DEFAULT, ALTER TABLE ADD, DROP, MODIFY, CHANGE and RENAME COLUMN, FIRST and AFTER, named constraint and index changes, selected online DDL controls, multi-table DROP TABLE, inline prefix indexes, composite expression indexes, one multi-valued ARRAY cast per supported index, invisible columns |
 | Catalog | DESCRIBE, SHOW [FULL] COLUMNS, SHOW INDEX, SHOW WARNINGS and SHOW ERRORS, selected system variables, KEY_COLUMN_USAGE, SHOW TABLES, SHOW CREATE TABLE, selected fields of information_schema.TABLES, COLUMNS, STATISTICS, PARTITIONS, TABLE_CONSTRAINTS, VIEWS, TRIGGERS, ROUTINES and SCHEMATA |
 | Partitions | HASH, integer KEY, LINEAR, RANGE, LIST, COLUMNS, YEAR and HASH subpartition routing on supported keys, SELECT PARTITION and REMOVE PARTITIONING |
 | Spatial | POINT columns, POINT(x,y), ST_X, ST_Y, ST_AsText, ST_Equals, ST_Distance, ST_SRID and ST_GeometryType for Cartesian points with SRID 0, spatial index declarations and validation, catalog visibility and DDL replay |
@@ -1491,10 +1491,27 @@ try {
 
 The server adapter uses asynchronous queries, a dedicated session and disposable root access. Keep scripts trusted. It does not implement fork(). The embedded engine remains synchronous and works in browsers.
 
+### Schema inspection and query plans
+
+`EXPLAIN FORMAT=JSON SELECT COUNT(*) FROM t` returns a single `EXPLAIN` column. Parse it with `JSON.parse(rows[0].EXPLAIN)` to read `query_block.table.rows_examined_per_scan`. MyLiteDB estimates a scan from the current row count for simple single-table queries. Costs and filter selectivity are estimates. Joins and grouped plans are outside this subset.
+
+A composite index can combine ordinary columns and expressions, including one array cast. For example,
+
+```sql
+CREATE TABLE inventory (
+  tenant_id INT NOT NULL,
+  entity JSON,
+  KEY item_codes (tenant_id, (CAST(JSON_EXTRACT(entity, '$.items[*].code') AS CHAR(5) ARRAY)))
+);
+```
+
+Use `SHOW INDEX` or `information_schema.STATISTICS` to inspect each key part. The engine maintains these entries on writes. It does not use them to accelerate JSON membership predicates.
+
 ## Server administration for tests
 
 - Use `FLUSH TABLES WITH READ LOCK` with the global `RELOAD` or `FLUSH_TABLES` privilege. It commits pending work and holds a global read lock until `UNLOCK TABLES`, session reset or disconnect. Other sessions can read. On TCP, conflicting writers wait up to `lock_wait_timeout` seconds. Each holder must release its own lock.
 - `SET GLOBAL max_connections = DEFAULT` restores the compiled default. The server also tracks `sync_binlog`, `innodb_max_dirty_pages_pct`, `innodb_flush_log_at_trx_commit`, `binlog_expire_logs_seconds` and `character_set_server`. The storage settings support configuration tests without simulating physical disk flushes or automatic log expiration.
+- `@@replica_parallel_workers` and its deprecated alias `@@slave_parallel_workers` share a global setting with a default of 4. Changing this value does not start parallel replication threads.
 - Use `caching_sha2_password` for new accounts. The default MySQL 8.4 configuration and MyLiteDB both report error 1524 for `mysql_native_password`.
 - For schema discovery use `SHOW DATABASES LIKE 'app%'`, `SHOW CREATE TABLE` or query `information_schema.STATISTICS` for index order, nullability, expressions and comments. `information_schema.TABLES.DATA_LENGTH` estimates allocation from declared column widths and partition counts.
 

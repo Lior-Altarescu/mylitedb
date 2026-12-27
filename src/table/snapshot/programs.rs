@@ -71,7 +71,7 @@ impl Database {
                     restore_security(&mut p.security, item)?;
                     self.procedures.insert_mut(key.to_owned(), p);
                 }
-                (Some("function"), Definition::Function(n, sig, term, mut s)) if n == name => {
+                (Some("function"), Definition::Function(n, sig, term, mut s)) if n.key(db) == key => {
                     require(!self.routines.contains_key(key), INVALID)?;
                     restore_security(&mut s, item)?;
                     self.routines.insert_mut(key.to_owned(), (sig, term, s));

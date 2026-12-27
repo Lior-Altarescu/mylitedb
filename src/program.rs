@@ -27,11 +27,49 @@ pub(crate) enum Command {
 }
 
 #[derive(Clone)]
+pub(crate) struct FunctionName {
+    pub schema: Option<String>,
+    pub name: String,
+    pub if_not_exists: bool,
+}
+
+impl FunctionName {
+    fn parse(tokens: &[Token]) -> Result<(Self, &[Token])> {
+        let (schema, name, rest) = match tokens {
+            [Token::Word(db), Token::Period, n, rest @ ..] => (Some(db.value.clone()), n, rest),
+            [n, rest @ ..] => (None, n, rest),
+            _ => return Err("expected function name".into()),
+        };
+        Ok((
+            Self {
+                schema,
+                name: ident(name)?,
+                if_not_exists: false,
+            },
+            rest,
+        ))
+    }
+
+    pub fn key(&self, default: &str) -> String {
+        schema::key(self.schema.as_deref().unwrap_or(default), &self.name)
+    }
+}
+
+pub(crate) fn function_key(name: &ObjectName, default: &str) -> Option<String> {
+    let (db, local) = match name.0.as_slice() {
+        [n] => (default, n),
+        [db, n] => (db.value.as_str(), n),
+        _ => return None,
+    };
+    Some(schema::key(db, &local.value.to_ascii_lowercase()))
+}
+
+#[derive(Clone)]
 pub(crate) enum Definition {
     Event(Box<events::Change>),
     Define(String, Program),
-    Function(String, Signature, Term, Security),
-    DropFunction(String, bool),
+    Function(FunctionName, Signature, Term, Security),
+    DropFunction(FunctionName, bool),
     Alter {
         schema: Option<String>,
         name: String,
@@ -194,19 +232,33 @@ pub(crate) fn parse(tokens: &[Token]) -> Result<Option<Definition>> {
         }));
     }
     if word(action) == "DROP" {
+        if function {
+            let (tokens, optional) = match rest {
+                [i, e, tail @ ..] if word(i) == "IF" && word(e) == "EXISTS" => (tail, true),
+                _ => (rest, false),
+            };
+            let (name, tail) = FunctionName::parse(tokens)?;
+            require(tail.is_empty(), "invalid DROP FUNCTION")?;
+            return Ok(Some(Definition::DropFunction(name, optional)));
+        }
         let (n, optional) = match rest {
             [n] => (n, false),
             [i, e, n] if word(i) == "IF" && word(e) == "EXISTS" => (n, true),
             _ => return Err("invalid DROP".into()),
         };
-        if function {
-            return Ok(Some(Definition::DropFunction(ident(n)?, optional)));
-        }
         return Ok(Some(Definition::Remove(ident(n)?, optional, trigger)));
     }
     if word(action) != "CREATE" {
         return Ok(None);
     }
+    let (rest, if_not_exists) = match rest {
+        [i, n, e, tail @ ..]
+            if function && word(i) == "IF" && word(n) == "NOT" && word(e) == "EXISTS" =>
+        {
+            (tail, true)
+        }
+        _ => (rest, false),
+    };
     let [n, tail @ ..] = rest else {
         return Err("expected routine name".into());
     };
@@ -215,6 +267,13 @@ pub(crate) fn parse(tokens: &[Token]) -> Result<Option<Definition>> {
     if trigger {
         return trigger_definition(n, tail, definer).map(Some);
     }
+    let (function_name, tail) = if function {
+        let (mut name, tail) = FunctionName::parse(rest)?;
+        name.if_not_exists = if_not_exists;
+        (Some(name), tail)
+    } else {
+        (None, tail)
+    };
     require(
         tail.first() == Some(&Token::LParen),
         "expected parameter list",
@@ -252,7 +311,7 @@ pub(crate) fn parse(tokens: &[Token]) -> Result<Option<Definition>> {
         params.push(name);
     }
     let body = &tail[end + 1..];
-    if function {
+    if let Some(function_name) = function_name {
         let [returns, ty, rest @ ..] = body else {
             return Err("expected RETURNS and a type".into());
         };
@@ -271,7 +330,7 @@ pub(crate) fn parse(tokens: &[Token]) -> Result<Option<Definition>> {
         )?;
         let scope = params.iter().map(|p| (String::new(), p.clone())).collect();
         return Ok(Some(Definition::Function(
-            ident(n)?,
+            function_name,
             Signature {
                 inputs: parameters.iter().map(|p| p.ty).collect(),
                 output,
@@ -312,13 +371,20 @@ impl Database {
                 security
                     .definer
                     .get_or_insert_with(|| self.server.principal());
-                require(!self.schema().is_empty(), "1046 3D000 No database selected")?;
-                let name = schema::key(self.schema(), &name);
+                let db = name.schema.as_deref().unwrap_or(self.schema());
+                require(!db.is_empty(), "1046 3D000 No database selected")?;
                 require(
-                    !self.routines.contains_key(&name),
-                    "1304 42000 FUNCTION already exists",
+                    db == schema::DEFAULT || self.schemas.contains(db),
+                    "1049 42000 Unknown database",
                 )?;
-                self.routines.insert_mut(name, (n, t, security));
+                let key = name.key(self.schema());
+                if self.routines.contains_key(&key) {
+                    require(name.if_not_exists, "1304 42000 FUNCTION already exists")?;
+                    self.warnings
+                        .push((1304, format!("FUNCTION {} already exists", name.name)));
+                } else {
+                    self.routines.insert_mut(key, (n, t, security));
+                }
             }
             Definition::Alter {
                 schema,
@@ -340,8 +406,11 @@ impl Database {
                 options.apply(security);
             }
             Definition::DropFunction(name, optional) => {
-                require(!self.schema().is_empty(), "1046 3D000 No database selected")?;
-                let name = schema::key(self.schema(), &name);
+                require(
+                    name.schema.is_some() || !self.schema().is_empty(),
+                    "1046 3D000 No database selected",
+                )?;
+                let name = name.key(self.schema());
                 require(
                     optional || self.routines.contains_key(&name),
                     "1305 42000 FUNCTION does not exist",

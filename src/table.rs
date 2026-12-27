@@ -24,6 +24,7 @@ impl Writes {
 pub(crate) mod changes;
 mod constraints;
 mod foreign;
+mod functional;
 mod index_ddl;
 mod numeric;
 
@@ -273,31 +274,34 @@ struct Index {
     fields: Vec<usize>,
     unique: bool,
     prefixes: Vec<Option<usize>>,
-    expression: Option<std::rc::Rc<Term>>,
+    expression: Option<std::rc::Rc<Vec<functional::Part>>>,
     entries: Tree<Row, rpds::RedBlackTreeSet<u64>>,
 }
 impl Index {
     fn key(&self, row: &Row) -> Result<Row> {
-        let key: Row = if let Some(expr) = &self.expression {
-            vec![expr.eval(row)?]
-        } else {
-            self.fields
-                .iter()
-                .zip(&self.prefixes)
-                .map(|(i, p)| match (&row[*i], p) {
-                    (Collated(v), Some(n)) => {
-                        collation::Label::make(v.raw.chars().take(*n).collect(), &v.collation)
-                    }
-                    (Text(t), Some(n)) => Text(t.chars().take(*n).collect()),
-                    (Bytes(t), Some(n)) => Bytes(t[..t.len().min(*n)].to_vec()),
-                    (v, _) => v.clone(),
-                })
-                .collect()
-        };
+        debug_assert!(self.expression.is_none());
+        let key: Row = self
+            .fields
+            .iter()
+            .zip(&self.prefixes)
+            .map(|(i, p)| match (&row[*i], p) {
+                (Collated(v), Some(n)) => {
+                    collation::Label::make(v.raw.chars().take(*n).collect(), &v.collation)
+                }
+                (Text(t), Some(n)) => Text(t.chars().take(*n).collect()),
+                (Bytes(t), Some(n)) => Bytes(t[..t.len().min(*n)].to_vec()),
+                (v, _) => v.clone(),
+            })
+            .collect();
         Ok(key)
     }
     fn change(&mut self, id: u64, row: &Row, add: bool) -> Result<()> {
-        let key = self.key(row)?;
+        if self.expression.is_some() {
+            return self.change_functional(id, row, add);
+        }
+        self.change_key(id, self.key(row)?, add)
+    }
+    fn change_key(&mut self, id: u64, key: Row, add: bool) -> Result<()> {
         let mut bucket = self.entries.get(&key).cloned().unwrap_or_default();
         if add {
             require(
@@ -728,8 +732,11 @@ impl Table {
                 "AUTO_INCREMENT needs an index",
             )?;
         }
-        for (label, expr) in &t.options.expressions {
-            let term = Term::bind(expr, &t.scope(""), &mut [].iter())?;
+        for (label, parts) in &t.options.expressions {
+            let terms = parts
+                .iter()
+                .map(|part| functional::Part::bind(part, &t))
+                .collect::<Result<Vec<_>>>()?;
             let name = label.to_ascii_lowercase();
             require(!t.indexes.contains_key(&name), "duplicate index")?;
             t.indexes.insert(
@@ -739,7 +746,7 @@ impl Table {
                     fields: vec![],
                     unique: false,
                     prefixes: vec![],
-                    expression: Some(std::rc::Rc::new(term)),
+                    expression: Some(std::rc::Rc::new(terms)),
                     entries: Tree::new(),
                 },
             );
@@ -1484,6 +1491,15 @@ fn valid_date(s: &str) -> bool {
 pub(crate) fn cast(mut value: Cell, kind: &DataType) -> Result<Cell> {
     if value == Null {
         return Ok(Null);
+    }
+    if matches!(value, Document(_)) {
+        match kind {
+            DataType::Custom(n, _) if matches!(n.to_string().to_ascii_uppercase().as_str(), "SIGNED" | "UNSIGNED") => {
+                value = document::numeric_cast(&value, true)?;
+            }
+            DataType::Decimal(_) => value = document::numeric_cast(&value, false)?,
+            _ => {}
+        }
     }
     match kind {
         DataType::Custom(n, _) if n.to_string().eq_ignore_ascii_case("signed") => {

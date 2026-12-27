@@ -317,6 +317,7 @@ impl Database {
         let validate = !matches!(
             stmt,
             Statement::Query(_)
+                | Statement::Explain { .. }
                 | Statement::Use(_)
                 | Statement::ShowCreate { .. }
                 | Statement::Insert(_)
@@ -394,7 +395,7 @@ impl Database {
     ) -> Result<Value> {
         if self.catalog.is_some()
             && !matches!(stmt, Statement::Use(_))
-            && !matches!(&stmt, Statement::Query(_))
+            && !matches!(&stmt, Statement::Query(_) | Statement::Explain { .. })
         {
             return Err("system catalog tables unsupported".into());
         }
@@ -458,6 +459,18 @@ impl Database {
                 Ok(self
                     .table(&self.table_key(&ObjectName(vec![name.clone()]))?)?
                     .show_indexes(&name.value, arrays))
+            }
+            Statement::Explain {
+                analyze: false,
+                verbose: false,
+                format: Some(AnalyzeFormat::JSON),
+                statement,
+                ..
+            } => {
+                let Statement::Query(query) = *statement else {
+                    return Err("unsupported EXPLAIN statement".into());
+                };
+                self.explain_json(&query, args, arrays)
             }
             Statement::ExplainTable { table_name, .. } => {
                 self.describe_relation(&table_name, arrays, false)

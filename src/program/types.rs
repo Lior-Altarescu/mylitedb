@@ -13,6 +13,7 @@ pub(crate) enum VariableType {
     Temporal(dates::TemporalType),
     Varchar(usize),
     Text,
+    Json,
 }
 
 impl VariableType {
@@ -35,6 +36,7 @@ impl VariableType {
                 Ok((Self::Varchar(size), tail))
             }
             "TEXT" => Ok((Self::Text, rest)),
+            "JSON" => Ok((Self::Json, rest)),
             _ => {
                 let (ty, rest) = integer::IntegerType::parse(ty, rest)?;
                 Ok((Self::Integer(ty), rest))
@@ -51,6 +53,9 @@ impl VariableType {
     ) -> Result<Cell> {
         if value == Cell::Null {
             return Ok(value);
+        }
+        if let Self::Json = self {
+            return table::cast(value, &DataType::JSON);
         }
         if let Self::Integer(ty) = self {
             return ty.convert(value, relaxed, warnings);
@@ -100,6 +105,7 @@ impl VariableType {
                 let (ty, length, flags) = i.metadata();
                 return json!({"type":ty, "length":length, "flags":flags, "charset":63});
             }
+            Self::Json => return json!({"type":245, "length":u32::MAX, "flags":144, "charset":63}),
             Self::Varchar(size) => (253, size * 4, 0),
             Self::Text => (252, if out { 65535 } else { 65535 * 4 }, 16),
         };

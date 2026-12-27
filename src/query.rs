@@ -1,4 +1,5 @@
 mod concat;
+mod explain;
 mod grouped;
 pub(crate) mod positions;
 use super::*;
@@ -33,10 +34,7 @@ impl Output {
         }
         if let Expr::Identifier(i) = e {
             if i.quote_style.is_none() && i.value.starts_with("@@") {
-                return db
-                    .variable(&i.value)
-                    .map(Self::Constant)
-                    .ok_or("1193 HY000 Unknown system variable".into());
+                return db.checked_variable(&i.value).map(Self::Constant);
             }
         }
         if let Expr::CompoundIdentifier(parts) = e {
@@ -62,7 +60,10 @@ impl Output {
                 Ok(Self::Scalar(db.subterm(e, s, params)?))
             };
         };
-        let name = single(&f.name)?.value.to_ascii_uppercase();
+        let name = match f.name.0.as_slice() {
+            [n] => n.value.to_ascii_uppercase(),
+            _ => f.name.to_string().to_ascii_uppercase(),
+        };
         if matches!(&f.args,FunctionArguments::List(a) if a.args.is_empty() && a.clauses.is_empty())
             && f.over.is_none()
         {
@@ -143,7 +144,7 @@ impl Output {
                 )?,
             ));
         }
-        let key = schema::key(db.schema(), &name.to_ascii_lowercase());
+        let key = program::function_key(&f.name, db.schema()).ok_or("expected function name")?;
         if let Some((signature, t, security)) = db.routines.get(&key) {
             security.context(&db.server, "FUNCTION", &key)?;
             let FunctionArguments::List(list) = &f.args else {
@@ -174,6 +175,7 @@ impl Output {
                 temporal::truncate_fraction(security.mode.as_deref()),
             ));
         }
+        require(f.name.0.len() == 1, "1305 42000 FUNCTION does not exist")?;
         if let Some(w) = &f.over {
             let FunctionArguments::List(a) = &f.args else {
                 return Err("expected arguments".into());
@@ -610,8 +612,7 @@ impl Database {
         // Use the SELECT binder for stored calls so EXECUTE, creation modes
         // and parameter conversion also apply to VALUES rows.
         if let Expr::Function(f) = e {
-            if let [name] = f.name.0.as_slice() {
-                let key = schema::key(self.schema(), &name.value.to_ascii_lowercase());
+            if let Some(key) = program::function_key(&f.name, self.schema()) {
                 if self.routines.contains_key(&key) {
                     return Output::parse(e, &vec![], self, args)?.compute(&[vec![]], self);
                 }

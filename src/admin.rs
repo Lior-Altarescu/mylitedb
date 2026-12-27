@@ -6,6 +6,7 @@ pub(crate) mod checks;
 mod columns;
 pub(crate) mod expiration;
 mod foreign_keys;
+mod general_log;
 mod group;
 mod history;
 mod lockout;
@@ -216,6 +217,8 @@ struct QueryWait {
 }
 #[derive(Default)]
 struct State {
+    general_log: general_log::GeneralLog,
+    startup_general_log: bool,
     native_password: bool,
     failed_logins: BTreeMap<Account, lockout::Failures>,
     usage: BTreeMap<Account, quotas::Usage>,
@@ -298,6 +301,7 @@ impl Server {
         let s = self.state.borrow();
         Self {
             state: Rc::new(RefCell::new(State {
+                startup_general_log: s.startup_general_log,
                 native_password: s.native_password,
                 group: s.group.clone(),
                 vars: s.vars.clone(),
@@ -1875,6 +1879,21 @@ impl Database {
         if negative {
             raw.insert(0, '-');
         }
+        if key == "log_output" {
+            require(
+                matches!(scope.as_str(), "GLOBAL" | "@@GLOBAL"),
+                "1235 42000 Persisting log_output is unsupported",
+            )?;
+            if word(v) == "DEFAULT" {
+                raw = "TABLE".into();
+            }
+            require(
+                matches!(raw.as_str(), "TABLE" | "NONE"),
+                "1231 42000 Invalid log_output",
+            )?;
+            self.server.state.borrow_mut().set_runtime(key, Text(raw));
+            return Ok(json!({"affectedRows":0}));
+        }
         if key == "disconnect_on_expired_password" && scope != "PERSIST_ONLY" {
             return Err(
                 "1238 HY000 Variable 'disconnect_on_expired_password' is a read only variable"
@@ -2126,6 +2145,7 @@ impl Database {
                         | "super_read_only"
                         | "transaction_read_only"
                         | "sql_log_bin"
+                        | "general_log"
                         | "local_infile"
                         | "autocommit"
                         | "foreign_key_checks"
@@ -2554,6 +2574,16 @@ impl Database {
                     DENIED,
                 )?;
                 (HISTORY_COLUMNS, s.password_history_rows())
+            }
+            "mysql.general_log" => {
+                require(
+                    self.server.permits("SELECT", "mysql", "general_log"),
+                    DENIED,
+                )?;
+                (
+                    general_log::COLUMNS,
+                    s.general_log.rows.iter().cloned().collect(),
+                )
             }
             "mysql.user" => {
                 require(self.server.permits("SELECT", "mysql", "user"), DENIED)?;

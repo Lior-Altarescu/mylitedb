@@ -3743,40 +3743,40 @@ test("column discovery follows the selected schema and respects read grants", ()
   withServer(async server => {
     const admin = await server.connect();
     try {
-      await admin.query("CREATE TABLE reference_records(batch_key VARBINARY(16), serial_code VARCHAR(36), payload JSON, PRIMARY KEY(batch_key,serial_code))");
+      await admin.query("CREATE TABLE `q7-v3`(`a9-k4` VARBINARY(16), `m2-x8` VARCHAR(36), `d6-p5` JSON, PRIMARY KEY(`a9-k4`,`m2-x8`))");
       await admin.query("CREATE DATABASE reference_catalog");
-      await admin.query("CREATE TABLE reference_catalog.reference_records(other_code INT)");
-      await admin.query("CREATE TABLE reference_catalog.reference_private(private_code INT)");
-      await admin.query("CREATE TABLE reference_catalog.reference_partial(public_code INT, private_code INT)");
+      await admin.query("CREATE TABLE reference_catalog.`q7-v3`(`f2-a6` INT)");
+      await admin.query("CREATE TABLE reference_catalog.`j1-l7`(`v5-z1` INT)");
+      await admin.query("CREATE TABLE reference_catalog.`r8-s2`(`g6-w3` INT, `v5-z1` INT)");
       const password = randomBytes(24).toString("hex");
       await admin.query("CREATE USER reference_observer IDENTIFIED BY ?", [password]);
       await admin.query("GRANT SELECT ON reference_archive.* TO reference_observer");
-      await admin.query("GRANT SELECT ON reference_catalog.reference_records TO reference_observer");
-      await admin.query("GRANT SELECT(public_code) ON reference_catalog.reference_partial TO reference_observer");
+      await admin.query("GRANT SELECT ON reference_catalog.`q7-v3` TO reference_observer");
+      await admin.query("GRANT SELECT(`g6-w3`) ON reference_catalog.`r8-s2` TO reference_observer");
       const reader = await server.connect({user:"reference_observer", password, database:undefined});
       try {
         const lookup = "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION";
-        const expected = ["batch_key", "serial_code", "payload"];
+        const expected = ["a9-k4", "m2-x8", "d6-p5"];
         for (const client of [admin, reader]) {
           await client.query("USE reference_archive");
-          const [literal] = await client.query(lookup.replace("DATABASE()", "'reference_archive'"), ["reference_records"]);
+          const [literal] = await client.query(lookup.replace("DATABASE()", "'reference_archive'"), ["q7-v3"]);
           assert.deepEqual(literal.map(row => row.COLUMN_NAME), expected);
-          assert.deepEqual((await client.query(lookup, ["reference_records"]))[0], literal);
-          assert.deepEqual((await client.execute(lookup, ["reference_records"]))[0], literal);
-          assert.deepEqual((await client.execute(lookup, ["reference_missing"]))[0], []);
+          assert.deepEqual((await client.query(lookup, ["q7-v3"]))[0], literal);
+          assert.deepEqual((await client.execute(lookup, ["q7-v3"]))[0], literal);
+          assert.deepEqual((await client.execute(lookup, ["w3-n7"]))[0], []);
           for (const command of ["SHOW COLUMNS", "SHOW FULL COLUMNS"]) {
-            const [fields] = await client.query(command + " FROM reference_records");
+            const [fields] = await client.query(command + " FROM `q7-v3`");
             assert.deepEqual(fields.map(row => row.Field), expected);
           }
           await client.query("USE reference_catalog");
-          assert.deepEqual((await client.execute(lookup, ["reference_records"]))[0], [{COLUMN_NAME:"other_code"}]);
+          assert.deepEqual((await client.execute(lookup, ["q7-v3"]))[0], [{COLUMN_NAME:"f2-a6"}]);
         }
         for (const command of ["SHOW COLUMNS", "SHOW FULL COLUMNS"]) {
-          assert.deepEqual((await reader.query(command + " FROM reference_records"))[0].map(row => row.Field), ["other_code"]);
-          assert.deepEqual((await reader.query(command + " FROM reference_partial"))[0].map(row => row.Field), ["public_code"]);
-          await assert.rejects(reader.query(command + " FROM reference_private"), {errno:1142});
+          assert.deepEqual((await reader.query(command + " FROM `q7-v3`"))[0].map(row => row.Field), ["f2-a6"]);
+          assert.deepEqual((await reader.query(command + " FROM `r8-s2`"))[0].map(row => row.Field), ["g6-w3"]);
+          await assert.rejects(reader.query(command + " FROM `j1-l7`"), {errno:1142});
         }
-        await assert.rejects(reader.query("DELETE FROM reference_records"), {errno:1142});
+        await assert.rejects(reader.query("DELETE FROM `q7-v3`"), {errno:1142});
       } finally {
         await reader.end();
       }
@@ -3784,3 +3784,48 @@ test("column discovery follows the selected schema and respects read grants", ()
       await admin.end();
     }
   }, {version:"8.4", database:"reference_archive"}));
+
+test("general log records each command once, with private binds and original hints", () =>
+  withServer(async server => {
+    const password = randomBytes(24).toString("hex");
+    await server.query("CREATE TABLE `j4-b2` (`h6-f0` INT)");
+    await server.query("CREATE USER 'u8-r7'@'%' IDENTIFIED BY ?", [password]);
+    await server.query("GRANT SELECT ON `j4-b2` TO 'u8-r7'@'%'");
+    const reader = await server.connect({user:"u8-r7", password});
+    try {
+      const sql = "SELECT /*+ MAX_EXECUTION_TIME(500) */ `h6-f0` FROM `j4-b2`";
+      const prepared = "SELECT ? AS `s2-k8`";
+      await reader.query(sql);
+      await reader.execute(prepared, [password]);
+      await reader.query("SELECT SLEEP(0.03)");
+      const rows = await server.query(
+        "SELECT argument FROM mysql.general_log WHERE command_type='Query' AND user_host LIKE 'u8-r7[%' ORDER BY event_time");
+      assert.deepEqual(rows.map(r => r.argument), [sql, "SELECT SLEEP(0.03)"]);
+      const events = await server.query(
+        "SELECT event_time,thread_id,server_id,command_type,argument FROM mysql.general_log WHERE thread_id=? ORDER BY event_time", [reader.threadId]);
+      assert.deepEqual(events.map(r => r.command_type), ["Query", "Prepare", "Execute", "Query"]);
+      assert.deepEqual(events.map(r => r.argument), [sql, prepared, prepared, "SELECT SLEEP(0.03)"]);
+      assert.ok(events.every((r,i) => Number(r.server_id) === 1 && (!i || r.event_time > events[i-1].event_time)));
+      assert.ok(!JSON.stringify(await server.query("SELECT * FROM mysql.general_log")).includes(password));
+      await assert.rejects(reader.query("SELECT COUNT(*) FROM mysql.general_log"));
+      await assert.rejects(reader.query("SET GLOBAL general_log=OFF"));
+    } finally {
+      await reader.end();
+    }
+  }, {version:"8.4", generalLog:true}));
+
+test("general log is opt-in and stops capturing on demand", () =>
+  withServer(async server => {
+    const count = async () => Number((await server.query("SELECT COUNT(*) AS `k7-n1` FROM mysql.general_log"))[0]["k7-n1"]);
+    assert.equal(await count(), 0);
+    await server.query("SET GLOBAL log_output='TABLE'");
+    await server.query("SET GLOBAL general_log=1");
+    await server.query("SELECT 89");
+    await server.query("SET GLOBAL log_output='NONE'");
+    await server.query("SELECT 91");
+    await server.query("SET GLOBAL general_log=OFF");
+    await server.query("SET GLOBAL log_output='TABLE'");
+    const rows = await server.query("SELECT argument FROM mysql.general_log ORDER BY event_time");
+    assert.deepEqual(rows.map(r => r.argument), ["SELECT 89", "SET GLOBAL log_output='NONE'"]);
+    assert.equal(await count(), 2);
+  }, {version:"8.4"}));

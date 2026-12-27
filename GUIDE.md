@@ -1513,6 +1513,29 @@ CREATE TABLE inventory (
 
 Use `SHOW INDEX` or `information_schema.STATISTICS` to inspect each key part. The engine maintains these entries on writes. It does not use them to accelerate JSON membership predicates.
 
+### General query log
+
+Start a TCP server or cluster with `{ generalLog: true }` to capture SQL received by each node. Logging is off by default. An administrator can also enable it at runtime.
+
+```sql
+SET GLOBAL log_output = 'TABLE';
+SET GLOBAL general_log = ON;
+```
+
+Run the workload on a separate connection. Stop capture before inspecting the log to avoid including the inspection query itself. Replace the example account prefix with the login being tested.
+
+```sql
+SET GLOBAL general_log = OFF;
+SELECT event_time, user_host, thread_id, server_id, command_type, argument
+FROM mysql.general_log
+WHERE user_host LIKE 'u8-r7[%' AND command_type = 'Query'
+ORDER BY event_time;
+```
+
+Each node keeps the last 1,024 commands in memory, including failed statements. Stopping capture retains the rows. Restarting clears them. Output modes are `TABLE` and `NONE`. File logging is unavailable. Reading the table requires `SELECT` access to it.
+
+Text queries retain hints and literal values. Binary-protocol `Prepare` and `Execute` entries show the template with placeholders. The log replaces recognized credential statements with `[redacted]` and SQL over 16 KiB with `[statement too large]`. Use synthetic data only. SQL literals and comments can contain sensitive information.
+
 ## Server administration for tests
 
 - A standalone `SELECT SLEEP(0.5)` waits half a second and returns 0 on the native server. Other connections remain usable. `KILL QUERY` interrupts the sleep and returns 1 to the caller. Direct `SLEEP()` values in `INSERT ... VALUES` yield 0 after the delay. Interrupting the insert returns error 1317 and leaves the whole batch unwritten. Positive delays are unsupported in the synchronous WebAssembly engine.

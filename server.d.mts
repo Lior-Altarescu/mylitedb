@@ -22,6 +22,8 @@ export interface ServerOptions extends NodeIdentity {
   binlog?: boolean;
   /** Include synthetic users, password verifiers, roles and grants in the log. Requires binlog. */
   binlogAccounts?: boolean;
+  /** Keep the most recent 1024 SQL commands per server in mysql.general_log. Defaults to false. */
+  generalLog?: boolean;
   /** Reject expired logins from clients without password reset support. Defaults to true. */
   disconnectOnExpiredPassword?: boolean;
   /** Allow legacy mysql_native_password hash imports for MySQL 8.4 tests only. Defaults to false. */

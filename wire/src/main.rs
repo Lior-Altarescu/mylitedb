@@ -27,6 +27,7 @@ type Result<T> = std::result::Result<T, String>;
 type Packets = Vec<Vec<u8>>;
 #[derive(Default)]
 struct StatementState {
+    log_template: String,
     purge: bool,
     boolean_setting: bool,
     types: Vec<u16>,
@@ -306,6 +307,7 @@ impl Client {
                 self.statements.insert(
                     id,
                     StatementState {
+                        log_template: Database::general_log_argument(input.text()?).into(),
                         purge: variable == Some("gtid_purged"),
                         boolean_setting: matches!(
                             variable,
@@ -902,6 +904,11 @@ fn add_nodes(
     }
     let mut seed = Database::for_version(get("version")?).map_err(io::Error::other)?;
     seed.configure_server(user, password, 0, 1);
+    if let Some(value) = config.get("generalLog") {
+        seed.configure_general_log(
+            value.as_bool().ok_or_else(|| io::Error::other("Invalid generalLog"))?,
+        );
+    }
     if let Some(value) = config.get("mysqlNativePassword") {
         if value.as_bool().ok_or_else(|| io::Error::other("Invalid mysqlNativePassword"))? {
             seed.enable_native_password().map_err(io::Error::other)?;
@@ -1260,6 +1267,25 @@ fn main() -> io::Result<()> {
                 sessions.remove(&id);
             }
             Request::Packet(id, p, more) | Request::Upload(id, p, more) => {
+                // Log once at admission, never on a scheduler retry or during authentication.
+                if let Some(client) = sessions.get(&id).filter(|c| {
+                    !upload && c.ready && c.switched.is_none() && !c.db.password_restricted()
+                }) {
+                    match p.as_slice() {
+                        [cmd @ (3 | 22), bytes @ ..] => {
+                            if let Ok(sql) = std::str::from_utf8(bytes) {
+                                client.db.log_received(if *cmd == 3 { "Query" } else { "Prepare" }, sql);
+                            }
+                        }
+                        [23, a, b, c, d, ..] => {
+                            let statement = u32::from_le_bytes([*a, *b, *c, *d]);
+                            if let Some(plan) = client.statements.get(&statement) {
+                                client.db.log_received("Execute", &plan.log_template);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some((connection, target)) =
                     (!upload).then(|| kill_statement(&p)).flatten().filter(|_| {
                         sessions.get(&id).is_some_and(|c| {

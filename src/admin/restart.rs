@@ -4,12 +4,14 @@ use super::*;
 // GTID history have their own lifetimes.
 pub(super) fn defaults() -> BTreeMap<String, Cell> {
     let mut vars = BTreeMap::new();
+    vars.insert("log_output".into(), Text("TABLE".into()));
     vars.insert("event_scheduler".into(), Text("OFF".into()));
     vars.insert("character_set_server".into(), Text("utf8mb4".into()));
     vars.insert("collation_server".into(), Text(collation::DEFAULT.into()));
     vars.insert("innodb_max_dirty_pages_pct".into(), Cell::Real(90.into()));
     for (name, value) in [
         ("read_only", 0),
+        ("general_log", 0),
         ("local_infile", 0),
         ("log_bin_trust_function_creators", 0),
         ("automatic_sp_privileges", 1),
@@ -92,6 +94,12 @@ impl State {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Database {
+    pub fn configure_general_log(&mut self, enabled: bool) {
+        let mut state = self.server.state.borrow_mut();
+        state.startup_general_log = enabled;
+        state.apply_global("general_log".into(), Num(enabled.into()), "COMMAND_LINE");
+    }
+
     pub fn configure_expired_disconnect(&mut self, enabled: bool) {
         let mut state = self.server.state.borrow_mut();
         state.startup_disconnect = Some(enabled);
@@ -112,6 +120,10 @@ impl Database {
             state.group_defaults(self.version);
         }
         state.vars.extend(defaults());
+        state.general_log = Default::default();
+        if state.startup_general_log {
+            state.apply_global("general_log".into(), Num(1), "COMMAND_LINE");
+        }
         // Persisted settings take precedence over explicit startup options.
         if let Some(enabled) = state.startup_disconnect {
             state.apply_global(
@@ -181,6 +193,7 @@ pub(super) fn bounds(key: &str, only: bool) -> Option<(i64, i64)> {
     let max = match key {
         "read_only"
         | "super_read_only"
+        | "general_log"
         | "local_infile"
         | "password_require_current"
         | "automatic_sp_privileges"

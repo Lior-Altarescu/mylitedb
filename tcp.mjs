@@ -285,7 +285,7 @@ export async function launch(options, replicas) {
     if (required) {
       // Trust only PEM certificates, never copy a combined PEM's private key to clients.
       const pem = await readFile(serverCa ?? ca ?? cert, "utf8");
-      const roots = pem.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g);
+      const roots = pem.match(/^-{5}BEGIN CERTIFICATE-{5}\r?\n[A-Za-z0-9+/=\r\n]+^-{5}END CERTIFICATE-{5}$/gm);
       if (!roots) throw Error("Expected a TLS server CA certificate");
       ssl = { ca: roots.join("\n"), rejectUnauthorized: true, verifyIdentity: true };
     }

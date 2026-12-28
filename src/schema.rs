@@ -68,7 +68,11 @@ impl Database {
         if options.schema_alter {
             require(exists, "1049 42000 Unknown database")?;
         } else if exists || name == "information_schema" {
-            require(optional, "1007 HY000 Database exists")?;
+            if !optional {
+                return Err(format!(
+                    "1007 HY000 Can't create database '{name}'; database exists"
+                ));
+            }
             return Ok(json!({"affectedRows":1}));
         }
         // Validate both options before publishing either the schema or its defaults.
@@ -126,6 +130,26 @@ impl Database {
     }
     pub(super) fn table_key(&self, n: &ObjectName) -> Result<String> {
         self.resolve_table_key(n, false)
+    }
+    pub(super) fn resolve_read_table(&self, f: &TableFactor) -> Result<(String, String)> {
+        let (key, alias) = self.resolve_table(f)?;
+        // Keep grants and private tables exact. Administrative tooling sometimes
+        // normalizes names to uppercase before looking up a permanent table.
+        if self.tables.contains_key(&key) || self.views.contains_key(&key) || !self.is_admin() {
+            return Ok((key, alias));
+        }
+        let (db, table) = parts(&key);
+        let mut matches = self.tables.iter().filter(|(candidate, _)| {
+            let (schema, name) = parts(candidate);
+            !candidate.starts_with(PRIVATE) && schema == db && name.eq_ignore_ascii_case(table)
+        });
+        if let Some((canonical, _)) = matches.next() {
+            if matches.next().is_none() {
+                self.check_table_lock(canonical, false)?;
+                return Ok((canonical.clone(), alias));
+            }
+        }
+        Ok((key, alias))
     }
     pub(super) fn resolve_table_key(
         &self,

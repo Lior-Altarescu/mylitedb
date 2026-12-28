@@ -69,7 +69,7 @@ impl Rules {
             let mut has_default = false;
             for opt in &d.options {
                 match &opt.option {
-                    ColumnOption::Null => require(!primary, "primary key cannot be nullable")?,
+                    ColumnOption::Null => require(!primary, "1171 42000 All parts of a PRIMARY KEY must be NOT NULL; if you need NULL in a key, use UNIQUE instead")?,
                     ColumnOption::Default(Expr::Nested(e)) => {
                         has_default = true;
                         let term = bind(e)?;

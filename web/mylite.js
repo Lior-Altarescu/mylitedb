@@ -381,11 +381,11 @@ async function __wbg_load(module, imports) {
 function __wbg_get_imports() {
     const imports = {};
     imports.wbg = {};
-    imports.wbg.__wbg_now_2c9ddb2c16c9fa2a = function() {
+    imports.wbg.__wbg_now_a4af4c74f54f4b23 = function() {
         const ret = Date.now();
         return ret;
     };
-    imports.wbg.__wbg_random_7d7a36b33ebd5523 = function() {
+    imports.wbg.__wbg_random_8795f6fd952a5e50 = function() {
         const ret = Math.random();
         return ret;
     };

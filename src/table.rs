@@ -427,6 +427,9 @@ impl Table {
                 && c.auto_increment_offset.is_none(),
             "unsupported CREATE TABLE",
         )?;
+        if let Some(cs) = &c.default_charset {
+            collation::conversion_mode(cs, false)?;
+        }
         // Keep foreign key validation, SHOW CREATE and stored definitions
         // consistent with MySQL's exact numeric aliases.
         for column in &mut c.columns {
@@ -526,6 +529,9 @@ impl Table {
                     None
                 }
             });
+            if let Some(cs) = &charset {
+                collation::conversion_mode(cs, false)?;
+            }
             let collation = d
                 .collation
                 .as_ref()
@@ -538,18 +544,12 @@ impl Table {
                     }
                 })
                 .unwrap_or_else(|| {
-                    match charset
-                        .as_ref()
-                        .or(c.default_charset.as_ref())
-                        .map(|s| s.to_ascii_lowercase())
+                    charset
                         .as_deref()
-                    {
-                        Some("ascii") => "ascii_general_ci",
-                        Some("latin1") => "latin1_swedish_ci",
-                        Some("utf8" | "utf8mb3") => "utf8mb3_general_ci",
-                        _ => "utf8mb4_0900_ai_ci",
-                    }
-                    .into()
+                        .or(c.default_charset.as_deref())
+                        .and_then(|cs| collation::conversion_mode(cs, false).ok())
+                        .unwrap_or(collation::DEFAULT)
+                        .into()
                 })
                 .to_ascii_lowercase();
             let mut column = Column {

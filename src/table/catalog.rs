@@ -728,6 +728,11 @@ impl Database {
                                 .unwrap_or(diagnostics::DEFAULT_MODE)
                                 .into(),
                         ),
+                        Text(t.statement.clone()),
+                        Text("def".into()),
+                        Text("def".into()),
+                        Text("OLD".into()),
+                        Text("NEW".into()),
                     ]);
                 }
                 &[
@@ -741,6 +746,11 @@ impl Database {
                     "ACTION_ORIENTATION",
                     "DEFINER",
                     "SQL_MODE",
+                    "ACTION_STATEMENT",
+                    "TRIGGER_CATALOG",
+                    "EVENT_OBJECT_CATALOG",
+                    "ACTION_REFERENCE_OLD_ROW",
+                    "ACTION_REFERENCE_NEW_ROW",
                 ]
             }
             "ROUTINES" => {
@@ -784,6 +794,16 @@ impl Database {
                         Text(if security.deterministic { "YES" } else { "NO" }.into()),
                         Text("SQL".into()),
                         Text("SQL".into()),
+                        Text(schema::parts(name).1.into()),
+                        Text("def".into()),
+                        Text(security.data_type.clone()),
+                        if self.server.principal() == *account
+                            || self.server.permits("SELECT", "*", "*")
+                        {
+                            Text(security.definition.clone())
+                        } else {
+                            Null
+                        },
                     ]);
                 }
                 &[
@@ -798,6 +818,10 @@ impl Database {
                     "IS_DETERMINISTIC",
                     "EXTERNAL_LANGUAGE",
                     "ROUTINE_BODY",
+                    "SPECIFIC_NAME",
+                    "ROUTINE_CATALOG",
+                    "DATA_TYPE",
+                    "ROUTINE_DEFINITION",
                 ]
             }
             "VIEWS" => {
@@ -912,19 +936,12 @@ impl Database {
                             .into(),
                         ),
                         Text(t.ddl().collation.clone().unwrap_or_else(|| {
-                            match t
-                                .ddl()
+                            t.ddl()
                                 .default_charset
                                 .as_deref()
-                                .map(str::to_ascii_lowercase)
-                                .as_deref()
-                            {
-                                Some("latin1") => "latin1_swedish_ci",
-                                Some("ascii") => "ascii_general_ci",
-                                Some("utf8" | "utf8mb3") => "utf8mb3_general_ci",
-                                _ => collation::DEFAULT,
-                            }
-                            .into()
+                                .and_then(|cs| collation::conversion_mode(cs, false).ok())
+                                .unwrap_or(collation::DEFAULT)
+                                .into()
                         })),
                         Num(t.estimated_data_length()),
                         Num(t.estimated_index_length()),
@@ -1907,6 +1924,7 @@ impl Database {
         }
         if !key.to_ascii_lowercase().starts_with("@@global.") {
             match name.as_str() {
+                "information_schema_stats_expiry" => return Some(Num(self.stats_expiry.into())),
                 "lock_wait_timeout" => return Some(Num(self.metadata_lock_wait_seconds().into())),
                 "character_set_server" => return Some(Text(self.server_charset.into())),
                 "collation_server" => {
@@ -2010,8 +2028,13 @@ impl Database {
         let mut rows = vec![];
         if let Some(v) = self.variable(key) {
             let value = match v {
+                Num(n) if key.eq_ignore_ascii_case("information_schema_stats_expiry") => {
+                    json!(n.to_string())
+                }
                 Num(0)
-                    if key.eq_ignore_ascii_case("sql_log_bin")
+                    if key.eq_ignore_ascii_case("read_only")
+                        || key.eq_ignore_ascii_case("super_read_only")
+                        || key.eq_ignore_ascii_case("sql_log_bin")
                         || key.eq_ignore_ascii_case("sql_quote_show_create")
                         || key.eq_ignore_ascii_case("foreign_key_checks")
                         || key.eq_ignore_ascii_case("unique_checks") =>

@@ -91,6 +91,7 @@ pub struct Database {
     gtid_tag: Option<String>,
     week_format: u8,
     max_execution_time: u32,
+    stats_expiry: u32,
     group_concat_max_len: u32,
     locked_tables: std::collections::BTreeMap<String, String>,
     advisory: std::cell::OnceCell<session::Advisory>,
@@ -229,7 +230,25 @@ impl Database {
     }
     fn single_command(&self, sql: &str) -> Result<program::Command> {
         let mut stmts = syntax::parse(sql)?;
-        require(stmts.len() == 1, "expected one statement")?;
+        if stmts.len() > 1 {
+            let parts = syntax::split_batch(sql);
+            let near = parts.get(1).map_or("", |s| s.trim_start());
+            // A syntax error can reach application logs. Never echo arbitrary
+            // statement text, identifiers or quoted literals from a second query.
+            let mut words = near.split_ascii_whitespace();
+            let snippet = match (words.next(), words.next(), words.next()) {
+                (Some(op), Some(n), None)
+                    if op.eq_ignore_ascii_case("select")
+                        && n.len() <= 10
+                        && n.bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    format!("{op} {n}")
+                }
+                _ => "[redacted]".into(),
+            };
+            return Err(format!("1064 42000 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '{snippet}' at line 1"));
+        }
+        require(!stmts.is_empty(), "expected one statement")?;
         #[cfg(not(target_arch = "wasm32"))]
         self.capture_ddl(sql, &mut stmts[0]);
         Ok(stmts.pop().unwrap())
@@ -1174,6 +1193,7 @@ impl Database {
         use std::sync::atomic::{AtomicU32, Ordering};
         static NEXT: AtomicU32 = AtomicU32::new(1);
         Self {
+            stats_expiry: 86400,
             group_concat_max_len: 1024,
             metadata_lock_timeout: 31536000,
             server_charset: "utf8mb4",
@@ -1221,6 +1241,7 @@ impl Database {
             catalog: self.catalog.clone(),
             connection_collation: self.connection_collation,
             raw_results: self.raw_results,
+            stats_expiry: self.stats_expiry,
             group_concat_max_len: self.group_concat_max_len,
             metadata_lock_timeout: self.metadata_lock_timeout,
             server_charset: self.server_charset,
@@ -1273,6 +1294,7 @@ impl Database {
         self.gtid_tag = None;
         self.week_format = self.default_week_format();
         self.max_execution_time = self.default_execution_time();
+        self.stats_expiry = self.default_stats_expiry();
         self.group_concat_max_len = self.default_concat_length();
         self.release_table_locks();
         self.unlock_global_read();

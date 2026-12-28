@@ -18,6 +18,8 @@ enum Output {
     Concat(concat::GroupConcat),
     JsonAggregate(Box<document::Aggregate>),
     CountConstant { is_null: bool, distinct: bool },
+    Extremum(String, Term),
+    GroupExpression(Term, Vec<Output>),
     Aggregate(String, Option<usize>, bool),
 }
 impl Output {
@@ -232,6 +234,11 @@ impl Output {
                     distinct,
                 });
             }
+            [FunctionArg::Unnamed(FunctionArgExpr::Expr(e))]
+                if matches!(name.as_str(), "MIN" | "MAX") && col(s, e).is_err() =>
+            {
+                return Ok(Self::Extremum(name, Term::bind(e, s, params)?));
+            }
             [FunctionArg::Unnamed(FunctionArgExpr::Expr(e))] => Some(col(s, e)?),
             _ => return Err("expected one column or COUNT(*)".into()),
         };
@@ -240,6 +247,35 @@ impl Output {
     }
     fn compute(&self, rows: &[Row], db: &Database) -> Result<Cell> {
         let (name, i) = match self {
+            Self::GroupExpression(term, outputs) => {
+                let row = outputs
+                    .iter()
+                    .map(|o| o.compute(rows, db))
+                    .collect::<Result<Row>>()?;
+                return term.eval(&row);
+            }
+            Self::Extremum(name, term) => {
+                let mut best = Null;
+                for row in rows {
+                    let mut value = term.eval(row)?;
+                    if let Document(json) = &value {
+                        if let Ok(n) = json.parse::<rust_decimal::Decimal>() {
+                            value = Real(n);
+                        }
+                    }
+                    if value != Null
+                        && (best == Null
+                            || if name == "MAX" {
+                                value > best
+                            } else {
+                                value < best
+                            })
+                    {
+                        best = value;
+                    }
+                }
+                return Ok(best);
+            }
             Self::JsonAggregate(agg) => return agg.compute(rows),
             Self::Concat(c) => return c.compute(rows, db),
             Self::Window(..) => return Ok(Null),
@@ -416,6 +452,10 @@ fn projection<'a>(
     let mut parse = |e: &Expr| {
         if matches!(e,Expr::Function(f) if f.over.is_some()) {
             inputs.parse(e, db, args)
+        } else if !grouped::is_aggregate(e)
+            && matches!(e, Expr::Function(_) | Expr::BinaryOp { .. })
+        {
+            grouped::scalar(e, scope, db, args)
         } else {
             Output::parse(e, scope, db, args)
         }
@@ -454,7 +494,11 @@ fn projection<'a>(
                 let field = parse(e)?;
                 let name = match field {
                     _ if labels.peek().is_some_and(|(i, _)| *i == index) => labels.next().unwrap().1.clone(),
-                    Output::Field(i) => scope[i].1.clone(),
+                    Output::Field(i) => match e {
+                        Expr::Identifier(id) => id.value.clone(),
+                        Expr::CompoundIdentifier(ids) => ids.last().unwrap().value.clone(),
+                        _ => scope[i].1.clone(),
+                    },
                     _ => e.to_string(),
                 };
                 out.push((name, field))
@@ -821,7 +865,7 @@ impl Database {
             let (name, alias) = if system {
                 relation(&factor)?
             } else {
-                self.resolve_table(&factor)?
+                self.resolve_read_table(&factor)?
             };
             let alias = if system || matches!(factor, TableFactor::Table { alias: Some(_), .. }) {
                 alias
@@ -861,7 +905,7 @@ impl Database {
             let (n, a) = if metadata {
                 relation(factor)?
             } else {
-                self.resolve_table(factor)?
+                self.resolve_read_table(factor)?
             };
             let a = if matches!(factor, TableFactor::Table { alias: Some(_), .. }) {
                 a
@@ -1062,7 +1106,9 @@ impl Database {
             || outputs.iter().any(|(_, o)| {
                 matches!(
                     o,
-                    Output::Aggregate(..)
+                    Output::GroupExpression(..)
+                        | Output::Extremum(..)
+                        | Output::Aggregate(..)
                         | Output::CountConstant { .. }
                         | Output::Concat(_)
                         | Output::JsonAggregate(_)

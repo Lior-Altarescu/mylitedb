@@ -27,6 +27,12 @@ pub(super) struct Pending {
 
 const SAVE_ERROR: &str = "Failed to save relay transactions";
 
+impl Pending {
+    pub(super) fn age(&self) -> Duration {
+        now().saturating_sub(self.committed)
+    }
+}
+
 impl Channel {
     pub(super) fn io_errno(&self) -> u32 {
         match self.io_error {
@@ -73,7 +79,7 @@ impl Channel {
                     }
                     _ => {}
                 }
-                if !self.running || now().saturating_sub(event.committed) < self.delay {
+                if !self.running || event.age() < self.delay {
                     break;
                 }
                 let base = n.published()?;

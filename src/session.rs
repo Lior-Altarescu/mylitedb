@@ -191,6 +191,7 @@ impl Database {
         other.metadata_lock_timeout = self.default_metadata_lock_timeout();
         other.server_charset = self.default_server_charset();
         other.max_execution_time = self.default_execution_time();
+        other.stats_expiry = self.default_stats_expiry();
         other.group_concat_max_len = self.default_concat_length();
         other.foreign_checks_disabled = self.default_checks_disabled("foreign_key_checks");
         other.unique_checks_disabled = self.default_checks_disabled("unique_checks");
@@ -302,7 +303,7 @@ impl Database {
             .iter()
             .flat_map(|f| std::iter::once(&f.relation).chain(f.joins.iter().map(|j| &j.relation)))
         {
-            let (name, alias) = self.resolve_table(factor)?;
+            let (name, alias) = self.resolve_read_table(factor)?;
             self.table(&name)?;
             sources.push((name, alias));
         }

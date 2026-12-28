@@ -852,6 +852,7 @@ impl Cluster {
                 upper.split_whitespace().next(),
                 Some("SHOW" | "START" | "STOP" | "CHANGE" | "RESET" | "FLUSH" | "PURGE")
             ) || (!upper.contains("REPLICA")
+                && !upper.contains("SLAVE")
                 && !upper.contains("BINARY")
                 && !upper.contains("BINLOG")
                 && !upper.starts_with("FLUSH")
@@ -916,6 +917,21 @@ impl Cluster {
             .map(|t| t.to_string().to_ascii_uppercase())
             .collect();
         let mut words = parts.join(" ");
+        if matches!(parts.first().map(String::as_str), Some("START" | "STOP"))
+            && parts.get(1).is_some_and(|s| s == "SLAVE")
+        {
+            words = words.replacen("SLAVE", "REPLICA", 1);
+        }
+        if matches!(
+            words.as_str(),
+            "STOP REPLICA IO_THREAD , SQL_THREAD" | "STOP REPLICA SQL_THREAD , IO_THREAD"
+        ) {
+            words = "STOP REPLICA".into();
+        }
+        let legacy_status = words == "SHOW SLAVE STATUS";
+        if legacy_status {
+            words = "SHOW REPLICA STATUS".into();
+        }
         let mut until = None;
         if words.starts_with("START REPLICA UNTIL ")
             || words.starts_with("START REPLICA SQL_THREAD UNTIL ")
@@ -1153,10 +1169,18 @@ impl Cluster {
                     };
                     let sql = if c.running { "Yes" } else { "No" };
                     let lag = (c.running && c.connected(node, source)).then(|| {
-                        source
-                            .log
-                            .get(c.applied(node).saturating_sub(source.base))
-                            .map_or(0, |e| e.time.elapsed().as_secs())
+                        // A recovered relay can predate the source's retained log.
+                        // Distinguish a subsecond backlog from a caught-up replica.
+                        c.relay
+                            .front()
+                            .map(relay::Pending::age)
+                            .or_else(|| {
+                                source
+                                    .log
+                                    .get(c.applied(node).checked_sub(source.base)?)
+                                    .map(|e| e.time.elapsed())
+                            })
+                            .map_or(0, |age| age.as_secs().max(1))
                     });
                     let read = c
                         .read_coord
@@ -1210,9 +1234,52 @@ impl Cluster {
                         c.filters.list("REPLICATE_REWRITE_DB")
                     ]));
                 }
-                return Ok(Some(
-                    json!({"columns":["Source_Host","Source_Port","Source_Server_Id","Replica_IO_Running","Replica_SQL_Running","Source_Log_File","Read_Source_Log_Pos","Exec_Source_Log_Pos","Seconds_Behind_Source","Last_Errno","Last_Error","Executed_Gtid_Set","Retrieved_Gtid_Set","Pending_Transactions","Source_UUID","SQL_Delay","Last_SQL_Error","Last_SQL_Errno","Channel_Name","Source_User","Auto_Position","Connect_Retry","Source_Retry_Count","Relay_Source_Log_File","Last_IO_Errno","Last_IO_Error","Until_Condition","Until_Log_File","Until_Log_Pos","Replicate_Do_Table","Replicate_Ignore_Table","Replicate_Wild_Do_Table","Replicate_Wild_Ignore_Table","Replicate_Do_DB","Replicate_Ignore_DB","Replicate_Rewrite_DB"],"rows":rows}),
-                ));
+                let columns = [
+                    "Source_Host",
+                    "Source_Port",
+                    "Source_Server_Id",
+                    "Replica_IO_Running",
+                    "Replica_SQL_Running",
+                    "Source_Log_File",
+                    "Read_Source_Log_Pos",
+                    "Exec_Source_Log_Pos",
+                    "Seconds_Behind_Source",
+                    "Last_Errno",
+                    "Last_Error",
+                    "Executed_Gtid_Set",
+                    "Retrieved_Gtid_Set",
+                    "Pending_Transactions",
+                    "Source_UUID",
+                    "SQL_Delay",
+                    "Last_SQL_Error",
+                    "Last_SQL_Errno",
+                    "Channel_Name",
+                    "Source_User",
+                    "Auto_Position",
+                    "Connect_Retry",
+                    "Source_Retry_Count",
+                    "Relay_Source_Log_File",
+                    "Last_IO_Errno",
+                    "Last_IO_Error",
+                    "Until_Condition",
+                    "Until_Log_File",
+                    "Until_Log_Pos",
+                    "Replicate_Do_Table",
+                    "Replicate_Ignore_Table",
+                    "Replicate_Wild_Do_Table",
+                    "Replicate_Wild_Ignore_Table",
+                    "Replicate_Do_DB",
+                    "Replicate_Ignore_DB",
+                    "Replicate_Rewrite_DB",
+                ];
+                let columns = if legacy_status {
+                    json!(columns.map(|name| name
+                        .replace("Source", "Master")
+                        .replace("Replica_", "Slave_")).as_slice())
+                } else {
+                    json!(columns.as_slice())
+                };
+                return Ok(Some(json!({"columns":columns,"rows":rows})));
             }
             cmd if cmd.starts_with("START REPLICA") || cmd.starts_with("STOP REPLICA") => {
                 self.control_channels(i, channel.as_deref(), cmd, until, session)?;

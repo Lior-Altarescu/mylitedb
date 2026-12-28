@@ -21,6 +21,7 @@ const SESSION_KEYS: &[&str] = &[
     "max_allowed_packet",
     "default_week_format",
     "max_execution_time",
+    "information_schema_stats_expiry",
     "group_concat_max_len",
     "max_user_connections",
     "sql_log_bin",

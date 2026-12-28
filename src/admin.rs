@@ -857,7 +857,7 @@ impl Database {
         }
         state.table_locks.retain(|_, holders| !holders.is_empty());
     }
-    fn check_table_lock(&self, name: &str, write: bool) -> Result<()> {
+    pub(super) fn check_table_lock(&self, name: &str, write: bool) -> Result<()> {
         let own = self.locked_tables.get(name);
         if !self.locked_tables.is_empty() {
             require(
@@ -2008,6 +2008,7 @@ impl Database {
             "default_week_format"
                 | "replica_parallel_workers"
                 | "slave_parallel_workers"
+                | "information_schema_stats_expiry"
                 | "lock_wait_timeout"
                 | "binlog_expire_logs_seconds"
                 | "innodb_flush_log_at_trx_commit"
@@ -2065,6 +2066,12 @@ impl Database {
         match self.server.variable("default_week_format") {
             Some(Num(value)) => value as u8,
             _ => 0,
+        }
+    }
+    pub(super) fn default_stats_expiry(&self) -> u32 {
+        match self.server.variable("information_schema_stats_expiry") {
+            Some(Num(n)) => n as u32,
+            _ => 86400,
         }
     }
     pub(super) fn default_concat_length(&self) -> u32 {
@@ -3142,6 +3149,10 @@ impl State {
             (
                 "Ssl_version".into(),
                 session.map(|a| a.tls_version.clone()).unwrap_or_default(),
+            ),
+            (
+                "Queries".into(),
+                session.map_or(self.questions, |a| a.questions).to_string(),
             ),
             ("Threads_connected".into(), connected.to_string()),
             ("Connections".into(), self.connections.to_string()),

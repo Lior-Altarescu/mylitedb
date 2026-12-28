@@ -1,6 +1,6 @@
 {
   "name": "mylitedb",
-  "version": "0.1.0-rc.24",
+  "version": "1.0.0-rc.1",
   "license": "MIT",
   "description": "In-memory Rust database for testing a subset of MySQL SQL in Node and browsers",
   "exports": {
@@ -31,7 +31,7 @@
     "test:differential": "bash differential/run.sh",
     "test:replication": "node cluster-live.mjs",
     "bench:server": "node server-bench.mjs",
-    "test:server": "node --test security.test.mjs legacy-auth.test.mjs role-management.test.mjs single-byte.test.mjs set-operations.test.mjs server-integration.test.mjs kill.test.mjs connection-limits.test.mjs replication.test.mjs binlog.test.mjs packet-fragmentation.test.mjs change-user.test.mjs compression.test.mjs long-data.test.mjs cursor.test.mjs tls.test.mjs classic-commands.test.mjs query-attributes.test.mjs connect-attributes.test.mjs binary-values.test.mjs local-infile.test.mjs",
+    "test:server": "node --test migration-compat.test.mjs security.test.mjs legacy-auth.test.mjs role-management.test.mjs single-byte.test.mjs set-operations.test.mjs server-integration.test.mjs kill.test.mjs connection-limits.test.mjs replication.test.mjs binlog.test.mjs packet-fragmentation.test.mjs change-user.test.mjs compression.test.mjs long-data.test.mjs cursor.test.mjs tls.test.mjs classic-commands.test.mjs query-attributes.test.mjs connect-attributes.test.mjs binary-values.test.mjs local-infile.test.mjs",
     "bench": "node bench.mjs"
   },
   "files": [

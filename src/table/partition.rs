@@ -67,6 +67,14 @@ impl<'a> Cursor<'a> {
         Ok(n)
     }
     fn value(&mut self) -> Result<Cell> {
+        if self.eat("TO_DAYS") {
+            let [Token::SingleQuotedString(date)] = self.group()? else {
+                return Err("invalid TO_DAYS partition bound".into());
+            };
+            let bound = temporal::eval("TO_DAYS", &[Text(date.clone())])?;
+            require(bound != Null, "invalid partition date")?;
+            return Ok(bound);
+        }
         let negative = self.consume(Token::Minus);
         match self.take()? {
             Token::SingleQuotedString(s) if !negative => Ok(Text(s.clone())),
@@ -193,6 +201,7 @@ fn key_hash(row: &Row, fields: &[usize], types: &[KeyType]) -> Result<u64> {
 pub(super) struct Scheme {
     fields: Vec<usize>,
     method: String,
+    to_days: bool,
     year: bool,
     implicit_key: bool,
     key_types: Vec<KeyType>,
@@ -220,7 +229,8 @@ impl Scheme {
             p.algorithm()?;
         }
         let mut args = Cursor(p.group()?);
-        let year = method == "RANGE" && !columns && args.eat("YEAR");
+        let to_days = method == "RANGE" && !columns && args.eat("TO_DAYS");
+        let year = method == "RANGE" && !columns && !to_days && args.eat("YEAR");
         let implicit_key = method == "KEY" && args.0.is_empty();
         let fields = if implicit_key {
             t.indexes
@@ -233,16 +243,24 @@ impl Scheme {
                 .ok_or("1488 HY000 no partition key found")?
                 .fields
                 .clone()
-        } else if year {
+        } else if year || to_days {
             let [v] = args.group()? else {
-                return Err("YEAR needs a column".into());
+                return Err("partition function needs a date column".into());
             };
-            require(args.0.is_empty(), "unsupported year expression")?;
+            require(args.0.is_empty(), "unsupported date expression")?;
             vec![field(t, v)?]
         } else {
             args.fields(t, columns || method == "KEY")?
         };
-        if !columns && !year && method != "KEY" {
+        if to_days {
+            require(
+                matches!(
+                    t.columns[fields[0]].kind,
+                    DataType::Date | DataType::Datetime(_)
+                ),
+                "1659 HY000 invalid partition type",
+            )?;
+        } else if !columns && !year && method != "KEY" {
             require(
                 numbers::bounds(&t.columns[fields[0]].kind).is_some(),
                 "1659 HY000 invalid partition type",
@@ -402,6 +420,7 @@ impl Scheme {
             sub_key,
             fields,
             method,
+            to_days,
             year,
             implicit_key,
             sub,
@@ -410,6 +429,9 @@ impl Scheme {
     }
     pub fn route(&self, row: &Row) -> Result<(usize, usize)> {
         let mut key: Row = self.fields.iter().map(|&i| row[i].raw()).collect();
+        if self.to_days {
+            key[0] = temporal::eval("TO_DAYS", &key)?;
+        }
         if self.year {
             if let Text(date) = &key[0] {
                 key[0] = Num(date
@@ -527,6 +549,8 @@ impl Table {
         // KEY() routes by the inferred unique key but has no explicit expression.
         let expression = if s.implicit_key {
             Null
+        } else if s.to_days {
+            Text(format!("to_days({})", column(s.fields[0])))
         } else if s.year {
             Text(format!("year({})", column(s.fields[0])))
         } else {

@@ -173,7 +173,7 @@ impl Database {
                     metadata = self.metadata(&name)?;
                     &metadata
                 } else {
-                    self.table(&self.resolve_table(&from.relation)?.0)?
+                    self.table(&self.resolve_read_table(&from.relation)?.0)?
                 };
                 let rows = table.rows.size();
                 let cost = format!("{:.2}", 0.25 + rows as f64 * 0.1);

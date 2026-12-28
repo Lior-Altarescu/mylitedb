@@ -5,6 +5,53 @@ pub(super) fn is_aggregate(e: &Expr) -> bool {
     matches!(e,Expr::Function(f) if f.over.is_none() && matches!(f.name.to_string().to_ascii_uppercase().as_str(),"JSON_ARRAYAGG"|"JSON_OBJECTAGG"|"GROUP_CONCAT"|"COUNT"|"SUM"|"AVG"|"MIN"|"MAX"))
 }
 
+// Evaluate each aggregate once per group, then evaluate the surrounding scalar
+// expression against just those results. Never bind a raw, ungrouped column.
+pub(super) fn scalar(e: &Expr, scope: &Scope, db: &Database, args: &mut Args) -> Result<Output> {
+    if visit_expressions(e, |part| {
+        if is_aggregate(part) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .is_continue()
+    {
+        return Output::parse(e, scope, db, args);
+    }
+    let mut expression = e.clone();
+    let mut fields = Scope::new();
+    let mut values = Vec::new();
+    let mut params = args.clone();
+    let flow = visit_expressions_mut(&mut expression, |part| {
+        if matches!(
+            part,
+            Expr::Subquery(_)
+                | Expr::Exists { .. }
+                | Expr::InSubquery { .. }
+                | Expr::Value(Literal::Placeholder(_))
+        ) {
+            return ControlFlow::Break(());
+        }
+        if is_aggregate(part) {
+            let Ok(value) = Output::parse(part, scope, db, &mut params) else {
+                return ControlFlow::Break(());
+            };
+            let name = format!("\0aggregate{}", values.len());
+            fields.push((String::new(), name.clone()));
+            values.push(value);
+            *part = Expr::Identifier(Ident::new(name));
+        }
+        ControlFlow::Continue(())
+    });
+    if flow.is_break() || values.is_empty() {
+        return Output::parse(e, scope, db, args);
+    }
+    let term = Term::bind(&expression, &fields, &mut params)?;
+    *args = params;
+    Ok(Output::GroupExpression(term, values))
+}
+
 // Group aggregates inside OVER and its arguments are evaluated once per group.
 // Append the results after the original columns so ordinary column indices stay valid.
 pub(super) struct Inputs<'a> {

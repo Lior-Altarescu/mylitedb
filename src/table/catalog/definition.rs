@@ -34,13 +34,9 @@ impl Table {
                 .to_owned()
         });
         definition.collation.get_or_insert_with(|| {
-            match charset.to_ascii_lowercase().as_str() {
-                "ascii" => "ascii_general_ci",
-                "latin1" => "latin1_swedish_ci",
-                "utf8" | "utf8mb3" => "utf8mb3_general_ci",
-                _ => collation::DEFAULT,
-            }
-            .to_owned()
+            collation::conversion_mode(charset, false)
+                .unwrap_or(collation::DEFAULT)
+                .to_owned()
         });
         for (i, col) in definition.columns.iter_mut().enumerate() {
             let c = &self.columns[i];

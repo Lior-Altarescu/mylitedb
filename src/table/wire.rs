@@ -108,7 +108,7 @@ impl Database {
                 }
                 Source::Projected(fields)
             } else {
-                let (key, alias) = self.resolve_table(factor).ok()?;
+                let (key, alias) = self.resolve_read_table(factor).ok()?;
                 let table = self.tables.get(&key)?;
                 let owner = if matches!(factor, TableFactor::Table { alias: Some(_), .. }) {
                     &alias
@@ -182,7 +182,12 @@ impl Database {
             .is_some_and(|mode| mode.split(',').any(|m| m == "NO_UNSIGNED_SUBTRACTION"));
         let project = |e: &Expr, label: Option<&str>| {
             if let Ok(i) = col(&scope, e) {
-                return Some(field(i, label));
+                let requested = match e {
+                    Expr::Identifier(id) => Some(id.value.as_str()),
+                    Expr::CompoundIdentifier(ids) => ids.last().map(|id| id.value.as_str()),
+                    _ => None,
+                };
+                return Some(field(i, label.or(requested)));
             }
             let mut f = computed_field(e, &lookup, self.wire_charset(), self.version, signed_difference)?;
             f["name"] = json!(label.map(str::to_owned).unwrap_or_else(|| e.to_string()));
@@ -620,7 +625,7 @@ impl Database {
             declaration = Table::virtual_table(columns, Vec::new());
             (schema::key(db, name), alias, &declaration)
         } else {
-            let (key, alias) = self.resolve_table(&source.relation).ok()?;
+            let (key, alias) = self.resolve_read_table(&source.relation).ok()?;
             let table = self.tables.get(&key)?;
             (key, alias, table)
         };

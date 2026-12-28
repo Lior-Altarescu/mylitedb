@@ -15,6 +15,7 @@ pub(crate) fn target(lhs: &[Token]) -> Option<&'static str> {
         "FOREIGN_KEY_CHECKS" => Some("foreign_key_checks"),
         "DEFAULT_STORAGE_ENGINE" => Some("default_storage_engine"),
         "SQL_QUOTE_SHOW_CREATE" => Some("sql_quote_show_create"),
+        "INFORMATION_SCHEMA_STATS_EXPIRY" => Some("information_schema_stats_expiry"),
         "SQL_MODE" => Some("sql_mode"),
         "UNIQUE_CHECKS" => Some("unique_checks"),
         _ => None,
@@ -53,6 +54,8 @@ impl Database {
     }
 
     pub(super) fn set_checks(&mut self, t: &[Token]) -> Result<Value> {
+        let mut warnings = Vec::new();
+        let mut expiry = self.stats_expiry;
         let mut unquoted = self.unquoted_show_create;
         let mut engine = self.default_storage_engine;
         let mut mode = None;
@@ -65,6 +68,12 @@ impl Database {
             let rhs = &part[eq + 1..];
             let qualified;
             let value = match rhs {
+                [Token::Minus, Token::Number(n, _)]
+                    if target(lhs) == Some("information_schema_stats_expiry") =>
+                {
+                    qualified = Token::Number(format!("-{n}"), false);
+                    &qualified
+                }
                 [v] => v,
                 [scope, Token::Period, key]
                     if matches!(word(scope).as_str(), "@@SESSION" | "@@LOCAL" | "@@GLOBAL") =>
@@ -77,6 +86,34 @@ impl Database {
             if let Some(name) = target(lhs) {
                 if name == "sql_quote_show_create" {
                     unquoted = !self.boolean_setting(name, value, true)?;
+                    continue;
+                }
+                if name == "information_schema_stats_expiry" {
+                    let key = word(value);
+                    let bad = "1232 42000 Incorrect argument type to variable 'information_schema_stats_expiry'";
+                    let n = match value {
+                        _ if key == "DEFAULT" => i64::from(self.default_stats_expiry()),
+                        Token::Number(n, _) => n.parse::<i64>().map_err(|_| bad)?,
+                        _ if key.starts_with('@') => {
+                            let cell = if key.starts_with("@@") {
+                                self.checked_variable(&key)?
+                            } else {
+                                self.cache.user_value(&key.to_ascii_lowercase())?
+                            };
+                            let Num(n) = cell else { return Err(bad.into()) };
+                            n
+                        }
+                        _ => return Err(bad.into()),
+                    };
+                    if !(0..=31536000).contains(&n) {
+                        warnings.push((
+                            1292,
+                            format!(
+                                "Truncated incorrect information_schema_stats_expiry value: '{n}'"
+                            ),
+                        ));
+                    }
+                    expiry = n.clamp(0, 31536000) as u32;
                     continue;
                 }
                 if name == "sql_mode" {
@@ -132,6 +169,7 @@ impl Database {
         for (name, v) in saved {
             self.cache.set_user_value(name, v)
         }
+        self.stats_expiry = expiry;
         self.unquoted_show_create = unquoted;
         self.default_storage_engine = engine;
         if let Some(mode) = mode {
@@ -139,7 +177,7 @@ impl Database {
         }
         self.foreign_checks_disabled = foreign;
         self.unique_checks_disabled = unique;
-        self.warnings.clear();
+        self.warnings = warnings;
         self.has_error = false;
         Ok(json!({"affectedRows":0}))
     }

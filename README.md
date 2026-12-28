@@ -14,7 +14,7 @@ If you only need SQL, run the same Rust engine inside Node.js or a browser with 
 >
 > MyLiteDB implements a subset of MySQL 8.4 and newer. Keep real MySQL tests for [behaviors your application depends on](#compatibility).
 
-**[RC24 on `main`](#contributing)** adds `@@global.innodb_buffer_pool_size` and session control of `sql_quote_show_create` for schema comparison tools.
+**[1.0.0-rc.1 on `main`](#contributing)** supports Skeema’s `SET information_schema_stats_expiry = 0`, preserves requested column names in metadata queries and adds range partitioning with `TO_DAYS()`.
 
 ## See it in action
 

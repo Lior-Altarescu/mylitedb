@@ -82,6 +82,8 @@ pub(crate) enum Definition {
 #[derive(Clone)]
 pub(crate) struct Security {
     pub definer: Option<admin::Account>,
+    pub definition: String,
+    pub data_type: String,
     pub invoker: bool,
     pub deterministic: bool,
     pub access: &'static str,
@@ -95,6 +97,12 @@ impl Security {
         let (options, body) = Characteristics::parse(body, false)?;
         let mut security = Self {
             definer,
+            definition: body
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+            data_type: String::new(),
             invoker: false,
             mode: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -326,7 +334,12 @@ pub(crate) fn parse(tokens: &[Token]) -> Result<Option<Definition>> {
         };
         require(word(returns) == "RETURNS", "expected RETURNS")?;
         let (output, rest) = VariableType::parse(ty, rest)?;
-        let (security, rest) = Security::parse(rest, definer)?;
+        let (mut security, rest) = Security::parse(rest, definer)?;
+        security.data_type = match word(ty).as_str() {
+            "INTEGER" => "int".into(),
+            "NUMERIC" | "DEC" | "FIXED" => "decimal".into(),
+            t => t.to_ascii_lowercase(),
+        };
         require(
             rest.first().is_some_and(|t| word(t) == "RETURN"),
             "expected RETURN",
@@ -654,6 +667,7 @@ impl Database {
 
 #[derive(Clone)]
 pub(crate) struct Trigger {
+    pub statement: String,
     pub table: String,
     pub event: String,
     pub order: usize,
@@ -712,6 +726,11 @@ fn trigger_definition(
     Ok(Definition::Trigger(
         ident(name)?,
         Trigger {
+            statement: tail
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" "),
             table: table.value.clone(),
             event,
             before,

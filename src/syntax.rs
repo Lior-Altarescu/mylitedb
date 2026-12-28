@@ -929,6 +929,7 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
         "GTID_NEXT",
         "SQL_LOG_BIN",
         "DEFAULT_STORAGE_ENGINE",
+        "INFORMATION_SCHEMA_STATS_EXPIRY",
         "SQL_QUOTE_SHOW_CREATE",
         "SQL_MODE",
         "FOREIGN_KEY_CHECKS",

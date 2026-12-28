@@ -425,6 +425,8 @@ Replica indices refer to the current `cluster.replicas` array. Use a saved node 
 
 With `clusterDir`, let downstream replicas apply their pending relay transactions before reseeding an intermediate node. The cluster refuses to replace a log that a downstream applier still needs. The replacement snapshot contains the new rows, accounts, GTIDs and reset binary log. It keeps the replica UUID. Allow disk space for two snapshots during reseeding. The topology file selects the active snapshot and its source together. If the process exits, reopening uses only that selection and fails if the selected file is missing. Back up the entire cluster directory together while the cluster is stopped.
 
+Legacy `STOP SLAVE` and `START SLAVE` commands accept thread and channel selectors. `SHOW SLAVE STATUS` uses the legacy field names. For a running, connected replica, lag reports zero when caught up and at least one second while an event is pending.
+
 `STOP REPLICA SQL_THREAD` pauses application while the receiver continues receiving transactions. `STOP REPLICA IO_THREAD` pauses reception. Use the matching START commands to resume. Inspect `@@global.gtid_executed`, `@@server_uuid`, `SHOW REPLICA STATUS` and `SHOW BINARY LOG STATUS`. Scalar `GTID_SUBSET` and `GTID_SUBTRACT` accept UUID interval sets with optional tags. On a native replica, use a scalar `SELECT WAIT_FOR_EXECUTED_GTID_SET(?, 5) AS result` with the primary's executed set. A result of 0 means the set was applied. A result of 1 means the timeout expired. The receiver can be ahead of the applier, so compare Retrieved_Gtid_Set with Executed_Gtid_Set. Each cluster uses its own local transaction identifiers. Delay and failover are test controls inside one Rust process.
 
 ### Local Group Replication tests
@@ -969,6 +971,8 @@ SELECT @@default_storage_engine, @@foreign_key_checks, @@sql_mode;
 
 You can combine these three session variables and `unique_checks` in any order. MyLiteDB validates the whole list before applying changes. The engine defaults to `InnoDB` and also accepts `MEMORY` and `MyISAM`. It applies to new non-temporary tables without an explicit engine. Use `SET default_storage_engine = DEFAULT` to restore InnoDB.
 
+Skeema can set `information_schema_stats_expiry` to zero on each connection. This variable defaults to 86400 seconds and accepts an integer from 0 to 31536000. New sessions inherit the global value. Use `SET information_schema_stats_expiry = DEFAULT` to restore the global value. You can include it in the same statement as the migration settings above. MyLiteDB computes table statistics directly without a separate expiry cache.
+
 Schema comparison tools can read `@@global.innodb_buffer_pool_size` (134217728 bytes). This is a compatibility value. MyLiteDB does not allocate an InnoDB buffer pool.
 
 `SET sql_quote_show_create = 1` enables the default backticks in `SHOW CREATE TABLE` and `SHOW CREATE DATABASE`. Set it to `0` to omit optional backticks on simple names. Ambiguous names can remain quoted. The setting is local to the connection and can be combined with the migration settings above.
@@ -1464,7 +1468,7 @@ The `EVENT` privilege on a schema controls event creation, changes, removal and 
 
 ## Limits
 
-Use trusted inputs. This prototype implements a subset of MySQL behavior. Text columns use approximate case and accent folding by default. Table names and aliases are case sensitive. Mixed-type coercion is partial. Use matching types for joins. BOOLEAN values are stored as integers. BIGINT results outside the JavaScript safe range are returned as strings. Avoid unsafe JavaScript integer parameters. Failed inserts roll back allocated IDs, which can differ from InnoDB.
+Use trusted inputs. This prototype implements a subset of MySQL behavior. Text columns use approximate case and accent folding by default. Table names and aliases are case sensitive. For administrator reads, an unmatched table name can resolve to a single permanent table in the same schema with different ASCII letter casing. Ambiguous matches fail. Writes and grants require exact names. Mixed-type coercion is partial. Use matching types for joins. BOOLEAN values are stored as integers. BIGINT results outside the JavaScript safe range are returned as strings. Avoid unsafe JavaScript integer parameters. Failed inserts roll back allocated IDs, which can differ from InnoDB.
 
 Use `SET time_zone='+05:30'` to change the session offset. The supported range is `-13:59` through `+14:00`. `SYSTEM` uses UTC in MyLiteDB. An explicit displacement such as `'2024-02-29 23:30:00-03:00'` converts to session time on insertion. A subsequent zone change shifts the displayed TIMESTAMP and leaves DATETIME unchanged.
 

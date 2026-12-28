@@ -7,6 +7,8 @@ import mysql from "mysql2/promise";
 // run.sh initializes a private, disposable CA for this exact reference run.
 export function serverTls(directory) {
   return {
+    // Compare both plaintext and encrypted logins against the same account policies.
+    required: false,
     ca: join(directory, "ca.pem"),
     cert: join(directory, "server-cert.pem"),
     key: join(directory, "server-key.pem"),

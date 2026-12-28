@@ -944,6 +944,10 @@ SELECT @@default_storage_engine, @@foreign_key_checks, @@sql_mode;
 
 You can combine these three session variables and `unique_checks` in any order. MyLiteDB validates the whole list before applying changes. The engine defaults to `InnoDB` and also accepts `MEMORY` and `MyISAM`. It applies to new non-temporary tables without an explicit engine. Use `SET default_storage_engine = DEFAULT` to restore InnoDB.
 
+Schema comparison tools can read `@@global.innodb_buffer_pool_size` (134217728 bytes). This is a compatibility value. MyLiteDB does not allocate an InnoDB buffer pool.
+
+`SET sql_quote_show_create = 1` enables the default backticks in `SHOW CREATE TABLE` and `SHOW CREATE DATABASE`. Set it to `0` to omit optional backticks on simple names. Ambiguous names can remain quoted. The setting is local to the connection and can be combined with the migration settings above.
+
 ### Importing child rows first
 
 Use one connection for the entire import. Save the session setting before suspending checks and restore it in a cleanup step even when the import fails.

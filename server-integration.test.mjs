@@ -3916,3 +3916,26 @@ test("general log reset stays local and preserves preceding writes", () =>
       await writer.end();
     }
   }, {version:"8.4", generalLog:true, replicas:1, binlog:true}));
+
+test("Skeema server detection and SHOW CREATE settings", () =>
+  withServer(async server => {
+    const a = await server.connect();
+    const b = await server.connect();
+    try {
+      await a.query("SET default_storage_engine='InnoDB', foreign_key_checks=0, sql_quote_show_create=1");
+      const [[info]] = await a.query(`SELECT @@global.innodb_buffer_pool_size AS pool_size,
+        @@version_comment, @@version, @@sql_mode, @@wait_timeout, @@lock_wait_timeout,
+        @@lower_case_table_names, @@max_user_connections, @@max_connections`);
+      assert.equal(Number(info.pool_size), 134217728);
+      const quote = async c => (await c.query("SELECT @@sql_quote_show_create AS q"))[0][0].q;
+      await a.execute("SET sql_quote_show_create=?", [false]);
+      assert.equal(await quote(a), 0);
+      assert.equal(await quote(b), 1);
+      assert.equal((await a.query("SHOW VARIABLES LIKE 'sql_quote_show_create'"))[0][0].Value, "OFF");
+      await assert.rejects(a.query("SET sql_quote_show_create=2"), { errno: 1231 });
+      await a.query("SET sql_quote_show_create=1");
+      assert.equal(await quote(a), 1);
+    } finally {
+      await Promise.all([a.end(), b.end()]);
+    }
+  }));

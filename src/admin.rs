@@ -2157,6 +2157,7 @@ impl Database {
                         | "general_log"
                         | "local_infile"
                         | "autocommit"
+                        | "sql_quote_show_create"
                         | "foreign_key_checks"
                         | "unique_checks"
                 ) =>
@@ -2377,6 +2378,8 @@ impl Database {
                 "unique_checks",
                 "hostname",
                 "collation_server",
+                "innodb_buffer_pool_size",
+                "sql_quote_show_create",
                 "default_storage_engine",
                 "sql_mode",
                 "system_time_zone",

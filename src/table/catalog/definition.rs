@@ -15,7 +15,7 @@ impl Table {
         ty
     }
 
-    pub(super) fn display_definition(&self, definition: &mut CreateTable) {
+    pub(super) fn display_definition(&self, definition: &mut CreateTable, quote: bool) {
         definition.engine = Some(TableEngine {
             name: match self.engine().as_str() {
                 "MYISAM" => "MyISAM",
@@ -136,9 +136,8 @@ impl Table {
                     ..
                 } => {
                     *index_type_display = KeyOrIndexDisplay::Key;
-                    opt_index_name
-                        .get_or_insert_with(|| columns[0].clone())
-                        .quote_style = Some('`');
+                    let id = opt_index_name.get_or_insert_with(|| columns[0].clone());
+                    id.quote_style = syntax::show_quote(&id.value, quote);
                 }
                 TableConstraint::Index {
                     name,
@@ -147,7 +146,8 @@ impl Table {
                     ..
                 } => {
                     *display_as_key = true;
-                    name.get_or_insert_with(|| columns[0].clone()).quote_style = Some('`');
+                    let id = name.get_or_insert_with(|| columns[0].clone());
+                    id.quote_style = syntax::show_quote(&id.value, quote);
                 }
                 TableConstraint::Unique {
                     name,
@@ -157,9 +157,9 @@ impl Table {
                     ..
                 } => {
                     *index_type_display = KeyOrIndexDisplay::Key;
-                    index_name
-                        .get_or_insert_with(|| name.take().unwrap_or_else(|| columns[0].clone()))
-                        .quote_style = Some('`');
+                    let id = index_name
+                        .get_or_insert_with(|| name.take().unwrap_or_else(|| columns[0].clone()));
+                    id.quote_style = syntax::show_quote(&id.value, quote);
                 }
                 _ => {}
             }

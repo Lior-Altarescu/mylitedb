@@ -54,6 +54,29 @@ pub(crate) struct Options {
     pub schema_charset: Option<String>,
     pub schema_collation: Option<String>,
 }
+// Even with SQL_QUOTE_SHOW_CREATE off, keep ambiguous identifiers safe to replay.
+pub(crate) fn show_ident(name: &str, quote: bool) -> Ident {
+    let mut id = Ident::new(name);
+    id.quote_style = show_quote(name, quote);
+    id
+}
+
+pub(crate) fn show_quote(name: &str, quote: bool) -> Option<char> {
+    use sqlparser::keywords::Keyword;
+    // sqlparser also classifies common non-reserved MySQL names as keywords.
+    if !quote
+        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && matches!(Token::make_keyword(name), Token::Word(w) if matches!(
+            w.keyword, Keyword::NoKeyword | Keyword::ID | Keyword::NAME | Keyword::DATA | Keyword::VALUE
+        ))
+    {
+        None
+    } else {
+        Some('`')
+    }
+}
+
 pub(crate) fn word(t: &Token) -> String {
     match t {
         Token::Word(w) if w.quote_style.is_none() => w.value.to_ascii_uppercase(),
@@ -906,6 +929,7 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
         "GTID_NEXT",
         "SQL_LOG_BIN",
         "DEFAULT_STORAGE_ENGINE",
+        "SQL_QUOTE_SHOW_CREATE",
         "SQL_MODE",
         "FOREIGN_KEY_CHECKS",
         "UNIQUE_CHECKS",

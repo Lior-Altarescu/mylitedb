@@ -16,6 +16,7 @@ If you only need SQL, run the same Rust engine inside Node.js or a browser with 
 
 **Testing the latest changes?** [Download a build from `main`](#contributing). The install commands below use the published npm release.
 
+- **RC24** adds `@@global.innodb_buffer_pool_size` and session control of `sql_quote_show_create` for schema comparison tools.
 - **RC23** supports migration tools that set `default_storage_engine`, `foreign_key_checks`, `unique_checks` and `sql_mode` together. Each connection keeps its own settings.
 - **RC22** returns `mysql.general_log.argument` as a Node.js `Buffer` with `mysql2`. Use `argument.toString("utf8")` to read logged SQL.
 - **RC21** adds global `SHOW DATABASES` grants, Note 1051 for missing targets in `DROP TABLE IF EXISTS`, and `KEY` subpartitions on stored generated strings. The opt-in MySQL 8.4 native password setting now supports the legacy `mysql` Node.js driver.

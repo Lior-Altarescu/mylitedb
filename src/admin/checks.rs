@@ -14,6 +14,7 @@ pub(crate) fn target(lhs: &[Token]) -> Option<&'static str> {
     match key.strip_prefix("@@").unwrap_or(&key) {
         "FOREIGN_KEY_CHECKS" => Some("foreign_key_checks"),
         "DEFAULT_STORAGE_ENGINE" => Some("default_storage_engine"),
+        "SQL_QUOTE_SHOW_CREATE" => Some("sql_quote_show_create"),
         "SQL_MODE" => Some("sql_mode"),
         "UNIQUE_CHECKS" => Some("unique_checks"),
         _ => None,
@@ -52,6 +53,7 @@ impl Database {
     }
 
     pub(super) fn set_checks(&mut self, t: &[Token]) -> Result<Value> {
+        let mut unquoted = self.unquoted_show_create;
         let mut engine = self.default_storage_engine;
         let mut mode = None;
         let mut saved = vec![];
@@ -73,6 +75,10 @@ impl Database {
                 _ => return Err(INVALID.into()),
             };
             if let Some(name) = target(lhs) {
+                if name == "sql_quote_show_create" {
+                    unquoted = !self.boolean_setting(name, value, true)?;
+                    continue;
+                }
                 if name == "sql_mode" {
                     mode = Some(match self.text_setting(name, value)? {
                         None => None,
@@ -126,6 +132,7 @@ impl Database {
         for (name, v) in saved {
             self.cache.set_user_value(name, v)
         }
+        self.unquoted_show_create = unquoted;
         self.default_storage_engine = engine;
         if let Some(mode) = mode {
             self.apply_mode(mode);

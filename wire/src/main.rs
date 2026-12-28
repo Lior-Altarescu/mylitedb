@@ -316,7 +316,7 @@ impl Client {
                         purge: variable == Some("gtid_purged"),
                         boolean_setting: matches!(
                             variable,
-                            Some("sql_log_bin" | "foreign_key_checks" | "unique_checks")
+                            Some("sql_log_bin" | "foreign_key_checks" | "unique_checks" | "sql_quote_show_create")
                         ),
                         ..Default::default()
                     },

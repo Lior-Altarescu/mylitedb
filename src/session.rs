@@ -203,6 +203,7 @@ impl Database {
         other.transaction_read_only = false;
         other.lock_timeout = Some(self.lock_wait_seconds());
         other.relaxed = false;
+        other.unquoted_show_create = false;
         other.default_storage_engine = None;
         other.mode = None;
         other.shared = Some(Session::fresh(hub, other.session_id));

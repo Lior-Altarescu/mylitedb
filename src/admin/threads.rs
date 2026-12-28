@@ -24,6 +24,7 @@ const SESSION_KEYS: &[&str] = &[
     "group_concat_max_len",
     "max_user_connections",
     "sql_log_bin",
+    "sql_quote_show_create",
     "sql_mode",
     "time_zone",
     "transaction_isolation",

@@ -68,3 +68,47 @@ fn session_engine_is_used_only_when_ddl_omits_engine() {
         "InnoDB"
     );
 }
+
+#[test]
+fn show_create_quoting_is_local_and_resets() {
+    let mut db = Database::new();
+    db.execute("CREATE DATABASE fixtures", &[]).unwrap();
+    db.execute("CREATE TABLE widgets(id INT PRIMARY KEY, `odd-name` VARCHAR(12) DEFAULT '`literal`', `select` INT, KEY idx(id))", &[]).unwrap();
+    let ddl = |db: &mut Database| {
+        db.execute("SHOW CREATE TABLE widgets", &[]).unwrap()["rows"][0]["Create Table"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let quoted = ddl(&mut db);
+    assert!(quoted.contains("`widgets`") && quoted.contains("`id`"));
+    db.execute(
+        "SET SESSION sql_quote_show_create=OFF, foreign_key_checks=0",
+        &[],
+    )
+    .unwrap();
+    let bare = ddl(&mut db);
+    assert!(bare.starts_with("CREATE TABLE widgets "), "{bare}");
+    assert!(
+        bare.contains("id int") && bare.contains("KEY idx (id)"),
+        "{bare}"
+    );
+    assert!(
+        bare.contains("`odd-name`") && bare.contains("`select`") && bare.contains("'`literal`'")
+    );
+    let schema = db.execute("SHOW CREATE DATABASE fixtures", &[]).unwrap();
+    assert!(schema["rows"][0]["Create Database"]
+        .as_str()
+        .unwrap()
+        .starts_with("CREATE DATABASE fixtures "));
+    assert!(db
+        .execute("SET sql_quote_show_create=1, foreign_key_checks=3", &[])
+        .is_err());
+    assert_eq!(ddl(&mut db), bare);
+    db.execute("SET @@session.sql_quote_show_create=DEFAULT", &[])
+        .unwrap();
+    assert_eq!(ddl(&mut db), quoted);
+    db.execute("SET sql_quote_show_create=0", &[]).unwrap();
+    db.reset_connection();
+    assert_eq!(ddl(&mut db), quoted);
+}

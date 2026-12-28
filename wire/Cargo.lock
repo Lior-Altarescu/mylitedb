@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "mylite"
-version = "0.1.0-rc.23"
+version = "0.1.0-rc.24"
 dependencies = [
  "bigdecimal",
  "chrono",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "mylite-wire"
-version = "0.1.0-rc.23"
+version = "0.1.0-rc.24"
 dependencies = [
  "crc32fast",
  "flate2",

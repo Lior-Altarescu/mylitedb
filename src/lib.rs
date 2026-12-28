@@ -129,6 +129,7 @@ pub struct Database {
     transaction_read_only: bool,
     next_isolation: Option<TransactionIsolationLevel>,
     next_read_only: Option<bool>,
+    unquoted_show_create: bool,
     default_storage_engine: Option<&'static str>,
     mode: Option<String>,
     warnings: Vec<(u16, String)>,
@@ -661,8 +662,8 @@ impl Database {
                     let name = single(&obj_name)?.value.clone();
                     let (charset, collate) = self.schema_defaults(&name);
                     let ddl = format!(
-                        "CREATE DATABASE `{}` /*!40100 DEFAULT CHARACTER SET {} COLLATE {} */",
-                        name.replace('`', "``"),
+                        "CREATE DATABASE {} /*!40100 DEFAULT CHARACTER SET {} COLLATE {} */",
+                        syntax::show_ident(&name, !self.unquoted_show_create),
                         charset,
                         collate
                     );
@@ -678,7 +679,9 @@ impl Database {
                     return Ok(json!({"rows":[row],"columns":["Database","Create Database"]}));
                 }
                 let n = &table_name(&obj_name)?.value;
-                let ddl = self.table(&self.table_key(&obj_name)?)?.show_create_sql();
+                let ddl = self
+                    .table(&self.table_key(&obj_name)?)?
+                    .show_create_sql(!self.unquoted_show_create);
                 let row = if arrays {
                     json!([n, ddl])
                 } else {
@@ -1225,6 +1228,7 @@ impl Database {
             zone: self.zone.clone(),
             isolation: self.isolation,
             transaction_read_only: self.transaction_read_only,
+            unquoted_show_create: self.unquoted_show_create,
             default_storage_engine: self.default_storage_engine,
             mode: self.mode.clone(),
             socket: self.socket.clone(),
@@ -1285,6 +1289,7 @@ impl Database {
         self.next_read_only = None;
         self.next_isolation = None;
         self.relaxed = false;
+        self.unquoted_show_create = false;
         self.default_storage_engine = None;
         self.mode = None;
         self.warnings.clear();

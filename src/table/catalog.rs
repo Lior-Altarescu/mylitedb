@@ -4,14 +4,14 @@ mod definition;
 impl Table {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn definition_sql(&self) -> String {
-        self.render_definition(false)
+        self.render_definition(false, true)
     }
 
-    pub(crate) fn show_create_sql(&self) -> String {
-        self.render_definition(true)
+    pub(crate) fn show_create_sql(&self, quote: bool) -> String {
+        self.render_definition(true, quote)
     }
 
-    fn render_definition(&self, display: bool) -> String {
+    fn render_definition(&self, display: bool, quote: bool) -> String {
         if let Some(original) = self.options.original.as_ref().filter(|_| !display) {
             return original.clone();
         }
@@ -24,7 +24,7 @@ impl Table {
                 .push(TableConstraint::FulltextOrSpatial {
                     fulltext: false,
                     index_type_display: KeyOrIndexDisplay::Key,
-                    opt_index_name: Some(Ident::with_quote('`', key)),
+                    opt_index_name: Some(syntax::show_ident(key, quote)),
                     columns: vec![definition.columns[field].name.clone()],
                 });
         }
@@ -48,12 +48,12 @@ impl Table {
             if definition.name.0.len() == 2 {
                 definition.name.0.remove(0);
             }
-            self.display_definition(&mut definition);
+            self.display_definition(&mut definition, quote);
             for ident in &mut definition.name.0 {
-                ident.quote_style = Some('`');
+                ident.quote_style = syntax::show_quote(&ident.value, quote);
             }
             for column in &mut definition.columns {
-                column.name.quote_style = Some('`');
+                column.name.quote_style = syntax::show_quote(&column.name.value, quote);
             }
             for key in &mut definition.constraints {
                 match key {
@@ -62,7 +62,7 @@ impl Table {
                     | TableConstraint::Unique { columns, .. }
                     | TableConstraint::Index { columns, .. } => {
                         for column in columns {
-                            column.quote_style = Some('`');
+                            column.quote_style = syntax::show_quote(&column.value, quote);
                         }
                     }
                     _ => {}
@@ -78,7 +78,7 @@ impl Table {
                 .into_iter()
                 .map(|part| {
                     let mut sql = match part.column {
-                        Some(column) => Ident::with_quote('`', column).to_string(),
+                        Some(column) => syntax::show_ident(&column, quote).to_string(),
                         None => format!("({})", part.expression.unwrap()),
                     };
                     if part.collation == "D" {
@@ -89,7 +89,7 @@ impl Table {
                 .collect();
             definition.constraints.push(TableConstraint::Index {
                 display_as_key: true,
-                name: Some(Ident::with_quote('`', &idx.label)),
+                name: Some(syntax::show_ident(&idx.label, quote)),
                 index_type: None,
                 columns,
             });
@@ -1823,6 +1823,7 @@ impl Database {
         if let Some((scope, name)) = key.split_once('.') {
             if scope.eq_ignore_ascii_case("@@session") || scope.eq_ignore_ascii_case("@@local") {
                 for variable in [
+                    "innodb_buffer_pool_size",
                     "replica_parallel_workers",
                     "slave_parallel_workers",
                     "default_password_lifetime",
@@ -1946,6 +1947,11 @@ impl Database {
             }
         }
         Some(match name.as_str() {
+            // Compatibility metadata only. MyLiteDB has no InnoDB buffer pool.
+            "innodb_buffer_pool_size" => Num(128 * 1024 * 1024),
+            "sql_quote_show_create" => Num(i64::from(
+                key.eq_ignore_ascii_case("@@global.sql_quote_show_create") || !self.unquoted_show_create,
+            )),
             "default_storage_engine" => {
                 let engine = if key.eq_ignore_ascii_case("@@global.default_storage_engine") {
                     "InnoDB"
@@ -2006,6 +2012,7 @@ impl Database {
             let value = match v {
                 Num(0)
                     if key.eq_ignore_ascii_case("sql_log_bin")
+                        || key.eq_ignore_ascii_case("sql_quote_show_create")
                         || key.eq_ignore_ascii_case("foreign_key_checks")
                         || key.eq_ignore_ascii_case("unique_checks") =>
                 {

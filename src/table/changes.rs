@@ -597,7 +597,7 @@ impl Database {
                 Rc::make_mut(normalized.definition.as_mut().ok_or(CONFLICT)?).name =
                     dest.ddl().name.clone();
                 require(
-                    normalized.show_create_sql() == dest.show_create_sql(),
+                    normalized.show_create_sql(true) == dest.show_create_sql(true),
                     CONFLICT,
                 )?;
                 let t = current.filter(|t| same(t, old)).ok_or(CONFLICT)?;

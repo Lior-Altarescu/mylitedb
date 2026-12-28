@@ -6,7 +6,7 @@
     "@prisma/client": "6.19.3",
     "drizzle-orm": "^0.45.4",
     "mysql2": "^3.27.0",
-    "prisma": "6.19.3",
+    "prisma": "8.0.1",
     "reflect-metadata": "^0.2.2",
     "sequelize": "^6.37.8",
     "typeorm": "^1.1.4"

@@ -133,7 +133,14 @@ test("required TLS rejects plaintext with 3159 and accepts a trusted client", {
   const identity = await makeIdentity();
   try {
     await withServer(async (server) => {
-      await assert.rejects(server.connect(), { errno: 3159 });
+      await assert.rejects(server.connect({ ssl: false }), { errno: 3159 });
+      assert.ok((await server.query("SHOW SESSION STATUS LIKE 'Ssl_cipher'"))[0].Value);
+      const pool = await server.createPool();
+      try {
+        assert.notEqual(await cipherStatus(pool), "");
+      } finally {
+        await pool.end();
+      }
       const encrypted = await server.connect({
         ssl: { ca: identity.ca, rejectUnauthorized: true },
       });
@@ -142,7 +149,7 @@ test("required TLS rejects plaintext with 3159 and accepts a trusted client", {
       } finally {
         await encrypted.end();
       }
-    }, { executable, tls: { cert: identity.cert, key: identity.key, required: true } });
+    }, { executable, tls: { cert: identity.cert, key: identity.key } });
   } finally {
     await removeIdentity(identity);
   }
@@ -382,7 +389,7 @@ test("account REQUIRE SSL and TLS changeUser preserve transport policy", {
       assert.deepEqual(await server.query(policy), [{ ssl_type: "" }]);
       const plain = await server.connect(user);
       await plain.end();
-    }, { executable, tls: { cert: identity.cert, key: identity.key } });
+    }, { executable, tls: { cert: identity.cert, key: identity.key, required: false } });
   } finally {
     await removeIdentity(identity);
   }

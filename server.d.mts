@@ -17,13 +17,16 @@ export interface ServerOptions extends NodeIdentity {
   user?: string;
   password?: string;
   port?: number;
-  tls?: { cert: string; key: string; ca?: string; required?: boolean };
+  /** TLS is required by default when configured. serverCa verifies the server, ca verifies clients. */
+  tls?: { cert: string; key: string; ca?: string; serverCa?: string; required?: boolean };
   /** Capture supported committed row images for live and finite COM_BINLOG_DUMP reads. */
   binlog?: boolean;
   /** Include synthetic users, password verifiers, roles and grants in the log. Requires binlog. */
   binlogAccounts?: boolean;
   /** Keep the most recent 1024 SQL commands per server in mysql.general_log. Defaults to false. */
   generalLog?: boolean;
+  /** Include SQL text in the general log. Sensitive literals may be visible. Defaults to false. */
+  logQueryText?: boolean;
   /** Reject expired logins from clients without password reset support. Defaults to true. */
   disconnectOnExpiredPassword?: boolean;
   /** Allow legacy mysql clients on the startup account and explicit mysql_native_password accounts in 8.4 tests. Defaults to false. */
@@ -117,6 +120,7 @@ export class MyLiteDBServer {
     database: string;
     user: string;
     password: string;
+    ssl?: ConnectionOptions["ssl"];
   }>;
   createPool(options?: PoolOptions): Promise<Pool>;
   connect(options?: ConnectionOptions): Promise<Connection>;

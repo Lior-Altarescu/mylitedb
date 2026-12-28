@@ -3826,7 +3826,7 @@ test("general log exposes MEDIUMBLOB bytes for direct and prepared results", () 
     } finally {
       await conn.end();
     }
-  }, {version:"8.4", generalLog:true}));
+  }, {version:"8.4", generalLog:true, logQueryText:true}));
 
 test("general log records each command once, with private binds and original hints", () =>
   withServer(async server => {
@@ -3855,7 +3855,7 @@ test("general log records each command once, with private binds and original hin
     } finally {
       await reader.end();
     }
-  }, {version:"8.4", generalLog:true}));
+  }, {version:"8.4", generalLog:true, logQueryText:true}));
 
 test("general log is opt-in and stops capturing on demand", () =>
   withServer(async server => {
@@ -3871,7 +3871,7 @@ test("general log is opt-in and stops capturing on demand", () =>
     const rows = await server.query("SELECT argument FROM mysql.general_log ORDER BY event_time");
     assert.deepEqual(rows.map(r => r.argument.toString("utf8")), ["SELECT 89", "SET GLOBAL log_output='NONE'"]);
     assert.equal(await count(), 2);
-  }, {version:"8.4"}));
+  }, {version:"8.4", logQueryText:true}));
 
 test("general log reset requires DROP and leaves capture enabled", () =>
   withServer(async server => {
@@ -3894,7 +3894,7 @@ test("general log reset requires DROP and leaves capture enabled", () =>
     } finally {
       await observer.end();
     }
-  }, {version:"8.4", generalLog:true}));
+  }, {version:"8.4", generalLog:true, logQueryText:true}));
 
 test("general log reset stays local and preserves preceding writes", () =>
   withCluster(async cluster => {
@@ -3915,7 +3915,7 @@ test("general log reset stays local and preserves preceding writes", () =>
     } finally {
       await writer.end();
     }
-  }, {version:"8.4", generalLog:true, replicas:1, binlog:true}));
+  }, {version:"8.4", generalLog:true, logQueryText:true, replicas:1, binlog:true}));
 
 test("Skeema server detection and SHOW CREATE settings", () =>
   withServer(async server => {

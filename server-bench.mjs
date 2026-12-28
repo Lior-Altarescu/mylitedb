@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 // Optional first argument points to the disposable sockets created by standalone.sh.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -107,9 +108,11 @@ for (const release of ["8.4.10", "9.7.4", "26.7.0", "26.10.0"]) {
     const tmp = await mkdtemp(resolve(tmpdir(), "mylitedb-bench-"));
     const child = spawn(
       resolve(executable || (existsSync("bin/mylite-wire") ? "bin/mylite-wire" : "target/release/mylite-wire")),
-      [resolve(tmp, "private"), version],
-      { stdio: ["ignore", "pipe", "inherit"] },
+      [resolve(tmp, "private"), version, "--password-stdin"],
+      { stdio: ["pipe", "pipe", "inherit"] },
     );
+    const password = randomBytes(24).toString("hex");
+    child.stdin.end(password + "\n");
     const exit = once(child, "exit");
     try {
       const socketPath = await Promise.race([
@@ -118,7 +121,7 @@ for (const release of ["8.4.10", "9.7.4", "26.7.0", "26.10.0"]) {
           throw Error("Wire server exited");
         }),
       ]);
-      const c = await mysql.createConnection({ socketPath, user: "root" });
+      const c = await mysql.createConnection({ socketPath, user: "root", password });
       try {
         out.unixReadsPerSecond = await workload(c);
       } finally {

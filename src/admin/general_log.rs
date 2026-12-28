@@ -19,6 +19,11 @@ pub(super) struct GeneralLog {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Database {
+    // Only the launcher may enable SQL text. SET GLOBAL controls capture alone.
+    pub fn configure_log_query_text(&self, enabled: bool) {
+        self.server.state.borrow_mut().log_query_text = enabled;
+    }
+
     pub(crate) fn clear_general_log(&self) -> Result<()> {
         require(
             self.server.permits("DROP", "mysql", "general_log"),
@@ -39,6 +44,11 @@ impl Database {
             return;
         }
         let server_id = state.vars.get("server_id").cloned().unwrap_or(Num(1));
+        let argument = if state.log_query_text {
+            Self::general_log_argument(sql)
+        } else {
+            "[redacted]"
+        };
         let log = &mut state.general_log;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -62,7 +72,7 @@ impl Database {
             Num(self.session_id.into()),
             server_id,
             Text(command.into()),
-            Text(Self::general_log_argument(sql).into()),
+            Text(argument.into()),
         ]);
     }
 
@@ -77,7 +87,12 @@ impl Database {
             "PASSWORD",
             "AUTHENTICATION_STRING",
             "SECRET",
-            "ACCESS_TOKEN",
+            "TOKEN",
+            "API_KEY",
+            "APIKEY",
+            "AUTHORIZATION",
+            "BEARER ",
+            "://",
             "PRIVATE KEY",
         ]
         .iter()

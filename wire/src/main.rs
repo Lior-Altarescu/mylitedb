@@ -141,29 +141,24 @@ impl Client {
                 }
                 self.db.set_connect_attrs(input.connection_attributes()?);
             }
-            let tcp = cluster.0[self.node].port != 0;
-            if tcp {
-                const CLIENT_PLUGIN_AUTH: u64 = 1 << 19;
-                self.legacy_auth = flags & CLIENT_PLUGIN_AUTH == 0;
-                if self.legacy_auth {
-                    // Protocol 4.1 clients cannot negotiate an auth switch.
-                    self.db.login_legacy(name, &self.salt, password)?;
-                } else {
-                    if size == 20 || self.db.uses_native_password(name) {
-                        return Ok(self.switch_auth(name, schema, charset));
-                    }
-                    if size != 0 && password != [0] && self.db.encrypted_transport() {
-                        return Ok(self.request_full_auth(name, schema, charset));
-                    }
-                    self.db.login(name, &self.salt, password)?;
+            const CLIENT_PLUGIN_AUTH: u64 = 1 << 19;
+            self.legacy_auth = flags & CLIENT_PLUGIN_AUTH == 0;
+            if self.legacy_auth {
+                // Protocol 4.1 clients cannot negotiate an auth switch.
+                self.db.login_legacy(name, &self.salt, password)?;
+            } else {
+                if size == 20 || self.db.uses_native_password(name) {
+                    return Ok(self.switch_auth(name, schema, charset));
                 }
-            } else if !password.is_empty() && password != [0] {
-                return Err("1045 28000 Test socket accepts no password".into());
+                if size != 0 && password != [0] && self.db.encrypted_transport() {
+                    return Ok(self.request_full_auth(name, schema, charset));
+                }
+                self.db.login(name, &self.salt, password)?;
             }
             self.use_schema(schema)?;
             self.ready = true;
             let mut packets = vec![];
-            if tcp && !self.legacy_auth && size > 0 && password != [0] {
+            if !self.legacy_auth && size > 0 && password != [0] {
                 packets.push(vec![1, 3])
             }
             packets.push(ok(0, 0, self.status()));
@@ -281,7 +276,7 @@ impl Client {
                 }
                 return Ok(vec![terminator(self.status(), 0, self.deprecate_eof)]);
             }
-            17 if cluster.0[self.node].port != 0 => {
+            17 => {
                 let name = input.string0()?;
                 let size = input.number(1)? as usize;
                 let password = input.take(size)?;
@@ -888,6 +883,11 @@ fn add_nodes(
     tx: &mpsc::SyncSender<Request>,
 ) -> io::Result<Value> {
     let tls_config = tls::load(&config["tls"])?;
+    if std::env::var_os("MYLITEDB_REQUIRE_TLS").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && (tls_config.is_none() || config["tls"]["required"] == false)
+    {
+        return Err(io::Error::other("MYLITEDB_REQUIRE_TLS=1 requires mandatory TLS"));
+    }
     let start = cluster.0.len();
     let standalone = config["standalone"] == true;
     let get = |key: &str| {
@@ -911,6 +911,11 @@ fn add_nodes(
         return Err(io::Error::other("Invalid server settings"));
     }
     let mut seed = Database::for_version(get("version")?).map_err(io::Error::other)?;
+    if let Some(value) = config.get("logQueryText") {
+        seed.configure_log_query_text(
+            value.as_bool().ok_or_else(|| io::Error::other("Invalid logQueryText"))?,
+        );
+    }
     if let Some(value) = config.get("generalLog") {
         seed.configure_general_log(
             value.as_bool().ok_or_else(|| io::Error::other("Invalid generalLog"))?,
@@ -1087,7 +1092,7 @@ fn add_nodes(
     }
     let primary = storage.map(|s| s.install(cluster, dual)).transpose()?;
     Ok(
-        json!({"wireVersion":env!("CARGO_PKG_VERSION"),"primary":primary,"ports":ports, "index":start, "standalone":standalone, "tls":tls_config.is_some(),"persistedGlobals":persisted,"tableStorage":durable}),
+        json!({"privateLogs":true,"wireVersion":env!("CARGO_PKG_VERSION"),"primary":primary,"ports":ports, "index":start, "standalone":standalone, "tls":tls_config.is_some(),"persistedGlobals":persisted,"tableStorage":durable}),
     )
 }
 
@@ -1095,7 +1100,7 @@ fn main() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
     let first = args
         .next()
-        .ok_or_else(|| io::Error::other("usage: mylite-wire --tcp | NEW_DIRECTORY [profile]"))?;
+        .ok_or_else(|| io::Error::other("usage: mylite-wire --tcp | NEW_DIRECTORY profile --password-stdin"))?;
     let (tx, rx) = mpsc::sync_channel(64);
     let mut cluster = Cluster(vec![], None);
     if first == "--tcp" {
@@ -1136,6 +1141,17 @@ fn main() -> io::Result<()> {
             let path = std::path::PathBuf::from(first);
             let mut root = Database::for_version(&args.next().unwrap_or("26.10".into()))
                 .map_err(io::Error::other)?;
+            if args.next().as_deref() != Some("--password-stdin") || args.next().is_some() {
+                return Err(io::Error::other("expected NEW_DIRECTORY profile --password-stdin"));
+            }
+            // Read one bounded line. Never put the password in argv or stdout.
+            let mut line = String::new();
+            io::stdin().lock().take(1026).read_line(&mut line)?;
+            let password = line.trim_end_matches(['\r', '\n']);
+            if password.is_empty() || password.len() > 1024 || password.contains('\0') {
+                return Err(io::Error::other("expected a nonempty socket password on stdin"));
+            }
+            root.configure_server("root", password, 0, 1);
             let release = root.release_name();
             std::fs::DirBuilder::new().mode(0o700).create(&path)?;
             let socket = path.join("mysql.sock");

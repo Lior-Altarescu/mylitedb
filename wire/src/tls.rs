@@ -46,7 +46,10 @@ pub fn load(options: &Value) -> io::Result<Option<Config>> {
         .map_err(|_| invalid())?;
     Ok(Some(Config {
         server: Arc::new(server),
-        required: options["required"] == true,
+        required: match options.get("required") {
+            None => true,
+            Some(value) => value.as_bool().ok_or_else(invalid)?,
+        },
     }))
 }
 

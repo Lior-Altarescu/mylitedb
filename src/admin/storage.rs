@@ -44,11 +44,28 @@ fn valid(key: &str, value: &str) -> bool {
 
 impl Store {
     pub(crate) fn open(path: &str, name: &str) -> io::Result<Self> {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_dir() {
+            return Err(io::Error::other("Expected a private storage directory, not a symlink"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(io::Error::other("Storage directory must be private (chmod 700)"));
+            }
+        }
         let dir = fs::canonicalize(path)?;
+        let lock_path = dir.join(format!(".mylitedb-{name}.lock"));
+        match fs::symlink_metadata(&lock_path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Ok(meta) if meta.is_file() => (),
+            _ => return Err(io::Error::other("Invalid storage lock file")),
+        }
         let lock = private_file()
             .create(true)
             .truncate(false)
-            .open(dir.join(format!(".mylitedb-{name}.lock")))?;
+            .open(lock_path)?;
         lock.try_lock()
             .map_err(|_| io::Error::other(format!("Cannot lock {name} directory")))?;
         Ok(Store { dir, _lock: lock })

@@ -67,17 +67,23 @@ npm run build:server
 Start the local build from this directory. Give it a new directory under a trusted parent. On Linux keep the full socket path under 108 bytes. It creates that directory with mode 0700 and prints the socket path.
 
 ```sh
-./target/release/mylite-wire "$PWD/test-socket" 26.10
+umask 077
+secret_dir=$(mktemp -d)
+openssl rand -hex 24 > "$secret_dir/password"
+printf 'Private credential directory %s\n' "$secret_dir"
+./target/release/mylite-wire "$PWD/test-socket" 26.10 --password-stdin < "$secret_dir/password"
 ```
 
-With mysql2 installed, use a second terminal in the same directory.
+In a second terminal, export `SECRET_DIR` with the printed directory path. Run this example in the same working directory with mysql2 installed. The server reads one nonempty password line (up to 1,024 bytes) from standard input. Keep the password out of arguments and logs.
 
 ```js
 import mysql from 'mysql2/promise';
+import { readFile } from 'node:fs/promises';
 const connection = await mysql.createConnection({
   socketPath: process.cwd() + '/test-socket/mysql.sock',
   database: 'ddl_test',
-  user: 'test',
+  user: 'root',
+  password: (await readFile(process.env.SECRET_DIR + '/password', 'utf8')).trimEnd(),
   charset: 'utf8mb4',
   flags: '-IGNORE_SPACE',
 });
@@ -96,9 +102,11 @@ Stop the process with Ctrl+C. This discards its database. Remove the leftover so
 ```sh
 rm test-socket/mysql.sock
 rmdir test-socket
+rm "$secret_dir/password"
+rmdir "$secret_dir"
 ```
 
-Use only with trusted local tests. The Unix directory permissions control access. The server accepts passwordless connections and does not verify usernames. TCP uses the separate authenticated mode below. Keep the Unix socket private. Each connection has its own prepared statements and transaction. The current source build accepts classic protocol requests up to 64 MiB, including continued packets. It supports zlib compression, read-only prepared cursors and streamed UTF-8 parameters. Cursor results are materialized in memory. Complete type metadata, arbitrary binary parameters and general ORM compatibility remain open.
+Use only with trusted local tests. The Unix directory permissions control access. Socket connections use the same account authentication as TCP. The initial user is `root`. The server refuses startup without a password. Keep the Unix socket private. Each connection has its own prepared statements and transaction. The current source build accepts classic protocol requests up to 64 MiB, including continued packets. It supports zlib compression, read-only prepared cursors and streamed UTF-8 parameters. Cursor results are materialized in memory. Complete type metadata, arbitrary binary parameters and general ORM compatibility remain open.
 
 ## TCP test servers
 
@@ -198,14 +206,14 @@ Per-query `attributes` in mysql2 have a separate purpose. The transport accepts 
 
 ### TLS for local tests
 
-Pass paths to a PEM certificate chain and matching private key. The default listener is plaintext. With TLS configured, `required: true` rejects plaintext with error 3159. With `required: false` either transport is allowed. Use a test certificate with a subject alternative name for 127.0.0.1 and keep the key private.
+Pass paths to a PEM certificate chain and matching private key. Without certificates the server listens on loopback in plaintext. Set `MYLITEDB_REQUIRE_TLS=1` in your test environment to reject launches without mandatory TLS. Supplying `tls` requires encryption by default and rejects plaintext with error 3159. Explicit `required: false` permits both transports for compatibility tests and leaves the helper connections plaintext unless you pass `ssl`. Use a test certificate with a subject alternative name for 127.0.0.1 and keep the key private.
 
 ```js
 import { readFile } from "node:fs/promises";
 import { MyLiteDBServer } from "mylitedb/server";
 
 const server = await MyLiteDBServer.start({
-  tls: { cert: "server.pem", key: "server-key.pem", required: true },
+  tls: { cert: "server.pem", key: "server-key.pem", serverCa: "ca.pem" },
 });
 try {
   const ssl = { ca: await readFile("ca.pem"), rejectUnauthorized: true, verifyIdentity: true };
@@ -220,7 +228,7 @@ try {
 }
 ```
 
-Pass the same `ssl` option to pools and application clients. The convenience `server.query()` uses plaintext. Use the explicitly configured client when TLS is required. Account-level `REQUIRE SSL` and `REQUIRE NONE` control individual users. TCP supports the SHA-2 plugin's full password exchange inside TLS and its fast response on plaintext connections. For accounts created with `REQUIRE X509`, set the server's `tls.ca` to a PEM file containing the trusted client CA certificates. Supply the client certificate and private key as `ssl.cert` and `ssl.key` buffers alongside the server trust settings above. Accounts without that policy may omit the client certificate. The server rejects any presented certificate that fails validation.
+When TLS is mandatory, `connectionOptions`, `server.query()`, `connect()` and `createPool()` use certificate and identity verification. Set `tls.serverCa` to the issuer of the server certificate. The default trust source is `tls.ca` if supplied, otherwise `tls.cert` for a self-signed test certificate. An explicit mysql2 `ssl` option replaces the helper settings. Keep verification enabled. Account-level `REQUIRE SSL` and `REQUIRE NONE` control individual users. TCP supports the SHA-2 plugin's full password exchange inside TLS and its fast response on plaintext connections. For accounts created with `REQUIRE X509`, set the server's `tls.ca` to a PEM file containing the trusted client CA certificates. Supply the client certificate and private key as `ssl.cert` and `ssl.key` buffers alongside the server trust settings above. Accounts without that policy may omit the client certificate. The server rejects any presented certificate that fails validation.
 
 Use `REQUIRE SUBJECT '/CN=client' AND ISSUER '/CN=test-ca'` to restrict certificate names. Use `REQUIRE CIPHER 'TLS_AES_256_GCM_SHA384'` to restrict the negotiated cipher. Each restriction requires a trusted client certificate, including a cipher restriction on its own. Names use OpenSSL slash notation in certificate order. Common single-valued attributes with printable ASCII values are supported. Unsupported attributes, encodings and names containing backslashes fail the name check. Unencrypted RSA key exchange and custom authentication plugins remain open.
 
@@ -254,6 +262,23 @@ try {
 ```
 
 Use a trusted local directory separate from any MySQL data directory. The native server locks it and atomically replaces its own JSON file (up to 1 MiB). A failed write returns an error and leaves the previous values in place. Invalid records prevent startup. This option covers settings only. Clusters with replicas use in-memory settings only.
+
+### Private storage and backups
+
+Use dedicated directories under a trusted parent for `dataDir`, `clusterDir` and `persistedGlobalsDir`. On Unix the server rejects group or other access and creates files with mode 0600. Create each directory with `mkdir -m 700`. Check ownership before changing permissions on an existing directory. Use a private Windows ACL on Windows. Point directly to the directory, without a symlink.
+
+Snapshots contain readable data. Stop the server before copying a store. For an encrypted backup with Bash, tar and GnuPG, set `data_dir` to the private directory and run this from outside it. GnuPG prompts for a passphrase. Store that passphrase separately.
+
+```bash
+set -eo pipefail
+umask 077
+backup=$(mktemp -d)
+tar -C "${data_dir:?}" -cf - . | gpg --symmetric --output "$backup/store.tar.gpg"
+gpg --decrypt "$backup/store.tar.gpg" | tar -tf - >/dev/null
+printf 'Verified archive %s/store.tar.gpg\n' "$backup"
+```
+
+Restore a trusted backup to a fresh directory with mode 0700. Keep the original until you have reopened and checked the restored data. Use an encrypted volume for live snapshots when confidentiality at rest is required.
 
 ### Base tables across processes
 
@@ -1530,7 +1555,7 @@ Use `SHOW INDEX` or `information_schema.STATISTICS` to inspect each key part. Th
 
 ### General query log
 
-Start a TCP server or cluster with `{ generalLog: true }` to capture SQL received by each node. Logging is off by default. An administrator can also enable it at runtime.
+Logging is off by default. Start a server or cluster with `{ generalLog: true }` to record command metadata with `[redacted]` in the argument field. To include statement text for synthetic fixtures, explicitly pass `{ generalLog: true, logQueryText: true }`. Only the launcher can permit SQL text. An administrator can switch capture on and off at runtime.
 
 ```sql
 SET GLOBAL log_output = 'TABLE';
@@ -1559,7 +1584,7 @@ Clearing the log leaves the capture setting unchanged. While logging is enabled,
 
 Each node keeps the last 1,024 commands in memory, including failed statements. Stopping capture retains the rows. Restarting clears them. Output modes are `TABLE` and `NONE`. File logging is unavailable. Reading the table requires `SELECT` access to it.
 
-Text queries retain hints and literal values. Binary-protocol `Prepare` and `Execute` entries show the template with placeholders. The log replaces recognized credential statements with `[redacted]` and SQL over 16 KiB with `[statement too large]`. Use synthetic data only. SQL literals and comments can contain sensitive information.
+With `logQueryText: true`, text queries retain hints and literal values. Binary-protocol `Prepare` and `Execute` entries show the template with placeholders. The log replaces recognized credential statements with `[redacted]` and SQL over 16 KiB with `[statement too large]`. Use synthetic data only. SQL literals and comments can contain sensitive information.
 
 ## Server administration for tests
 

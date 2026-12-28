@@ -223,6 +223,7 @@ struct QueryWait {
 struct State {
     general_log: general_log::GeneralLog,
     startup_general_log: bool,
+    log_query_text: bool,
     native_password: bool,
     failed_logins: BTreeMap<Account, lockout::Failures>,
     usage: BTreeMap<Account, quotas::Usage>,
@@ -306,6 +307,7 @@ impl Server {
         Self {
             state: Rc::new(RefCell::new(State {
                 startup_general_log: s.startup_general_log,
+                log_query_text: s.log_query_text,
                 native_password: s.native_password,
                 group: s.group.clone(),
                 vars: s.vars.clone(),

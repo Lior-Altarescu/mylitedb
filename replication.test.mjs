@@ -471,7 +471,7 @@ test("group plugin changes are atomic and settings outlive uninstall", async t=>
   const {join} = await import("node:path");
   const parent = await clusterDirectory(t);
   const dataDir = join(parent,"store");
-  await mkdir(dataDir);
+  await mkdir(dataDir, { mode: 0o700 });
   const options = {version:"8.4",executable,dataDir,persistedGlobalsDir:dataDir};
   const install = "INSTALL PLUGIN group_replication SONAME 'group_replication.so'";
   const uninstall = "UNINSTALL PLUGIN group_replication";
@@ -856,7 +856,7 @@ test("failed durable group snapshots preserve membership, history and reservatio
     const options = {version:"8.4",executable,binlog:true};
     const first = {...options,dataDir:join(parent,"first")};
     const second = {...options,dataDir:join(parent,"second")};
-    for (const config of [first,second]) await mkdir(config.dataDir);
+    for (const config of [first,second]) await mkdir(config.dataDir, { mode: 0o700 });
     async function failSnapshot(server,config,sql) {
       const before = await server.query("SHOW BINARY LOG STATUS");
       const moved = join(parent,"moved");

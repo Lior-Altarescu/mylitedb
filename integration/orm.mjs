@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,8 +27,9 @@ const prismaDDL = execFileSync(
   ],
   { encoding: "utf8" },
 );
-async function run(socketPath) {
-  const opts = { socketPath, user: "root", database: "ddl_test" };
+async function run(socketPath, password = "") {
+  const url = "mysql://root" + (password ? ":" + password : "") + "@localhost/ddl_test?socket=" + socketPath;
+  const opts = { socketPath, password, user: "root", database: "ddl_test" };
   const c = await mysql.createConnection(opts);
   const out = [];
   async function check(name, work) {
@@ -66,7 +68,7 @@ async function run(socketPath) {
     });
     const db = new DataSource({
       type: "mysql",
-      username: "root",
+      username: "root", password,
       database: "ddl_test",
       extra: { socketPath },
       entities: [t],
@@ -84,7 +86,7 @@ async function run(socketPath) {
     }
   });
   await check("sequelize", async () => {
-    const db = new Sequelize("ddl_test", "root", "", {
+    const db = new Sequelize("ddl_test", "root", password, {
       dialect: "mysql",
       dialectOptions: { socketPath },
       logging: false,
@@ -124,7 +126,7 @@ async function run(socketPath) {
   await check("prisma", async () => {
     const p = new PrismaClient({
       log: process.env.TRACE_SQL ? ["query"] : [],
-      datasourceUrl: "mysql://root@localhost/ddl_test?socket=" + socketPath,
+      datasourceUrl: url,
     });
     try {
       assert.deepEqual(await p.person.create({ data }), data);
@@ -157,7 +159,7 @@ async function run(socketPath) {
       await p.$disconnect();
     }
   });
-  const migrationDb = new Sequelize("ddl_test", "root", "", {
+  const migrationDb = new Sequelize("ddl_test", "root", password, {
     dialect: "mysql",
     dialectOptions: { socketPath },
     logging: process.env.TRACE_SQL ? console.log : false,
@@ -259,7 +261,7 @@ async function run(socketPath) {
   }
   const source = new DataSource({
     type: "mysql",
-    username: "root",
+    username: "root", password,
     database: "ddl_test",
     extra: { socketPath },
     migrations: [Ledger1730000000000],
@@ -318,7 +320,7 @@ async function run(socketPath) {
   });
   const sync = new DataSource({
     type: "mysql",
-    username: "root",
+    username: "root", password,
     database: "ddl_test",
     extra: { socketPath },
     entities: [Widget],
@@ -341,7 +343,7 @@ async function run(socketPath) {
     await c.query("DROP TABLE IF EXISTS widgets");
   }
   const prisma = new PrismaClient({
-    datasourceUrl: "mysql://root@localhost/ddl_test?socket=" + socketPath,
+    datasourceUrl: url,
   });
   try {
     await prisma.$executeRawUnsafe(prismaDDL);
@@ -370,8 +372,7 @@ async function run(socketPath) {
           timeout: 20000,
           env: {
             ...process.env,
-            DATABASE_URL:
-              "mysql://root@localhost/ddl_test?socket=" + socketPath,
+            DATABASE_URL: url,
           },
         },
       );
@@ -397,14 +398,16 @@ for (const v of ["8.4.10", "9.7.4", "26.7.0", "26.10.0"]) {
   const dir = await mkdtemp("/tmp/ml-");
   const child = spawn(
     resolve(process.argv[4]),
-    [dir + "/db", v.slice(0, v.lastIndexOf("."))],
-    { stdio: ["ignore", "pipe", "inherit"] },
+    [dir + "/db", v.slice(0, v.lastIndexOf(".")), "--password-stdin"],
+    { stdio: ["pipe", "pipe", "inherit"] },
   );
+  const password = randomBytes(24).toString("hex");
+  child.stdin.end(password + "\n");
   const done = once(child, "exit");
   try {
     const path = (await once(child.stdout, "data"))[0].toString().trim();
     const ref = await run(process.argv[2] + "/" + v + ".s");
-    const mine = await run(path);
+    const mine = await run(path, password);
     console.log(v, ref, mine);
     assert.deepEqual(mine, ref);
   } finally {

@@ -21,7 +21,7 @@ If you only need SQL, run the same Rust engine inside Node.js or a browser with 
 - **RC22** returns `mysql.general_log.argument` as a Node.js `Buffer` with `mysql2`. Use `argument.toString("utf8")` to read logged SQL.
 - **RC21** adds global `SHOW DATABASES` grants, Note 1051 for missing targets in `DROP TABLE IF EXISTS`, and `KEY` subpartitions on stored generated strings. The opt-in MySQL 8.4 native password setting now supports the legacy `mysql` Node.js driver.
 - **RC20** lets tests clear a single server’s log with `TRUNCATE TABLE mysql.general_log` while keeping the current logging setting.
-- **RC19** adds an opt-in [general query log](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#general-query-log). Start a test server with `{ generalLog: true }` to inspect SQL by connection or account through `mysql.general_log`.
+- **RC19** adds an opt-in [general query log](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#general-query-log). Start a test server with `{ generalLog: true, logQueryText: true }` to inspect synthetic SQL by connection or account through `mysql.general_log`.
 - **RC18** resolves `DATABASE()` in metadata filters on each execution, including after `USE`. Tables created with `ROW_FORMAT=DYNAMIC` can keep that setting through primary key changes. Readers can inspect permitted columns with `SHOW COLUMNS` and `SHOW FULL COLUMNS`.
 - **RC17** added index size estimates, single-table `EXPLAIN` plans, and optional legacy authentication for MySQL 8.4 test fixtures. See the [user guide](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md) for options and limitations.
 
@@ -106,6 +106,10 @@ try {
   await server.stop();
 }
 ```
+
+### Security defaults
+
+Unix socket launches now require [a password on standard input](GUIDE.md#connect-a-mysql-driver). TCP binds to loopback. Supply `tls` to require encryption and set `MYLITEDB_REQUIRE_TLS=1` to reject missing certificates. General logs hide statement text unless explicitly enabled. See the [storage and backup guide](GUIDE.md#private-storage-and-backups).
 
 ### Server options
 

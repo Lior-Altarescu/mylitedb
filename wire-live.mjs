@@ -4,21 +4,23 @@ import { once } from "node:events";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 const { default: mysql } = await import(resolve(process.argv[3]));
 for (const v of selectedReleases()) {
   const dir = await mkdtemp("/tmp/mylite-wire-");
   const server = spawn(
     resolve(process.argv[4]),
-    [dir + "/private", v.slice(0, v.lastIndexOf("."))],
-    { stdio: ["ignore", "pipe", "inherit"] },
+    [dir + "/private", v.slice(0, v.lastIndexOf(".")), "--password-stdin"],
+    { stdio: ["pipe", "pipe", "inherit"] },
   );
+  const socketPassword = randomBytes(24).toString("hex");
+  server.stdin.end(socketPassword + "\n");
   const stopped = once(server, "exit");
   const connections = [];
   let count = 0;
-  const connect = async (socketPath, database) => {
+  const connect = async (socketPath, database, password) => {
     const c = await mysql.createConnection({
-      socketPath,
+      socketPath, password,
       user: "root",
       flags: "-IGNORE_SPACE",
       database,
@@ -37,7 +39,7 @@ for (const v of selectedReleases()) {
         throw new Error("server exited");
       }),
     ]);
-    const local = await connect(socket, "ddl_test");
+    const local = await connect(socket, "ddl_test", socketPassword);
     const real = resolve(process.argv[2], v + ".s");
     ref = await connect(real);
     await ref.query("CREATE DATABASE " + schema);
@@ -104,7 +106,7 @@ for (const v of selectedReleases()) {
     await run("SELECT ? AS val, ? AS other", ["? ; '", null]);
     await run("BEGIN");
     await run("UPDATE t SET n=100 WHERE id=1");
-    const two = await connect(socket, "ddl_test"),
+    const two = await connect(socket, "ddl_test", socketPassword),
       remote = await connect(real, schema);
     await run("SELECT n FROM t WHERE id=1", undefined, two, remote);
     for (const client of [two, remote])

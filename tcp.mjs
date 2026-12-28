@@ -199,6 +199,7 @@ function attach(host, index, port, config) {
   const { user, password, database } = config;
   return new MyLiteDBServer(owner, index, {
     host: "127.0.0.1", port, user, password, database,
+    ...(config.clientSsl && { ssl: { ...config.clientSsl } }),
   }, config.nodes[0]);
 }
 
@@ -260,6 +261,8 @@ export async function launch(options, replicas) {
     throw TypeError("Expected a boolean binlog option");
   if (options.binlogAccounts !== undefined && typeof options.binlogAccounts !== "boolean")
     throw TypeError("Expected a boolean binlogAccounts option");
+  if (options.logQueryText !== undefined && typeof options.logQueryText !== "boolean")
+    throw TypeError("Expected a boolean logQueryText option");
   if (options.generalLog !== undefined && typeof options.generalLog !== "boolean")
     throw TypeError("Expected a boolean generalLog option");
   if (options.mysqlNativePassword !== undefined && typeof options.mysqlNativePassword !== "boolean")
@@ -271,10 +274,21 @@ export async function launch(options, replicas) {
   if (options.binlogAccounts && !options.binlog)
     throw TypeError("binlogAccounts requires binlog to be enabled");
   let tls;
+  let ssl;
+  const enforceTLS = process.env.MYLITEDB_REQUIRE_TLS === "1";
+  if (enforceTLS && (!options.tls || options.tls.required === false))
+    throw Error("MYLITEDB_REQUIRE_TLS=1 requires a TLS certificate and key");
   if (options.tls !== undefined) {
-    const { cert, key, ca, required = false } = options.tls ?? {};
+    const { cert, key, ca, serverCa, required = true } = options.tls ?? {};
     if (!cert || !key || (ca !== undefined && (typeof ca !== "string" || !ca)) || typeof required !== "boolean")
       throw TypeError("Expected TLS cert and key paths and an optional boolean required");
+    if (required) {
+      // Trust only PEM certificates, never copy a combined PEM's private key to clients.
+      const pem = await readFile(serverCa ?? ca ?? cert, "utf8");
+      const roots = pem.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g);
+      if (!roots) throw Error("Expected a TLS server CA certificate");
+      ssl = { ca: roots.join("\n"), rejectUnauthorized: true, verifyIdentity: true };
+    }
     tls = { cert: resolve(cert), key: resolve(key), ca: ca === undefined ? undefined : resolve(ca), required };
   }
   let clusterDir;
@@ -300,10 +314,12 @@ export async function launch(options, replicas) {
   const path = executable(options.executable);
   const config = { version, port, database, user, password, replicas, coPrimary,
     initSql, tls, dataDir, clusterDir, persistedGlobalsDir, binlog: options.binlog, binlogAccounts: options.binlogAccounts,
-    generalLog: options.generalLog,
+    generalLog: options.generalLog, logQueryText: options.logQueryText,
     mysqlNativePassword: options.mysqlNativePassword,
     ...(options.disconnectOnExpiredPassword === undefined ? {} : { disconnectOnExpiredPassword: options.disconnectOnExpiredPassword }),
     nodes: identities(options, replicas + 1), standalone: replicas === 0 };
+  // The trust roots are for mysql2 only, outside the child process protocol.
+  Object.defineProperty(config, "clientSsl", { value: ssl });
   if (replicas) return startHost(path, config);
   return serialize(async () => {
     const host = hosts.get(path);
@@ -385,11 +401,12 @@ async function startHost(path, config) {
   };
   try {
     child.stdin.write(JSON.stringify(config) + "\n");
-    const { ports, error, standalone, tls, persistedGlobals, tableStorage, primary, wireVersion } = await next();
+    const { ports, error, standalone, tls, persistedGlobals, tableStorage, primary, wireVersion, privateLogs } = await next();
     if (error) throw Error(error);
     if (wireVersion !== packageVersion) {
       throw Error(`mylite-wire version mismatch at ${path}. Expected ${packageVersion}, got ${wireVersion ?? "unversioned"}. Reinstall mylitedb or rebuild with npm run build:server.`);
     }
+    if (!privateLogs) throw Error("Wire executable lacks private logging defaults. Rebuild with npm run build:server.");
     if (config.clusterDir) {
       if (!Number.isInteger(primary) || primary < 0 || primary >= ports.length)
         throw Error("Wire executable lacks cluster storage support");
@@ -414,6 +431,7 @@ async function startHost(path, config) {
           user,
           password,
           database,
+          ...(config.clientSsl && { ssl: { ...config.clientSsl } }),
         }, config.nodes[index]),
     );
   } catch (e) {

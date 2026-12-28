@@ -83,6 +83,7 @@ pub(crate) enum Definition {
 pub(crate) struct Security {
     pub definer: Option<admin::Account>,
     pub definition: String,
+    pub database_collation: String,
     pub data_type: String,
     pub invoker: bool,
     pub deterministic: bool,
@@ -102,6 +103,7 @@ impl Security {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(" "),
+            database_collation: String::new(),
             data_type: String::new(),
             invoker: false,
             mode: None,
@@ -399,6 +401,7 @@ impl Database {
                     db == schema::DEFAULT || self.schemas.contains(db),
                     "1049 42000 Unknown database",
                 )?;
+                security.database_collation = self.schema_defaults(db).1;
                 let key = name.key(self.schema());
                 if self.routines.contains_key(&key) {
                     require(name.if_not_exists, "1304 42000 FUNCTION already exists")?;
@@ -499,6 +502,7 @@ impl Database {
                 }
             }
             Definition::Define(name, mut p) => {
+                p.security.database_collation = self.schema_defaults(self.schema()).1;
                 p.security.mode = self.mode.clone();
                 p.security
                     .definer

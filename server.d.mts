@@ -8,6 +8,8 @@ import type {
   RowDataPacket,
 } from "mysql2/promise";
 export interface NodeIdentity {
+  /** Positive 32-bit replication ID. Defaults to the node's position in the host, starting at one. */
+  serverId?: number;
   alias?: string;
   advertisedPort?: number;
 }

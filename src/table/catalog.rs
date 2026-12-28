@@ -2,6 +2,22 @@ use super::*;
 mod definition;
 
 impl Table {
+    fn create_options(&self) -> String {
+        let mut options = Vec::new();
+        if let Some(format) = self
+            .options
+            .row_format
+            .as_deref()
+            .filter(|f| *f != "DEFAULT")
+        {
+            options.push(format!("row_format={format}"));
+        }
+        if self.scheme.is_some() {
+            options.push("partitioned".into());
+        }
+        options.join(" ")
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn definition_sql(&self) -> String {
         self.render_definition(false, true)
@@ -796,6 +812,7 @@ impl Database {
                         Text("SQL".into()),
                         Text(schema::parts(name).1.into()),
                         Text("def".into()),
+                        Text(security.database_collation.clone()),
                         Text(security.data_type.clone()),
                         if self.server.principal() == *account
                             || self.server.permits("SELECT", "*", "*")
@@ -820,6 +837,7 @@ impl Database {
                     "ROUTINE_BODY",
                     "SPECIFIC_NAME",
                     "ROUTINE_CATALOG",
+                    "DATABASE_COLLATION",
                     "DATA_TYPE",
                     "ROUTINE_DEFINITION",
                 ]
@@ -902,6 +920,7 @@ impl Database {
                         Null,
                         Null,
                         Null,
+                        Null,
                     ]);
                 }
                 for (key_name, t) in self.permanent() {
@@ -945,6 +964,7 @@ impl Database {
                         })),
                         Num(t.estimated_data_length()),
                         Num(t.estimated_index_length()),
+                        Text(t.create_options()),
                     ]);
                 }
                 &[
@@ -958,6 +978,7 @@ impl Database {
                     "TABLE_COLLATION",
                     "DATA_LENGTH",
                     "INDEX_LENGTH",
+                    "CREATE_OPTIONS",
                 ]
             }
             "PARTITIONS" => {
@@ -978,6 +999,7 @@ impl Database {
                     "PARTITION_DESCRIPTION",
                     "PARTITION_ORDINAL_POSITION",
                     "SUBPARTITION_ORDINAL_POSITION",
+                    "PARTITION_COMMENT",
                 ]
             }
             "COLUMNS" => {
@@ -1082,6 +1104,7 @@ impl Database {
                             },
                             if character { Text(charset.into()) } else { Null },
                             Text(t.generation_expression(i)),
+                            Null, // No SRID constraint on supported columns.
                         ]);
                     }
                 }
@@ -1105,6 +1128,7 @@ impl Database {
                     "DATETIME_PRECISION",
                     "CHARACTER_SET_NAME",
                     "GENERATION_EXPRESSION",
+                    "SRS_ID",
                 ]
             }
             "REFERENTIAL_CONSTRAINTS" | "KEY_COLUMN_USAGE" => {

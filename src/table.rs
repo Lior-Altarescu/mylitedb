@@ -680,7 +680,7 @@ impl Table {
                     let name = opt_index_name
                         .or_else(|| columns.first().cloned())
                         .ok_or("empty spatial index")?;
-                    t.spatial(name.value, t.fields(&columns)?)?;
+                    t.spatial(name.value, t.index_fields(&columns)?)?;
                     std::rc::Rc::make_mut(t.definition.as_mut().unwrap())
                         .constraints
                         .retain(|k| {
@@ -731,14 +731,14 @@ impl Table {
                         .as_ref()
                         .or(columns.first())
                         .ok_or("empty fulltext index")?;
-                    t.install_index(name.value.clone(), t.fields(&columns)?, false, true)?;
+                    t.install_index(name.value.clone(), t.index_fields(&columns)?, false, true)?;
                     continue;
                 }
             };
             keys.push(spec);
         }
         for (name, cols, unique, primary) in keys {
-            let fields = t.fields(&cols)?;
+            let fields = t.index_fields(&cols)?;
             if primary {
                 for i in &fields {
                     t.columns[*i].required = true;
@@ -782,6 +782,22 @@ impl Table {
         t.validate_visibility()?;
         t.rules = std::rc::Rc::new(Rules::bind(&t)?);
         Ok(t)
+    }
+    pub(crate) fn index_column(scope: &Scope, expr: &Expr) -> Result<usize> {
+        col(scope, expr).map_err(|error| match expr {
+            Expr::Identifier(id) if error.starts_with("1054 ") => format!(
+                "1072 42000 Key column '{}' doesn't exist in table",
+                id.value
+            ),
+            _ => error,
+        })
+    }
+    fn index_fields(&self, names: &[Ident]) -> Result<Vec<usize>> {
+        let scope = self.scope("");
+        names
+            .iter()
+            .map(|n| Self::index_column(&scope, &Expr::Identifier(n.clone())))
+            .collect()
     }
     fn fields(&self, names: &[Ident]) -> Result<Vec<usize>> {
         let scope = self.scope("");

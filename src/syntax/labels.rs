@@ -201,7 +201,10 @@ fn expressions<'a>(sql: &'a str, tokens: &[TokenWithSpan]) -> Option<Vec<&'a str
             _ => return None,
         }
     }
-    if matches!(word(&tokens.peek()?.token).as_str(), "DISTINCT" | "ALL") {
+    while matches!(
+        word(&tokens.peek()?.token).as_str(),
+        "DISTINCT" | "ALL" | "SQL_BUFFER_RESULT"
+    ) {
         tokens.next();
     }
     let mut depth = 0usize;

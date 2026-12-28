@@ -3154,6 +3154,8 @@ impl State {
                 "Queries".into(),
                 session.map_or(self.questions, |a| a.questions).to_string(),
             ),
+            // The in-memory engine has no dirty InnoDB buffer pool pages.
+            ("Innodb_buffer_pool_pages_dirty".into(), "0".into()),
             ("Threads_connected".into(), connected.to_string()),
             ("Connections".into(), self.connections.to_string()),
             (
@@ -3267,6 +3269,12 @@ impl Database {
         );
         drop(s);
         self.set_endpoint(port, id);
+    }
+    pub fn server_id(&self) -> u32 {
+        match self.server.variable("server_id") {
+            Some(Num(id)) => id as u32,
+            _ => 1,
+        }
     }
     pub fn set_endpoint(&self, port: u16, id: usize) {
         let mut s = self.server.state.borrow_mut();

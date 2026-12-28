@@ -928,6 +928,10 @@ impl Cluster {
         ) {
             words = "STOP REPLICA".into();
         }
+        let legacy_hosts = words == "SHOW SLAVE HOSTS";
+        if legacy_hosts {
+            words = "SHOW REPLICAS".into();
+        }
         let legacy_status = words == "SHOW SLAVE STATUS";
         if legacy_status {
             words = "SHOW REPLICA STATUS".into();
@@ -1065,7 +1069,11 @@ impl Cluster {
                 return node
                     .binlog
                     .borrow()
-                    .events(&tokens[3..], node.db.release_name(), i + 1)
+                    .events(
+                        &tokens[3..],
+                        node.db.release_name(),
+                        node.db.server_id() as usize,
+                    )
                     .map(Some)
             }
             _ if purge => {
@@ -1136,21 +1144,31 @@ impl Cluster {
                 let rows: Vec<_> = self
                     .0
                     .iter()
-                    .enumerate()
-                    .filter(|(_, n)| {
+                    .filter(|n| {
                         n.channels()
                             .any(|c| c.source == Some(i) && c.connected(n, node))
                     })
-                    .map(|(j, n)| json!([j + 1, n.host, n.advertised_port, i + 1, n.uuid.clone()]))
+                    .map(|n| {
+                        json!([
+                            n.db.server_id(),
+                            n.host,
+                            n.advertised_port,
+                            node.db.server_id(),
+                            n.uuid.clone()
+                        ])
+                    })
                     .chain(
                         node.registered
                             .values()
                             .filter_map(|r| r.upgrade().map(|v| (*v).clone())),
                     )
                     .collect();
-                return Ok(Some(
-                    json!({"columns":["Server_Id","Host","Port","Source_Id","Replica_UUID"],"rows":rows}),
-                ));
+                let columns = if legacy_hosts {
+                    ["Server_Id", "Host", "Port", "Master_Id", "Slave_UUID"]
+                } else {
+                    ["Server_Id", "Host", "Port", "Source_Id", "Replica_UUID"]
+                };
+                return Ok(Some(json!({"columns":columns,"rows":rows})));
             }
             "SHOW REPLICA STATUS" => {
                 let mut rows = vec![];
@@ -1198,7 +1216,7 @@ impl Cluster {
                     rows.push(json!([
                         source.host,
                         source.advertised_port,
-                        src + 1,
+                        source.db.server_id(),
                         io,
                         sql,
                         read.name(),

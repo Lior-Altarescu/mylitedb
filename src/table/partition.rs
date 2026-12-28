@@ -206,6 +206,7 @@ pub(super) struct Scheme {
     implicit_key: bool,
     key_types: Vec<KeyType>,
     sub_key: Vec<KeyType>,
+    sub_to_days: bool,
     sub: Vec<usize>,
     parts: Vec<Part>,
 }
@@ -271,6 +272,7 @@ impl Scheme {
         } else {
             None
         };
+        let mut sub_to_days = false;
         let mut sub = vec![];
         let mut sub_key = vec![];
         let mut subcount = 0;
@@ -281,7 +283,25 @@ impl Scheme {
             if is_key {
                 p.algorithm()?;
             }
-            sub = Cursor(p.group()?).fields(t, is_key)?;
+            let mut expression = Cursor(p.group()?);
+            sub_to_days = !is_key && expression.eat("TO_DAYS");
+            sub = if sub_to_days {
+                let fields = Cursor(expression.group()?).fields(t, false)?;
+                require(
+                    expression.0.is_empty(),
+                    "unsupported subpartition expression",
+                )?;
+                require(
+                    matches!(
+                        t.columns[fields[0]].kind,
+                        DataType::Date | DataType::Datetime(_)
+                    ),
+                    "1659 HY000 invalid partition type",
+                )?;
+                fields
+            } else {
+                expression.fields(t, is_key)?
+            };
             if is_key {
                 sub_key = KeyType::parse_all(t, &sub)?;
             }
@@ -423,6 +443,7 @@ impl Scheme {
             to_days,
             year,
             implicit_key,
+            sub_to_days,
             sub,
             parts,
         })
@@ -476,7 +497,9 @@ impl Scheme {
                 .ok_or("1526 HY000 no partition for value")? as u64
         } as usize;
         let sub = if let Some(&i) = self.sub.first() {
-            let hash = if self.sub_key.is_empty() {
+            let hash = if self.sub_to_days {
+                number(&temporal::eval("TO_DAYS", &[row[i].raw()])?)?
+            } else if self.sub_key.is_empty() {
                 number(&row[i])?
             } else {
                 key_hash(row, &self.sub, &self.sub_key)?
@@ -532,6 +555,7 @@ impl Table {
                 Null,
                 Null,
                 Null,
+                Text(String::new()),
             ]);
             return;
         };
@@ -559,7 +583,11 @@ impl Table {
         let sub_expression = if s.sub.is_empty() {
             Null
         } else {
-            columns(&s.sub)
+            if s.sub_to_days {
+                Text(format!("to_days({})", column(s.sub[0])))
+            } else {
+                columns(&s.sub)
+            }
         };
         for (i, p) in s.parts.iter().enumerate() {
             for j in 0..p.subs.len().max(1) {
@@ -581,6 +609,7 @@ impl Table {
                     p.bound.description(),
                     Num(i as i64 + 1),
                     order,
+                    Text(String::new()),
                 ]);
             }
         }

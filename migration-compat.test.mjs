@@ -136,3 +136,105 @@ test("routine metadata and case fallback respect grants", () =>
       await assert.rejects(c.query("SET GLOBAL information_schema_stats_expiry=1"), {errno:1227});
     } finally { await c.end(); }
   }, options));
+
+test("SQL_BUFFER_RESULT preserves select labels, literals and quoted identifiers", () =>
+  withServer(async server => {
+    const c = await server.connect();
+    try {
+      await c.query("CREATE TABLE t1(id INT, `SQL_BUFFER_RESULT` INT)");
+      await c.query("INSERT INTO t1 VALUES(7,8),(7,9)");
+      const [rows] = await c.query("SELECT SQL_BUFFER_RESULT t.id FROM t1 t");
+      assert.deepEqual(rows, [{id:7}, {id:7}]);
+      const [distinct] = await c.execute(
+        "SELECT DISTINCT /* test */ sql_buffer_result t.id + 1 FROM t1 t WHERE id=?", [7]);
+      assert.deepEqual(distinct, [{"t.id + 1":8}]);
+      assert.deepEqual((await c.query(
+        "SELECT `SQL_BUFFER_RESULT`, 'SQL_BUFFER_RESULT' AS label FROM t1 WHERE `SQL_BUFFER_RESULT`=8"
+      ))[0], [{SQL_BUFFER_RESULT:8, label:"SQL_BUFFER_RESULT"}]);
+    } finally { await c.end(); }
+  }, options));
+
+test("schema comparison queries return creation options and routine creation collation", () =>
+  withServer(async server => {
+    const c = await server.connect();
+    try {
+      await c.query("CREATE DATABASE inspect_db CHARACTER SET latin1");
+      await c.query("USE inspect_db");
+      await c.query("CREATE TABLE parent (id INT PRIMARY KEY) ROW_FORMAT=DYNAMIC");
+      await c.query("CREATE TABLE child (id INT, CONSTRAINT fk FOREIGN KEY(id) REFERENCES parent(id))");
+      await c.query("CREATE VIEW visible AS SELECT id FROM parent");
+      await c.query("CREATE PROCEDURE inspect_rows() SELECT 1");
+      await c.query("CREATE FUNCTION inspect_value() RETURNS INT DETERMINISTIC RETURN 2");
+      await c.query("ALTER DATABASE inspect_db CHARACTER SET utf8mb4");
+      const metadata = async sql => (await c.execute("SELECT SQL_BUFFER_RESULT " + sql, ["inspect_db"]))[0];
+      const tables = await metadata("table_name,table_type,table_comment,engine,table_collation,create_options " +
+        "FROM information_schema.tables WHERE table_schema=? ORDER BY table_name");
+      assert.deepEqual(tables.map(t => [t.table_name,t.create_options]),
+        [["child",""],["parent","row_format=DYNAMIC"],["visible",null]]);
+      const routines = await metadata("routine_name,routine_type,definer,database_collation,routine_comment," +
+        "UPPER(is_deterministic),UPPER(sql_data_access),UPPER(security_type),sql_mode " +
+        "FROM information_schema.routines WHERE routine_schema=? AND routine_definition IS NOT NULL ORDER BY routine_name");
+      assert.deepEqual(routines.map(r => [r.routine_type,r.database_collation]),
+        [["PROCEDURE","latin1_swedish_ci"],["FUNCTION","latin1_swedish_ci"]]);
+      const columns = await metadata("column_name,table_name,srs_id FROM information_schema.columns WHERE table_schema=?");
+      assert.ok(columns.length >= 2 && columns.every(c => c.srs_id === null));
+      const keys = await metadata("rc.constraint_name,kcu.column_name FROM information_schema.referential_constraints rc " +
+        "JOIN information_schema.key_column_usage kcu ON kcu.constraint_name=rc.constraint_name " +
+        "WHERE rc.constraint_schema=? ORDER BY BINARY rc.constraint_name,kcu.ordinal_position");
+      assert.deepEqual(keys, [{constraint_name:"fk",column_name:"id"}]);
+    } finally { await c.end(); }
+  }, options));
+
+test("TO_DAYS hash subpartitions route dates and report metadata", () =>
+  withServer(async server => {
+    const q = sql => server.query(sql);
+    await q("CREATE TABLE calendar (d DATE) PARTITION BY RANGE (YEAR(d)) " +
+      "SUBPARTITION BY HASH(TO_DAYS(d)) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN MAXVALUE)");
+    await q("INSERT INTO calendar VALUES ('2024-01-01'),('2024-01-02'),(NULL)");
+    const parts = await q("SELECT SQL_BUFFER_RESULT subpartition_name,subpartition_method,subpartition_expression,partition_comment " +
+      "FROM information_schema.partitions WHERE table_schema=DATABASE() AND table_name='calendar' ORDER BY subpartition_ordinal_position");
+    assert.deepEqual(parts.map(p => [p.subpartition_name,p.subpartition_method,p.subpartition_expression,p.partition_comment]),
+      [["p0sp0","HASH","to_days(`d`)",""],["p0sp1","HASH","to_days(`d`)",""]]);
+    for (const n of [0,1]) {
+      const rows = await q("SELECT TO_DAYS(d) AS day_num FROM calendar PARTITION(p0sp" + n + ")");
+      assert.equal(rows.length, 2 - n);
+      for (const row of rows) assert.equal((row.day_num ?? 0) % 2, n);
+    }
+    const [table] = await q("SELECT create_options FROM information_schema.tables WHERE table_name='calendar'");
+    assert.equal(table.create_options, "partitioned");
+  }, options));
+
+test("dirty page status and missing key columns match MySQL", () =>
+  withServer(async server => {
+    const q = sql => server.query(sql);
+    assert.deepEqual(await q("SHOW GLOBAL STATUS LIKE 'innodb_buffer_pool_pages_dirty'"),
+      [{Variable_name:"Innodb_buffer_pool_pages_dirty",Value:"0"}]);
+    await q("CREATE TABLE valid(id INT)");
+    for (const sql of [
+      "CREATE TABLE invalid(id INT, KEY k(missing))",
+      "CREATE INDEX k ON valid(missing)",
+      "ALTER TABLE valid ADD UNIQUE KEY k(missing)"
+    ]) await assert.rejects(q(sql), {errno:1072,sqlState:"42000",message:"Key column 'missing' doesn't exist in table"});
+    await assert.rejects(q("SELECT missing FROM valid"), {errno:1054});
+    await q("CREATE INDEX k ON valid(id)");
+  }, options));
+
+test("custom replication IDs agree across discovery, stop and restart", async () => {
+  const nodes = [{serverId:42}, {serverId:78}];
+  await withCluster(async ({primary,replicas:[r]}) => {
+    assert.deepEqual(await primary.query("SELECT @@server_id AS id"), [{id:42}]);
+    assert.deepEqual(await r.query("SELECT @@server_id AS id"), [{id:78}]);
+    const [replica] = await primary.query("SHOW REPLICAS");
+    assert.equal(replica.Server_Id, 78);
+    assert.equal(replica.Source_Id, 42);
+    assert.equal((await primary.query("SHOW SLAVE HOSTS"))[0].Master_Id, 42);
+    await r.query("STOP SLAVE IO_THREAD");
+    assert.deepEqual(await primary.query("SHOW REPLICAS"), []);
+    await r.query("START SLAVE IO_THREAD");
+    const [status] = await r.query("SHOW REPLICA STATUS");
+    assert.equal(status.Source_Server_Id,42);
+    assert.equal(status.Replica_IO_Running,"Yes");
+    assert.equal((await primary.query("SHOW REPLICAS"))[0].Server_Id,78);
+  }, {...options,nodes});
+  await assert.rejects(withCluster(async () => {}, {...options,nodes:[{serverId:2},{serverId:2}]}), /duplicate replication serverId/);
+});

@@ -718,9 +718,11 @@ fn extended(tokens: &[Token]) -> Result<(Statement, Options)> {
             if matches!(word(&w[0]).as_str(), "FROM" | "JOIN")
                 && ident(&w[1]).is_ok_and(|n| n == "information_schema")
                 && w[2] == Token::Period
-                && word(&w[4]) == "AS"
             {
-                aliases.push(ident(&w[5])?);
+                let alias = if word(&w[4]) == "AS" { &w[5] } else { &w[4] };
+                if let Ok(name) = ident(alias) {
+                    aliases.push(name);
+                }
             }
         }
         for i in (0..cleaned.len().saturating_sub(3)).rev() {
@@ -931,6 +933,7 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
         "DEFAULT_STORAGE_ENGINE",
         "INFORMATION_SCHEMA_STATS_EXPIRY",
         "SQL_QUOTE_SHOW_CREATE",
+        "SQL_BUFFER_RESULT",
         "SQL_MODE",
         "FOREIGN_KEY_CHECKS",
         "UNIQUE_CHECKS",
@@ -1048,6 +1051,21 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
                 tokens[i] = token;
             }
         }
+    }
+    // Results are already materialized. Only consume this unquoted modifier
+    // in a SELECT option list, preserving literals, comments and identifiers.
+    if upper.contains("SQL_BUFFER_RESULT") {
+        let mut after_select = false;
+        tokens.retain(|token| {
+            let keyword = word(token);
+            if after_select && keyword == "SQL_BUFFER_RESULT" {
+                after_select = false;
+                return false;
+            }
+            after_select = keyword == "SELECT"
+                || (after_select && matches!(keyword.as_str(), "DISTINCT" | "ALL"));
+            true
+        });
     }
     let parts = statement_ranges(&tokens);
     #[cfg(not(target_arch = "wasm32"))]

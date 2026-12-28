@@ -1079,7 +1079,7 @@ impl Database {
                     let fields = i
                         .columns
                         .iter()
-                        .map(|e| col(&s, &e.expr))
+                        .map(|e| Table::index_column(&s, &e.expr))
                         .collect::<Result<_>>()?;
                     let key = name.to_ascii_lowercase();
                     if options.spatial {

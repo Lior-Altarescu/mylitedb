@@ -199,7 +199,7 @@ impl Client {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let source = if source == 0 {
-                    self.node as u64 + 1
+                    u64::from(self.db.server_id())
                 } else {
                     source
                 };
@@ -1032,12 +1032,23 @@ fn add_nodes(
             }
             db.use_schema(database).map_err(io::Error::other)?;
         }
-        db.set_endpoint(port, i + 1);
+        let server_id = match identity.get("serverId") {
+            None => (i + 1) as u32,
+            Some(value) => value
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .filter(|id| *id != 0)
+                .ok_or_else(|| io::Error::other("Invalid replication serverId"))?,
+        };
+        if !standalone && cluster.0.iter().any(|n| n.db.server_id() == server_id) {
+            return Err(io::Error::other("Duplicate replication serverId"));
+        }
+        db.set_endpoint(port, server_id as usize);
         let release = db.release_name();
         let mut node = Node::new(db, port, local, dual).map_err(io::Error::other)?;
         node.recovery_group = recovery_group;
         if config["binlog"] == true {
-            node.open_binlog((i + 1) as u32, config["binlogAccounts"] == true)
+            node.open_binlog(server_id, config["binlogAccounts"] == true)
                 .map_err(io::Error::other)?;
         }
         if let Some(alias) = alias {

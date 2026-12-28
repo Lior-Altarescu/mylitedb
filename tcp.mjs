@@ -208,8 +208,13 @@ function identities(options, count) {
   if (!Array.isArray(nodes) || nodes.length !== count)
     throw RangeError("Expected one identity per node");
   const seen = new Set(["localhost", "127.0.0.1"]);
-  return nodes.map(({ alias, advertisedPort }) => {
-    if (alias === undefined && advertisedPort === undefined) return {};
+  const ids = new Set();
+  return nodes.map(({ alias, advertisedPort, serverId }, index) => {
+    const id = serverId === undefined ? index + 1 : serverId;
+    if (!Number.isInteger(id) || id < 1 || id > 0xffffffff || ids.has(id))
+      throw RangeError("Invalid or duplicate replication serverId");
+    ids.add(id);
+    if (alias === undefined && advertisedPort === undefined) return { serverId };
     if (typeof alias !== "string" || !/^[a-z0-9][a-z0-9_.-]{0,252}$/i.test(alias) ||
         seen.has(alias.toLowerCase()))
       throw Error("Invalid or duplicate replication alias");
@@ -217,7 +222,7 @@ function identities(options, count) {
     advertisedPort ??= 3306;
     if (!Number.isInteger(advertisedPort) || advertisedPort < 1 || advertisedPort > 65535)
       throw RangeError("Invalid advertised port");
-    return { alias, advertisedPort };
+    return { alias, advertisedPort, serverId };
   });
 }
 

@@ -775,6 +775,8 @@ try {
 }
 ```
 
+To set the replication ID, pass `serverId` to `MyLiteDBServer.start` or supply it for each node in `MyLiteDBCluster.start({ nodes: [{ serverId: 41 }, { serverId: 42 }] })`. Use distinct integers from 1 through 4294967295. With a container adapter, map the numeric value of `--server-id` to `serverId`. Inspect the IDs using `SELECT @@server_id`, `SHOW REPLICAS` or `SHOW REPLICA STATUS`. Older monitoring tools can use `SHOW SLAVE HOSTS`.
+
 For a cluster, pass `nodes: [{ alias: "primary" }, { alias: "replica", advertisedPort: 3307 }]` in primary-first order. Aliases must be unique within the process. The default advertised port for an alias is 3306. Use `getHost()` and `advertisedPort` for replication identity, and `connectionOptions` for the actual loopback socket. Without an alias, use `127.0.0.1` and the mapped port. Only registered nodes can be sources. Inspect `SHOW REPLICAS` and `SHOW REPLICA STATUS` for the resulting topology.
 
 To name a replication channel, append `FOR CHANNEL 'east'` to `CHANGE REPLICATION SOURCE TO`. Use the same suffix on `START REPLICA`, `STOP REPLICA`, `SHOW REPLICA STATUS` and `RESET REPLICA`. Names are case insensitive for ASCII. The empty name selects the default channel. To replace the default channel on a preconfigured cluster replica, first run `STOP REPLICA` and `RESET REPLICA ALL`. Plain `RESET REPLICA` keeps the source and clears the delay. Neither reset removes replicated tables.
@@ -970,6 +972,8 @@ SELECT @@default_storage_engine, @@foreign_key_checks, @@sql_mode;
 ```
 
 You can combine these three session variables and `unique_checks` in any order. MyLiteDB validates the whole list before applying changes. The engine defaults to `InnoDB` and also accepts `MEMORY` and `MyISAM`. It applies to new non-temporary tables without an explicit engine. Use `SET default_storage_engine = DEFAULT` to restore InnoDB.
+
+MyLiteDB materializes query results before returning them, so `SELECT SQL_BUFFER_RESULT` needs no extra buffering. Schema tools can read `information_schema.tables.CREATE_OPTIONS` for explicit row formats and partitioning, and `information_schema.routines.DATABASE_COLLATION` for the schema collation when the routine was created. Unconstrained columns report a null `SRS_ID`. Partition comments default to empty strings. The in-memory engine reports zero for `Innodb_buffer_pool_pages_dirty` because it has no InnoDB buffer pool.
 
 Skeema can set `information_schema_stats_expiry` to zero on each connection. This variable defaults to 86400 seconds and accepts an integer from 0 to 31536000. New sessions inherit the global value. Use `SET information_schema_stats_expiry = DEFAULT` to restore the global value. You can include it in the same statement as the migration settings above. MyLiteDB computes table statistics directly without a separate expiry cache.
 

@@ -5,7 +5,7 @@ pub(super) fn accepts(n: &str, k: usize) -> bool {
     match n {
         "JSON_VALID" | "JSON_TYPE" | "JSON_UNQUOTE" | "JSON_QUOTE" | "JSON_DEPTH" => k == 1,
         "JSON_KEYS" | "JSON_LENGTH" => k == 1 || k == 2,
-        "MEMBER OF" => k == 2,
+        "MEMBER OF" | "JSON_OVERLAPS" => k == 2,
         "JSON_ARRAY" => true,
         "JSON_OBJECT" => k % 2 == 0,
         "JSON_MERGE_PATCH" | "JSON_EXTRACT" | "JSON_REMOVE" => k >= 2,
@@ -211,6 +211,41 @@ fn depth(v: &Value) -> usize {
         _ => 0,
     }
 }
+// JSON numbers compare by value. Normalize integral doubles before hashing
+// without converting large integer keys to lossy floating-point values.
+fn normalize_numbers(v: &mut Value) {
+    match v {
+        Value::Number(n) if n.is_f64() => {
+            let x = n.as_f64().unwrap();
+            if x.fract() == 0.0 && x >= i64::MIN as f64 && x < u64::MAX as f64 {
+                *n = if x < 0.0 {
+                    (x as i64).into()
+                } else {
+                    (x as u64).into()
+                };
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(normalize_numbers),
+        Value::Object(m) => m.values_mut().for_each(normalize_numbers),
+        _ => {}
+    }
+}
+
+fn overlaps(mut a: Value, mut b: Value) -> bool {
+    normalize_numbers(&mut a);
+    normalize_numbers(&mut b);
+    match (&a, &b) {
+        (Value::Array(x), Value::Array(y)) => {
+            let (small, large) = if x.len() <= y.len() { (x, y) } else { (y, x) };
+            let keys: std::collections::HashSet<_> = small.iter().collect();
+            large.iter().any(|item| keys.contains(item))
+        }
+        (Value::Array(items), other) | (other, Value::Array(items)) => items.contains(other),
+        (Value::Object(x), Value::Object(y)) => x.iter().any(|(k, v)| y.get(k) == Some(v)),
+        _ => a == b,
+    }
+}
+
 fn contains(v: &Value, c: &Value) -> bool {
     match (v, c) {
         (Value::Object(m), Value::Object(q)) => q
@@ -335,6 +370,9 @@ pub(super) fn eval(name: &str, a: &[Cell]) -> Result<Cell> {
     }
     if a.contains(&Null) {
         return Ok(Null);
+    }
+    if name == "JSON_OVERLAPS" {
+        return Ok(Num(i64::from(overlaps(v, parse(&a[1])?))));
     }
     if name == "JSON_EXTRACT" {
         let mut out = vec![];

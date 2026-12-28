@@ -489,9 +489,8 @@ impl Database {
                     ) && matches!(from.value.to_ascii_uppercase().as_str(), "FROM" | "IN"),
                     "unsupported SHOW",
                 )?;
-                Ok(self
-                    .table(&self.table_key(&ObjectName(vec![name.clone()]))?)?
-                    .show_indexes(&name.value, arrays))
+                self.table(&self.table_key(&ObjectName(vec![name.clone()]))?)?
+                    .show_indexes(&name.value, arrays, options.index_filter.as_deref(), args)
             }
             Statement::Explain {
                 analyze: false,

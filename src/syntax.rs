@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Default)]
 pub(crate) struct Options {
     pub ignore: bool,
+    pub index_filter: Option<Box<Expr>>,
     pub join_locks: Option<Box<query::JoinLocks>>,
     pub labels: Vec<(usize, String)>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -978,6 +979,7 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
         "INFORMATION_SCHEMA_STATS_EXPIRY",
         "SQL_QUOTE_SHOW_CREATE",
         "SQL_BUFFER_RESULT",
+        "SHOW",
         "IGNORE",
         "MEMBER",
         "SQL_MODE",
@@ -1152,6 +1154,22 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
                 return Ok(program::Command::Admin(t.to_vec()));
             }
             if word(&t[0]) == "SHOW" {
+                if let [kind, from, _, condition, tail @ ..] = &t[1..] {
+                    if matches!(word(kind).as_str(), "KEYS" | "INDEX" | "INDEXES")
+                        && matches!(word(from).as_str(), "FROM" | "IN")
+                        && word(condition) == "WHERE"
+                    {
+                        let (stmt, mut opts) = extended(&t[..4])?;
+                        let mut parser = Parser::new(&MySqlDialect {}).with_tokens(tail.to_vec());
+                        let filter = parser.parse_expr().map_err(|e| e.to_string())?;
+                        require(
+                            parser.peek_token().token == Token::EOF,
+                            "trailing SHOW filter tokens",
+                        )?;
+                        opts.index_filter = Some(Box::new(filter));
+                        return Ok(program::Command::Sql(stmt, opts));
+                    }
+                }
                 let catalog = match &t[1..] {
                     [k, tail @ ..] if word(k) == "COLLATION" => Some((tail, true)),
                     [k, tail @ ..] if word(k) == "CHARSET" => Some((tail, false)),

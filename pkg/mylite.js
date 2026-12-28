@@ -352,12 +352,12 @@ class Database {
 }
 module.exports.Database = Database;
 
-module.exports.__wbg_now_9e8a69027b92999d = function() {
+module.exports.__wbg_now_9a18f6e1b7f3551a = function() {
     const ret = Date.now();
     return ret;
 };
 
-module.exports.__wbg_random_c94d1213dc3e9baf = function() {
+module.exports.__wbg_random_787fc751b05e7854 = function() {
     const ret = Math.random();
     return ret;
 };

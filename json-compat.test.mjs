@@ -80,3 +80,64 @@ test("prepared membership preserves parameter order and quoted identifiers", () 
       await assert.rejects(c.query("SELECT 7 MEMBER OF '[7]'"), {errno:1064});
     } finally { await c.end(); }
   }, options));
+
+docs("JSON_OVERLAPS compares complete elements and shared key-value pairs", async q => {
+  const cases = [
+    ["[7,8]", "[8,9]", 1], ["[7,8]", '["7"]', 0],
+    ["[7,8]", "7", 1], ["7.0", "[7]", 1],
+    ["[[1,2]]", "[1,2]", 0], ["[[1,2]]", "[[1,2]]", 1],
+    ['{"a":1,"b":2}', '{"a":1,"c":3}', 1],
+    ['{"a":{"b":1}}', '{"a":{"b":1,"c":2}}', 0],
+    ['[{"a":1}]', '{"a":1}', 1], ["null", "[null]", 1],
+    ["[]", "[]", 0], ["{}", "{}", 0], ["true", "1", 0],
+  ];
+  for (const [a,b,want] of cases) {
+    const [row] = await q(`SELECT JSON_OVERLAPS('${a}','${b}') AS x, JSON_OVERLAPS('${b}','${a}') AS y`);
+    assert.deepEqual(row, {x:want, y:want});
+  }
+  assert.deepEqual(await q("SELECT id FROM docs WHERE JSON_OVERLAPS(JSON_EXTRACT(entity,'$.arr'), JSON_ARRAY(8,9))"), [{id:1}]);
+  assert.deepEqual(await q("SELECT JSON_OVERLAPS('[]',NULL) AS x"), [{x:null}]);
+  await assert.rejects(q("SELECT JSON_OVERLAPS('bad','[]')"), {errno:3141});
+});
+
+docs("SHOW KEYS filters index metadata before returning rows", async q => {
+  assert.deepEqual(await q("SHOW KEYS FROM docs WHERE Key_name='PRIMARY' AND Column_name IS NULL"), []);
+  const [primary] = await q("SHOW INDEX FROM docs WHERE Key_name='PRIMARY' AND column_name IS NOT NULL");
+  assert.equal(primary.Column_name, "id");
+  await q("CREATE INDEX by_id ON docs (id)");
+  const keys = await q("SHOW INDEXES IN docs WHERE Non_unique=1 AND Seq_in_index=1");
+  assert.deepEqual(keys.map(k => k.Key_name), ["by_id"]);
+  await assert.rejects(q("SHOW KEYS FROM docs WHERE missing=1"), {errno:1054});
+});
+
+test("UPDATE IGNORE reports matched or changed rows according to FOUND_ROWS", () =>
+  withServer(async server => {
+    await server.query("CREATE TABLE docs (id INT PRIMARY KEY)");
+    await server.query("INSERT INTO docs VALUES (1),(2)");
+    for (const [flags, expected] of [["FOUND_ROWS",1],["-FOUND_ROWS",0]]) {
+      const c = await server.connect({ flags });
+      try {
+        const [result] = await c.query("UPDATE IGNORE docs SET id=1 WHERE id=2");
+        assert.equal(result.affectedRows, expected);
+        assert.equal((await c.query("SHOW WARNINGS"))[0][0].Code, 1062);
+        assert.deepEqual((await c.query("SELECT id FROM docs ORDER BY id"))[0], [{id:1},{id:2}]);
+      } finally { await c.end(); }
+    }
+  }, options));
+
+test("prepared SHOW KEYS filters functional indexes with NULL column names", () =>
+  withServer(async server => {
+    await server.query("CREATE TABLE docs (id INT PRIMARY KEY, INDEX by_expr ((id+1)))");
+    const c = await server.connect();
+    try {
+      const sql = "SHOW KEYS FROM docs WHERE Key_name=? AND Column_name IS NULL";
+      assert.deepEqual((await c.execute(sql, ["PRIMARY"]))[0], []);
+      const [rows] = await c.execute(sql, ["by_expr"]);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].Key_name, "by_expr");
+      assert.equal(rows[0].Column_name, null);
+      assert.ok(rows[0].Expression);
+      const [result] = await c.execute("SELECT JSON_OVERLAPS(?, ?) AS matched", ["[7,8]", "[8,9]"]);
+      assert.deepEqual(result, [{matched:1}]);
+    } finally { await c.end(); }
+  }, options));

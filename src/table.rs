@@ -1587,7 +1587,7 @@ impl Table {
         if delete {
             Ok(json!({"affectedRows":changed}))
         } else {
-            Ok(json!({"affectedRows":writes.ids.len(),"changedRows":changed}))
+            Ok(json!({"affectedRows":ids.len(),"changedRows":changed}))
         }
     }
 }

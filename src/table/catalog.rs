@@ -1640,7 +1640,13 @@ impl Table {
             .collect()
     }
 
-    pub(crate) fn show_indexes(&self, table: &str, arrays: bool) -> Value {
+    pub(crate) fn show_indexes(
+        &self,
+        table: &str,
+        arrays: bool,
+        filter: Option<&Expr>,
+        args: &mut Args,
+    ) -> Result<Value> {
         let columns = [
             "Table",
             "Non_unique",
@@ -1658,6 +1664,15 @@ impl Table {
             "Visible",
             "Expression",
         ];
+        let predicate = filter
+            .map(|expr| {
+                let scope = columns
+                    .iter()
+                    .map(|c| (String::new(), c.to_string()))
+                    .collect();
+                Term::bind(expr, &scope, args)
+            })
+            .transpose()?;
         let mut rows = Vec::new();
         let mut indexes: Vec<_> = self.indexes.iter().collect();
         indexes.sort_by_key(|(name, idx)| (name.as_str() != "primary", !idx.unique));
@@ -1665,48 +1680,59 @@ impl Table {
             let label = idx.label.as_str();
             let spatial = self.spatial_keys.contains(name);
             for (i, part) in self.index_parts(name, idx).into_iter().enumerate() {
-                rows.push(record(
-                    &columns,
-                    vec![
-                        json!(table),
-                        json!(u8::from(!idx.unique)),
-                        json!(label),
-                        json!(i + 1),
-                        json!(part.column),
+                let row = vec![
+                    Text(table.into()),
+                    Num(i64::from(!idx.unique)),
+                    Text(label.into()),
+                    Num((i + 1) as i64),
+                    part.column.map_or(Null, Text),
+                    if idx.fulltext {
+                        Null
+                    } else {
+                        Text(part.collation.into())
+                    },
+                    Num(if idx.fulltext {
+                        self.rows.size()
+                    } else {
+                        idx.cardinality(i)
+                    } as i64),
+                    part.prefix.map_or(Null, |n| Num(n as i64)),
+                    Null,
+                    Text(part.nullable.into()),
+                    Text(
                         if idx.fulltext {
-                            Value::Null
-                        } else {
-                            json!(part.collation)
-                        },
-                        json!(if idx.fulltext {
-                            self.rows.size()
-                        } else {
-                            idx.cardinality(i)
-                        }),
-                        json!(part.prefix),
-                        Value::Null,
-                        json!(part.nullable),
-                        json!(if idx.fulltext {
                             "FULLTEXT"
                         } else if spatial {
                             "SPATIAL"
                         } else {
                             "BTREE"
-                        }),
-                        json!(""),
-                        json!(self
-                            .options
+                        }
+                        .into(),
+                    ),
+                    Text(String::new()),
+                    Text(
+                        self.options
                             .index_comments
                             .get(name)
-                            .map_or("", String::as_str)),
-                        json!(self.visibility(name)),
-                        json!(part.expression),
-                    ],
+                            .cloned()
+                            .unwrap_or_default(),
+                    ),
+                    Text(self.visibility(name).into()),
+                    part.expression.map_or(Null, Text),
+                ];
+                if let Some(term) = &predicate {
+                    if !term.matches(&row)? {
+                        continue;
+                    }
+                }
+                rows.push(record(
+                    &columns,
+                    row.iter().map(Cell::json).collect(),
                     arrays,
                 ));
             }
         }
-        json!({"columns":columns,"rows":rows})
+        Ok(json!({"columns":columns,"rows":rows}))
     }
     pub(super) fn key_flag(&self, i: usize) -> &'static str {
         if self

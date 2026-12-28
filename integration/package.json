@@ -3,12 +3,21 @@
   "private": true,
   "version": "1.0.0",
   "dependencies": {
-    "@prisma/client": "^6.19.0",
+    "@prisma/client": "6.19.3",
     "drizzle-orm": "^0.45.4",
     "mysql2": "^3.27.0",
-    "prisma": "^6.19.0",
+    "prisma": "6.19.3",
     "reflect-metadata": "^0.2.2",
     "sequelize": "^6.37.8",
-    "typeorm": "^0.3.31"
+    "typeorm": "^1.1.4"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "deepmerge-ts": "^8.0.0",
+      "effect": "^3.22.6"
+    },
+    "sequelize": {
+      "uuid": "^11.1.1"
+    }
   }
 }

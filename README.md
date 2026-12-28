@@ -14,16 +14,7 @@ If you only need SQL, run the same Rust engine inside Node.js or a browser with 
 >
 > MyLiteDB implements a subset of MySQL 8.4 and newer. Keep real MySQL tests for [behaviors your application depends on](#compatibility).
 
-**Testing the latest changes?** [Download a build from `main`](#contributing). The install commands below use the published npm release.
-
-- **RC24** adds `@@global.innodb_buffer_pool_size` and session control of `sql_quote_show_create` for schema comparison tools.
-- **RC23** supports migration tools that set `default_storage_engine`, `foreign_key_checks`, `unique_checks` and `sql_mode` together. Each connection keeps its own settings.
-- **RC22** returns `mysql.general_log.argument` as a Node.js `Buffer` with `mysql2`. Use `argument.toString("utf8")` to read logged SQL.
-- **RC21** adds global `SHOW DATABASES` grants, Note 1051 for missing targets in `DROP TABLE IF EXISTS`, and `KEY` subpartitions on stored generated strings. The opt-in MySQL 8.4 native password setting now supports the legacy `mysql` Node.js driver.
-- **RC20** lets tests clear a single server’s log with `TRUNCATE TABLE mysql.general_log` while keeping the current logging setting.
-- **RC19** adds an opt-in [general query log](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#general-query-log). Start a test server with `{ generalLog: true, logQueryText: true }` to inspect synthetic SQL by connection or account through `mysql.general_log`.
-- **RC18** resolves `DATABASE()` in metadata filters on each execution, including after `USE`. Tables created with `ROW_FORMAT=DYNAMIC` can keep that setting through primary key changes. Readers can inspect permitted columns with `SHOW COLUMNS` and `SHOW FULL COLUMNS`.
-- **RC17** added index size estimates, single-table `EXPLAIN` plans, and optional legacy authentication for MySQL 8.4 test fixtures. See the [user guide](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md) for options and limitations.
+**[RC24 on `main`](#contributing)** adds `@@global.innodb_buffer_pool_size` and session control of `sql_quote_show_create` for schema comparison tools.
 
 ## See it in action
 

@@ -277,7 +277,13 @@ fn table_and_log_publication_wait_for_the_same_snapshot() {
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).unwrap();
     let path = std::env::temp_dir().join(format!("mylite-atomic-{:x}", u128::from_ne_bytes(nonce)));
-    fs::create_dir(&path).unwrap();
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&path).unwrap();
     let dir = path.to_str().unwrap();
     let mut db = Database::new();
     assert!(!db.open_table_store(dir).unwrap());

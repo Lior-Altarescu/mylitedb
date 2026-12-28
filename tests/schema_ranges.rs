@@ -264,3 +264,39 @@ fn stored_time_precision_does_not_leak_to_the_caller() {
         "2024-02-29 23:59:59.999000"
     );
 }
+
+#[test]
+fn calendar_boundaries_and_fractional_month_arithmetic() {
+    let mut db = Database::new();
+    let dates = db
+        .execute(
+            "SELECT DATE_FORMAT('20240229070809','%a %b %W %M %w %j %T') AS formatted,
+                LAST_DAY('9999-12-01') AS last_date, FROM_DAYS(719528) AS epoch_day",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        dates["rows"],
+        json!([{
+            "formatted": "Thu Feb Thursday February 4 060 07:08:09",
+            "last_date": "9999-12-31",
+            "epoch_day": "1970-01-01"
+        }])
+    );
+    let intervals = db
+        .execute(
+            "SELECT TIMESTAMPADD(MONTH,-1,'2024-03-31 01:02:03.123456') AS shifted,
+                TIMESTAMPADD(YEAR,1,'2024-02-29') AS next_year,
+                TIMESTAMPADD(DAY,1,'9999-12-31') AS overflowed",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        intervals["rows"],
+        json!([{
+            "shifted": "2024-02-29 01:02:03.123456",
+            "next_year": "2025-02-28",
+            "overflowed": null
+        }])
+    );
+}

@@ -32,7 +32,7 @@ impl Kind {
 }
 
 enum Input {
-    Stamp(NaiveDateTime),
+    Stamp(PlainDateTime),
     Duration(i128),
 }
 
@@ -47,8 +47,7 @@ fn parse(raw: &str, kind: Kind, legacy: bool, as_time: bool) -> Option<Input> {
         if let Ok(dt) = datetime(text) {
             if as_time && !legacy {
                 return Some(Input::Duration(
-                    i128::from(dt.num_seconds_from_midnight()) * SECOND
-                        + i128::from(dt.nanosecond() / 1000),
+                    i128::from(seconds_of_day(dt)) * SECOND + i128::from(dt.nanosecond() / 1000),
                 ));
             }
             return Some(Input::Stamp(dt));
@@ -115,10 +114,10 @@ pub(crate) fn eval(name: &str, args: [Cell; 2], kinds: [Kind; 2]) -> Cell {
             if legacy && (kinds[0] == Kind::Date) != (kinds[1] == Kind::Date) {
                 return Null;
             }
-            i128::from((start - end).num_microseconds().unwrap())
+            (start - end).whole_microseconds()
         }
         (Input::Stamp(start), Input::Duration(delta)) if !diff => {
-            let next = start.checked_add_signed(TimeDelta::microseconds((sign * delta) as i64));
+            let next = start.checked_add(SignedDuration::microseconds((sign * delta) as i64));
             let Some(dt) = next.filter(|d| (0..=9999).contains(&d.year())) else {
                 if legacy {
                     diagnostics::expression_warning(
@@ -130,8 +129,7 @@ pub(crate) fn eval(name: &str, args: [Cell; 2], kinds: [Kind; 2]) -> Cell {
                 }
                 return Null;
             };
-            let time = i128::from(dt.num_seconds_from_midnight()) * SECOND
-                + i128::from(dt.nanosecond() / 1000);
+            let time = i128::from(seconds_of_day(dt)) * SECOND + i128::from(dt.nanosecond() / 1000);
             return Text(format!(
                 "{} {}",
                 dt.date(),

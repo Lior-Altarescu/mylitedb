@@ -8,17 +8,77 @@ mod period;
 mod week;
 mod zones;
 use super::*;
-use chrono::{Datelike, NaiveDate, NaiveDateTime, TimeDelta, Timelike};
+use time::{Date, PlainDateTime, SignedDuration};
 pub(crate) use zones::Zone;
 use Cell::*;
 const BAD: &str = "1292 22007 Incorrect datetime value";
-pub(super) fn date(t: &str) -> Result<NaiveDate> {
-    let format = if t.len() == 8 && t.bytes().all(|c| c.is_ascii_digit()) {
-        "%Y%m%d"
-    } else {
-        "%Y-%m-%d"
+fn calendar_date(year: i32, month: u32, day: u32) -> Option<Date> {
+    Date::from_calendar_date(
+        year,
+        time::Month::try_from(u8::try_from(month).ok()?).ok()?,
+        day.try_into().ok()?,
+    )
+    .ok()
+}
+
+pub(crate) fn from_micros(us: i64) -> Option<PlainDateTime> {
+    let utc = time::UtcDateTime::from_unix_timestamp_nanos(i128::from(us) * 1000).ok()?;
+    Some(utc.date().with_time(utc.time()))
+}
+
+pub(crate) fn seconds_of_day(dt: PlainDateTime) -> u32 {
+    u32::from(dt.hour()) * 3600 + u32::from(dt.minute()) * 60 + u32::from(dt.second())
+}
+
+pub(crate) fn sql_datetime(dt: PlainDateTime, precision: u32) -> String {
+    let mut text = format!(
+        "{} {:02}:{:02}:{:02}",
+        dt.date(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    );
+    if precision > 0 {
+        text.push_str(&format!(
+            ".{:0width$}",
+            dt.nanosecond() / 10u32.pow(9 - precision),
+            width = precision as usize
+        ));
+    }
+    text
+}
+
+fn display_datetime(dt: PlainDateTime) -> String {
+    let precision = match dt.nanosecond() {
+        0 => 0,
+        n if n % 1_000_000 == 0 => 3,
+        n if n % 1_000 == 0 => 6,
+        _ => 9,
     };
-    let d = NaiveDate::parse_from_str(t, format).map_err(|_| BAD)?;
+    sql_datetime(dt, precision)
+}
+
+pub(super) fn date(t: &str) -> Result<Date> {
+    let (year, month, day) = if t.len() == 8 && t.bytes().all(|c| c.is_ascii_digit()) {
+        (&t[..4], &t[4..6], &t[6..])
+    } else {
+        let (year, rest) = t.split_once('-').ok_or(BAD)?;
+        let (month, day) = rest.split_once('-').ok_or(BAD)?;
+        require(month.len() <= 2 && day.len() <= 2, BAD)?;
+        (year, month, day)
+    };
+    require(
+        [year, month, day]
+            .iter()
+            .all(|s| s.bytes().all(|c| c.is_ascii_digit())),
+        BAD,
+    )?;
+    let d = calendar_date(
+        year.parse().map_err(|_| BAD)?,
+        month.parse().map_err(|_| BAD)?,
+        day.parse().map_err(|_| BAD)?,
+    )
+    .ok_or(BAD)?;
     require((1000..=9999).contains(&d.year()), BAD)?;
     Ok(d)
 }
@@ -45,7 +105,7 @@ pub(super) fn parts(t: &str) -> Result<(i64, i64, i64, u32)> {
     )?;
     Ok((h, m, s, format!("{frac:0<9}").parse().map_err(|_| BAD)?))
 }
-pub(super) fn datetime(t: &str) -> Result<NaiveDateTime> {
+pub(super) fn datetime(t: &str) -> Result<PlainDateTime> {
     let (local, displacement) = parse_datetime(t)?;
     let local = match displacement {
         Some(delta) => ZONE.get().local(local - delta),
@@ -54,10 +114,15 @@ pub(super) fn datetime(t: &str) -> Result<NaiveDateTime> {
     require((1000..=9999).contains(&local.year()), BAD)?;
     Ok(local)
 }
-fn parse_datetime(t: &str) -> Result<(NaiveDateTime, Option<TimeDelta>)> {
+fn parse_datetime(t: &str) -> Result<(PlainDateTime, Option<SignedDuration>)> {
     if t.len() == 14 && t.bytes().all(|c| c.is_ascii_digit()) {
-        let d = NaiveDateTime::parse_from_str(t, "%Y%m%d%H%M%S").map_err(|_| BAD)?;
-        require(d.year() >= 1000, BAD)?;
+        let d = date(&t[..8])?
+            .with_hms(
+                t[8..10].parse().map_err(|_| BAD)?,
+                t[10..12].parse().map_err(|_| BAD)?,
+                t[12..].parse().map_err(|_| BAD)?,
+            )
+            .map_err(|_| BAD)?;
         return Ok((d, None));
     }
     let (d, t) = t.split_once([' ', 'T']).unwrap_or((t, "00:00:00"));
@@ -69,14 +134,17 @@ fn parse_datetime(t: &str) -> Result<(NaiveDateTime, Option<TimeDelta>)> {
             zone.len() == 6 && zone.as_bytes()[3] == b':' && zone != "-00:00",
             BAD,
         )?;
-        (time, Some(TimeDelta::minutes(offset(zone).ok_or(BAD)?)))
+        (
+            time,
+            Some(SignedDuration::minutes(offset(zone).ok_or(BAD)?)),
+        )
     } else {
         (t, None)
     };
     let (h, m, s, n) = parts(time)?;
     let local = date(d)?
-        .and_hms_nano_opt(h as u32, m as u32, s as u32, n)
-        .ok_or(BAD)?;
+        .with_hms_nano(h.try_into().map_err(|_| BAD)?, m as u8, s as u8, n)
+        .map_err(|_| BAD)?;
     Ok((local, delta))
 }
 pub(super) fn normalize(kind: &DataType, t: &str) -> Result<String> {
@@ -125,16 +193,15 @@ pub(super) fn normalize(kind: &DataType, t: &str) -> Result<String> {
         (false, Some(delta)) => ZONE.get().local(local - delta),
         (false, None) => local,
     };
-    d += TimeDelta::nanoseconds(rounding as i64);
+    d += SignedDuration::nanoseconds(rounding as i64);
     require((1000..=9999).contains(&d.year()), BAD)?;
     if timestamp {
-        require((1..=2147483647).contains(&d.and_utc().timestamp()), BAD)?;
+        require(
+            (1..=2147483647).contains(&d.assume_utc().unix_timestamp()),
+            BAD,
+        )?;
     }
-    Ok(format!(
-        "{}{}",
-        d.format("%Y-%m-%d %H:%M:%S"),
-        suffix(d.nanosecond())
-    ))
+    Ok(format!("{}{}", sql_datetime(d, 0), suffix(d.nanosecond())))
 }
 pub(super) fn arity(name: &str) -> Option<usize> {
     match name {
@@ -242,42 +309,40 @@ pub(super) fn eval(name: &str, a: &[Cell]) -> Result<Cell> {
     let Ok(dt) = datetime(t) else { return Ok(Null) };
     let d = dt.date();
     Ok(match name {
-        "DAYNAME" => Text(d.format("%A").to_string()),
-        "MONTHNAME" => Text(d.format("%B").to_string()),
+        "DAYNAME" => Text(d.weekday().to_string()),
+        "MONTHNAME" => Text(d.month().to_string()),
         "YEAR" => Num(d.year() as i64),
         "MONTH" => Num(d.month() as i64),
-        "QUARTER" => Num((d.month0() / 3 + 1) as i64),
+        "QUARTER" => Num(((d.month() as u8 - 1) / 3 + 1) as i64),
         "DAY" | "DAYOFMONTH" => Num(d.day() as i64),
         "DAYOFYEAR" => Num(d.ordinal() as i64),
         "DAYOFWEEK" => Num(d.weekday().number_from_sunday() as i64),
-        "WEEKDAY" => Num(d.weekday().num_days_from_monday() as i64),
+        "WEEKDAY" => Num(d.weekday().number_days_from_monday() as i64),
         "DATE" => Text(d.to_string()),
         "LAST_DAY" => Text(
-            d.with_day(1)
-                .and_then(|d| d.checked_add_months(chrono::Months::new(1)))
-                .and_then(|d| d.pred_opt())
-                .ok_or(BAD)?
+            d.replace_day(d.month().length(d.year()))
+                .map_err(|_| BAD)?
                 .to_string(),
         ),
         "DATEDIFF" => {
             let Text(other) = &a[1] else {
                 return Err(BAD.into());
             };
-            Num((d - datetime(other)?.date()).num_days())
+            Num((d - datetime(other)?.date()).whole_days())
         }
         _ => {
             let Num(days) = a[1] else {
                 return Err(BAD.into());
             };
-            let delta = TimeDelta::try_days(days).ok_or(BAD)?;
+            let delta = SignedDuration::seconds(days.checked_mul(86_400).ok_or(BAD)?);
             let dt = if name == "ADDDATE" {
-                dt.checked_add_signed(delta)
+                dt.checked_add(delta)
             } else {
-                dt.checked_sub_signed(delta)
+                dt.checked_sub(delta)
             }
             .ok_or(BAD)?;
             Text(if t.len() > 10 {
-                dt.to_string()
+                display_datetime(dt)
             } else {
                 dt.date().to_string()
             })
@@ -285,32 +350,35 @@ pub(super) fn eval(name: &str, a: &[Cell]) -> Result<Cell> {
     })
 }
 
-pub(super) fn valid_event_time(local: NaiveDateTime) -> bool {
+pub(super) fn valid_event_time(local: PlainDateTime) -> bool {
     matches!(ZONE.get().utc(local, false).and_then(|utc| epoch::unix(utc, 0)), Ok(Num(n)) if n > 0)
 }
 
 pub(super) fn shift_datetime(
-    dt: NaiveDateTime,
+    dt: PlainDateTime,
     n: i64,
     unit: &str,
-) -> Result<Option<NaiveDateTime>> {
+) -> Result<Option<PlainDateTime>> {
     let new = match unit {
-        "MICROSECOND" => dt.checked_add_signed(TimeDelta::microseconds(n)),
+        "MICROSECOND" => dt.checked_add(SignedDuration::microseconds(n)),
         "YEAR" | "QUARTER" | "MONTH" => {
-            let months = n
-                .unsigned_abs()
-                .checked_mul(match unit {
-                    "YEAR" => 12,
-                    "QUARTER" => 3,
-                    _ => 1,
-                })
-                .ok_or(BAD)?;
-            let m = chrono::Months::new(months.try_into().map_err(|_| BAD)?);
-            if n < 0 {
-                dt.checked_sub_months(m)
-            } else {
-                dt.checked_add_months(m)
-            }
+            let scale = match unit {
+                "YEAR" => 12,
+                "QUARTER" => 3,
+                _ => 1,
+            };
+            let index = i64::from(dt.year()) * 12 + dt.month() as i64 - 1;
+            let Some(target) = n.checked_mul(scale).and_then(|m| index.checked_add(m)) else {
+                return Ok(None);
+            };
+            let Ok(year) = i32::try_from(target.div_euclid(12)) else {
+                return Ok(None);
+            };
+            let month = time::Month::try_from((target.rem_euclid(12) + 1) as u8).unwrap();
+            // MySQL clamps the original day to the end of the target month.
+            Date::from_calendar_date(year, month, dt.day().min(month.length(year)))
+                .ok()
+                .map(|day| day.with_time(dt.time()))
         }
         _ => {
             let multiplier = match unit {
@@ -321,9 +389,9 @@ pub(super) fn shift_datetime(
                 "WEEK" => 604800,
                 _ => return Err("unsupported interval".into()),
             };
-            dt.checked_add_signed(
-                TimeDelta::try_seconds(n.checked_mul(multiplier).ok_or(BAD)?).ok_or(BAD)?,
-            )
+            dt.checked_add(SignedDuration::seconds(
+                n.checked_mul(multiplier).ok_or(BAD)?,
+            ))
         }
     };
     Ok(new)
@@ -343,11 +411,11 @@ pub(super) fn interval(value: Cell, amount: Cell, unit: &str, subtract: bool) ->
     let new = shift_datetime(dt, n, unit)?;
     Ok(match new {
         Some(d) if (1000..=9999).contains(&d.year()) => Text(if unit == "MICROSECOND" {
-            d.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
+            sql_datetime(d, 6)
         } else if matches!(t.len(), 8 | 10) && !matches!(unit, "HOUR" | "MINUTE" | "SECOND") {
             d.date().to_string()
         } else {
-            d.to_string()
+            display_datetime(d)
         }),
         _ => Null,
     })
@@ -355,7 +423,7 @@ pub(super) fn interval(value: Cell, amount: Cell, unit: &str, subtract: bool) ->
 
 // Read the host clock lazily once per top-level statement. Nested triggers and
 // multiple rows in a batch INSERT must see the same timestamp.
-thread_local! {static START:std::cell::Cell<Option<NaiveDateTime>>=const{std::cell::Cell::new(None)};}
+thread_local! {static START:std::cell::Cell<Option<PlainDateTime>>=const{std::cell::Cell::new(None)};}
 thread_local! {static TRUNCATE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
 pub(crate) fn truncate_fraction(mode: Option<&str>) -> bool {
     mode.is_some_and(|s| s.contains("TIME_TRUNCATE_FRACTIONAL"))
@@ -376,11 +444,8 @@ pub(crate) fn legacy_calendar() -> bool {
     matches!(CALENDAR.get().1, Version::V84)
 }
 
-pub(crate) fn session_midnight() -> NaiveDateTime {
-    ZONE.get()
-        .local(clock())
-        .date()
-        .and_time(chrono::NaiveTime::MIN)
+pub(crate) fn session_midnight() -> PlainDateTime {
+    ZONE.get().local(clock()).date().midnight()
 }
 
 pub(crate) fn begin_statement(
@@ -411,15 +476,16 @@ pub(crate) fn wall_millis() -> i64 {
         .as_millis() as i64;
     ms
 }
-pub(crate) fn clock() -> NaiveDateTime {
+pub(crate) fn clock() -> PlainDateTime {
     START.with(|t| {
         if let Some(d) = t.get() {
             return d;
         }
         let ms = wall_millis();
-        let d = chrono::DateTime::from_timestamp_millis(ms)
-            .unwrap_or_default()
-            .naive_utc();
+        let d = ms
+            .checked_mul(1000)
+            .and_then(from_micros)
+            .unwrap_or_else(|| from_micros(0).unwrap());
         t.set(Some(d));
         d
     })
@@ -476,7 +542,7 @@ pub(super) fn current(e: &Expr) -> Option<Result<Term>> {
 }
 pub(super) fn current_value(name: &str, p: u32) -> Cell {
     if name == "UNIX_TIMESTAMP" {
-        return Num(clock().and_utc().timestamp());
+        return Num(clock().assume_utc().unix_timestamp());
     }
     let d = if name.starts_with("UTC_") {
         clock()
@@ -486,13 +552,11 @@ pub(super) fn current_value(name: &str, p: u32) -> Cell {
     if matches!(name, "CURRENT_DATE" | "UTC_DATE" | "CURDATE") {
         return Text(d.date().to_string());
     }
-    let mut out = d
-        .format(if matches!(name, "CURRENT_TIME" | "UTC_TIME" | "CURTIME") {
-            "%H:%M:%S"
-        } else {
-            "%Y-%m-%d %H:%M:%S"
-        })
-        .to_string();
+    let mut out = if matches!(name, "CURRENT_TIME" | "UTC_TIME" | "CURTIME") {
+        format!("{:02}:{:02}:{:02}", d.hour(), d.minute(), d.second())
+    } else {
+        sql_datetime(d, 0)
+    };
     if p > 0 {
         out.push_str(&format!(
             ".{:0width$}",
@@ -547,7 +611,7 @@ pub(crate) fn display_timestamp(utc: &str) -> String {
     if let Ok(dt) = datetime(utc) {
         format!(
             "{}{}",
-            ZONE.get().local(dt).format("%Y-%m-%d %H:%M:%S"),
+            sql_datetime(ZONE.get().local(dt), 0),
             utc.get(19..).unwrap_or("")
         )
     } else {
@@ -555,7 +619,7 @@ pub(crate) fn display_timestamp(utc: &str) -> String {
     }
 }
 
-fn difference(unit: &str, start: NaiveDateTime, end: NaiveDateTime) -> Result<i64> {
+fn difference(unit: &str, start: PlainDateTime, end: PlainDateTime) -> Result<i64> {
     // Calendar units count complete anniversaries. Sub-month units use elapsed time.
     if matches!(unit, "YEAR" | "QUARTER" | "MONTH") {
         let (lo, hi, sign) = if start <= end {
@@ -563,8 +627,8 @@ fn difference(unit: &str, start: NaiveDateTime, end: NaiveDateTime) -> Result<i6
         } else {
             (end, start, -1)
         };
-        let months = i64::from(hi.year() - lo.year()) * 12 + i64::from(hi.month())
-            - i64::from(lo.month())
+        let months = i64::from(hi.year() - lo.year()) * 12 + i64::from(hi.month() as u8)
+            - i64::from(lo.month() as u8)
             - i64::from((hi.day(), hi.time()) < (lo.day(), lo.time()));
         return Ok(sign * months
             / match unit {
@@ -575,12 +639,12 @@ fn difference(unit: &str, start: NaiveDateTime, end: NaiveDateTime) -> Result<i6
     }
     let duration = end - start;
     Ok(match unit {
-        "MICROSECOND" => duration.num_microseconds().ok_or(BAD)?,
-        "SECOND" => duration.num_seconds(),
-        "MINUTE" => duration.num_minutes(),
-        "HOUR" => duration.num_hours(),
-        "DAY" => duration.num_days(),
-        "WEEK" => duration.num_weeks(),
+        "MICROSECOND" => duration.whole_microseconds().try_into().map_err(|_| BAD)?,
+        "SECOND" => duration.whole_seconds(),
+        "MINUTE" => duration.whole_minutes(),
+        "HOUR" => duration.whole_hours(),
+        "DAY" => duration.whole_days(),
+        "WEEK" => duration.whole_weeks(),
         _ => return Err("1064 42000 Unknown interval unit".into()),
     })
 }

@@ -38,8 +38,8 @@ pub(super) fn eval(name: &str, args: &[Cell]) -> Result<Cell> {
             return Ok(Null);
         }
         let year = full_year(first as u64) as i32;
-        let date = NaiveDate::from_ymd_opt(year, 1, 1)
-            .and_then(|d| d.checked_add_signed(TimeDelta::days(second - 1)))
+        let date = calendar_date(year, 1, 1)
+            .and_then(|d| d.checked_add(SignedDuration::days(second - 1)))
             .filter(|d| d.year() <= 9999);
         return Ok(date.map_or(Null, |d| Text(d.to_string())));
     }

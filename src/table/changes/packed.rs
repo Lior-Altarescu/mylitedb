@@ -1,6 +1,5 @@
 // Packed binary-log values use different layouts from prepared statement rows.
 use super::*;
-use chrono::{Datelike, Timelike};
 
 pub(super) fn decimal(out: &mut Vec<u8>, value: &str, precision: u8, scale: u8) -> Option<()> {
     // Each complete group of nine decimal digits takes four big-endian
@@ -41,7 +40,7 @@ pub(super) fn decimal(out: &mut Vec<u8>, value: &str, precision: u8, scale: u8) 
 pub(super) fn temporal(out: &mut Vec<u8>, ty: u8, p: u8, text: &str) -> Option<()> {
     let width = p.div_ceil(2) as usize;
     let fraction = |nanos: u32| (nanos / 10u32.pow(9 - 2 * width as u32)) as i64;
-    let ymd = |d: chrono::NaiveDate, months: i64| {
+    let ymd = |d: time::Date, months: i64| {
         ((d.year() as i64 * months + d.month() as i64) << 5) | d.day() as i64
     };
     match ty {
@@ -53,9 +52,15 @@ pub(super) fn temporal(out: &mut Vec<u8>, ty: u8, p: u8, text: &str) -> Option<(
             let d = temporal::datetime(text).ok()?;
             if ty == 17 {
                 // Timestamp storage is UTC, independent of the exporting session.
-                out.extend(u32::try_from(d.and_utc().timestamp()).ok()?.to_be_bytes());
+                out.extend(
+                    u32::try_from(d.assume_utc().unix_timestamp())
+                        .ok()?
+                        .to_be_bytes(),
+                );
             } else {
-                let hms = (d.hour() << 12) | (d.minute() << 6) | d.second();
+                let hms = (u32::from(d.hour()) << 12)
+                    | (u32::from(d.minute()) << 6)
+                    | u32::from(d.second());
                 let packed = (1 << 39) + (ymd(d.date(), 13) << 17) + hms as i64;
                 out.extend(&packed.to_be_bytes()[3..]);
             }

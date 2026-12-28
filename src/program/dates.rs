@@ -1,5 +1,4 @@
 use super::*;
-use chrono::Timelike;
 
 #[derive(Clone, Copy)]
 pub(crate) enum TemporalType {
@@ -78,7 +77,7 @@ impl TemporalType {
         let kind = match self {
             Self::Date => {
                 let d = temporal::datetime(text)?;
-                if d.num_seconds_from_midnight() != 0 || d.nanosecond() != 0 {
+                if temporal::seconds_of_day(d) != 0 || d.nanosecond() != 0 {
                     warnings.push((1292, diagnostics::DATE_TRUNCATION.into()));
                 }
                 return Ok(Cell::Text(d.date().to_string()));

@@ -1,6 +1,6 @@
 use super::*;
 use bigdecimal::BigDecimal;
-use chrono::{NaiveDateTime, TimeDelta};
+use time::{PlainDateTime, SignedDuration};
 
 const BAD_ORDER: &str = "3587 HY000 Window '<unnamed window>' with RANGE N PRECEDING/FOLLOWING frame requires exactly one ORDER BY expression, of numeric or temporal type";
 
@@ -191,8 +191,8 @@ impl Window {
 enum Key {
     Null,
     Number(BigDecimal),
-    Time(NaiveDateTime),
-    DateTime(NaiveDateTime),
+    Time(PlainDateTime),
+    DateTime(PlainDateTime),
 }
 
 impl Key {
@@ -205,7 +205,7 @@ impl Key {
                 // Use a common midnight to order signed TIME durations past 24h.
                 let (h, m, sec, ns) = temporal::parts(s.trim_start_matches('-'))?;
                 let delta =
-                    TimeDelta::seconds(h * 3600 + m * 60 + sec) + TimeDelta::nanoseconds(ns.into());
+                    SignedDuration::seconds(h * 3600 + m * 60 + sec) + SignedDuration::nanoseconds(ns.into());
                 let midnight = temporal::session_midnight();
                 return Ok(Self::Time(if s.starts_with('-') {
                     midnight - delta

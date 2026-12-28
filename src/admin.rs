@@ -198,13 +198,12 @@ struct Activity {
     id: u32,
     user: String,
     db: String,
-    transaction: bool,
     modified: usize,
     locked: usize,
     structures: usize,
     tables_locked: usize,
-    started: chrono::NaiveDateTime,
-    wait_started: Option<chrono::NaiveDateTime>,
+    started: Option<time::PlainDateTime>,
+    wait_started: Option<time::PlainDateTime>,
     unique_checks: bool,
     foreign_key_checks: bool,
     isolation: Option<TransactionIsolationLevel>,
@@ -382,10 +381,9 @@ impl Server {
         }
         a.id = db.session_id;
         a.db = db.schema().into();
-        a.transaction = db.transaction.is_some();
+        a.started = db.transaction.as_ref().map(|tx| tx.started);
         if let Some(tx) = &db.transaction {
             a.modified = tx.work.modified;
-            a.started = tx.started;
             a.tables_locked = tx.work.tables_locked();
             a.unique_checks = !db.unique_checks_disabled;
             a.foreign_key_checks = !db.foreign_checks_disabled;
@@ -2886,12 +2884,10 @@ impl Database {
                         .filter_map(Weak::upgrade)
                         .filter_map(|r| {
                             let a = r.borrow();
-                            if !a.transaction {
-                                return None;
-                            }
-                            let timestamp = |dt: chrono::NaiveDateTime| {
+                            let started = a.started?;
+                            let timestamp = |dt: time::PlainDateTime| {
                                 Text(temporal::display_timestamp(
-                                    &dt.format("%Y-%m-%d %H:%M:%S").to_string(),
+                                    &crate::temporal::sql_datetime(dt, 0),
                                 ))
                             };
                             let waiting = !a.waiting.is_empty();
@@ -2901,7 +2897,7 @@ impl Database {
                             Some(vec![
                                 Text(a.id.to_string()),
                                 Text(if waiting { "LOCK WAIT" } else { "RUNNING" }.into()),
-                                timestamp(a.started),
+                                timestamp(started),
                                 a.waiting.first().map_or(Null, |id| Text(format!("{}:{id}", a.id))),
                                 a.wait_started.map_or(Null, timestamp),
                                 Num((a.structures + a.modified) as i64),

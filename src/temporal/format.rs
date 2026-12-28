@@ -37,7 +37,7 @@ struct Calendar {
     year: i32,
     month: u32,
     day: u32,
-    date: NaiveDate,
+    date: Date,
 }
 
 fn read_date(input: &Cell) -> Option<(Calendar, i128)> {
@@ -58,14 +58,14 @@ fn read_date(input: &Cell) -> Option<(Calendar, i128)> {
                         d.parse::<u32>().ok()?,
                     );
                     if (year, month, day) != (0, 0, 0) && month <= 12 && day <= 31 {
-                        let start = NaiveDate::from_ymd_opt(year, month.max(1), 1)?;
+                        let start = calendar_date(year, month.max(1), 1)?;
                         let offset = i64::from(day) - 1 - if month == 0 { 31 } else { 0 };
                         return Some((
                             Calendar {
                                 year,
                                 month,
                                 day,
-                                date: start + TimeDelta::days(offset),
+                                date: start + SignedDuration::days(offset),
                             },
                             0,
                         ));
@@ -76,16 +76,16 @@ fn read_date(input: &Cell) -> Option<(Calendar, i128)> {
     }
     let mut dt = days::read(input, true)?;
     if !TRUNCATE.get() && dt.nanosecond() % 1000 >= 500 {
-        dt = dt.checked_add_signed(TimeDelta::microseconds(1))?;
+        dt = dt.checked_add(SignedDuration::microseconds(1))?;
     }
     Some((
         Calendar {
             year: dt.year(),
-            month: dt.month(),
-            day: dt.day(),
+            month: dt.month() as u32,
+            day: dt.day().into(),
             date: dt.date(),
         },
-        i128::from(dt.num_seconds_from_midnight()) * SECOND + i128::from(dt.nanosecond() / 1000),
+        i128::from(seconds_of_day(dt)) * SECOND + i128::from(dt.nanosecond() / 1000),
     ))
 }
 
@@ -111,9 +111,7 @@ fn read_clock(input: &Cell) -> Option<i128> {
                         && year > 0
                         && month <= 12
                         && day <= 31
-                        && (month == 0
-                            || day == 0
-                            || NaiveDate::from_ymd_opt(year, month, day).is_some())
+                        && (month == 0 || day == 0 || calendar_date(year, month, day).is_some())
                     {
                         diagnostics::expression_warning(4095, format!("Delimiter ':' in position {} in datetime value '{raw}' at row 1 is deprecated. Prefer the standard '-'.", y.len()));
                         return Some(0);
@@ -187,25 +185,26 @@ pub(super) fn eval(input: &Cell, pattern: &Cell, time_only: bool) -> Option<Stri
             }
             'j' => {
                 let d = calendar.as_ref()?.date;
-                let start = NaiveDate::from_ymd_opt(year, 1, 1)?;
-                write!(out, "{:03}", (d - start).num_days() + 1)
+                let start = calendar_date(year, 1, 1)?;
+                write!(out, "{:03}", (d - start).whole_days() + 1)
             }
             'a' | 'b' | 'M' | 'W' | 'w' => {
                 let d = calendar.as_ref()?.date;
-                let spec = match code {
-                    'a' => "%a",
-                    'W' => "%A",
-                    'w' => "%w",
-                    _ if month == 0 => return None,
-                    'b' => "%b",
-                    _ => "%B",
-                };
+                if month == 0 && matches!(code, 'b' | 'M') {
+                    return None;
+                }
                 let first = if day == 0 && matches!(code, 'b' | 'M') {
-                    d.succ_opt()?
+                    d.next_day()?
                 } else {
                     d
                 };
-                write!(out, "{}", first.format(spec))
+                match code {
+                    'a' => write!(out, "{:.3}", first.weekday().to_string()),
+                    'W' => write!(out, "{}", first.weekday()),
+                    'w' => write!(out, "{}", first.weekday().number_days_from_sunday()),
+                    'b' => write!(out, "{:.3}", first.month().to_string()),
+                    _ => write!(out, "{}", first.month()),
+                }
             }
             'U' | 'u' | 'V' | 'v' | 'X' | 'x' => {
                 let mode = match code {

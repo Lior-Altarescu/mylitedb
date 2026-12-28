@@ -51,40 +51,41 @@ impl Zone {
         Some(Self::Named(name, &catalog().histories[index]))
     }
 
-    pub(crate) fn local(self, utc: NaiveDateTime) -> NaiveDateTime {
+    pub(crate) fn local(self, utc: PlainDateTime) -> PlainDateTime {
         let seconds = match self {
             Self::Fixed(s) => s,
             Self::Named(_, history) => {
-                let n = history.partition_point(|&(start, _)| start <= utc.and_utc().timestamp());
+                let n = history
+                    .partition_point(|&(start, _)| start <= utc.assume_utc().unix_timestamp());
                 history[n.saturating_sub(1)].1
             }
         };
-        utc + TimeDelta::seconds(seconds)
+        utc + SignedDuration::seconds(seconds)
     }
 
     // Scan possible UTC intervals in chronological order. During a repeat
     // the first match wins. In a gap MySQL conversion functions choose the
     // transition instant and preserve subseconds. Strict storage rejects it.
-    pub(super) fn utc(self, local: NaiveDateTime, strict: bool) -> Result<NaiveDateTime> {
+    pub(super) fn utc(self, local: PlainDateTime, strict: bool) -> Result<PlainDateTime> {
         let history = match self {
-            Self::Fixed(s) => return Ok(local - TimeDelta::seconds(s)),
+            Self::Fixed(s) => return Ok(local - SignedDuration::seconds(s)),
             Self::Named(_, history) => history,
         };
-        let t = local.and_utc().timestamp();
+        let t = local.assume_utc().unix_timestamp();
         let first = history
             .partition_point(|&(start, _)| start <= t - 86400)
             .saturating_sub(1);
         for i in first..history.len() {
             let (_, delta) = history[i];
             let Some(&(end, next)) = history.get(i + 1) else {
-                return Ok(local - TimeDelta::seconds(delta));
+                return Ok(local - SignedDuration::seconds(delta));
             };
             if t < end + delta {
-                return Ok(local - TimeDelta::seconds(delta));
+                return Ok(local - SignedDuration::seconds(delta));
             }
             if t < end + next {
                 require(!strict, BAD)?;
-                return Ok(local + TimeDelta::seconds(end - t));
+                return Ok(local + SignedDuration::seconds(end - t));
             }
         }
         Err(BAD.into())

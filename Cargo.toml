@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 subtle="2"
 sqlparser = {version="0.53", features=["visitor"]}
 sha2="0.10"
-chrono = {version="0.4", default-features=false, features=["std"]}
+time = { version = "0.3.55", default-features = false, features = ["large-dates"] }
 unicode-normalization="0.1"
 bigdecimal="0.4"
 serde_json = "1"

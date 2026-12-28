@@ -45,7 +45,7 @@ impl Database {
             .unwrap_or_default()
             .as_micros() as i64;
         log.last_micros = now.max(log.last_micros + 1);
-        let Some(time) = chrono::DateTime::from_timestamp_micros(log.last_micros) else {
+        let Some(time) = crate::temporal::from_micros(log.last_micros) else {
             return;
         };
         let activity = self.server.activity.borrow();
@@ -57,7 +57,7 @@ impl Database {
             log.rows.pop_front();
         }
         log.rows.push_back(vec![
-            Text(time.format("%Y-%m-%d %H:%M:%S%.6f").to_string()),
+            Text(crate::temporal::sql_datetime(time, 6)),
             Text(format!("{user}[{user}] @ localhost [127.0.0.1]")),
             Num(self.session_id.into()),
             server_id,

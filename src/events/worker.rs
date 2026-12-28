@@ -1,5 +1,5 @@
 use super::*;
-use chrono::NaiveDateTime;
+use time::PlainDateTime;
 
 impl Event {
     pub(crate) fn same_definition(&self, previous: &Event) -> bool {
@@ -21,7 +21,7 @@ impl Database {
         temporal::begin_statement(None, None, 0, self.version);
         self.run_event_at(temporal::clock())
     }
-    fn run_event_at(&mut self, utc: NaiveDateTime) -> Option<Database> {
+    fn run_event_at(&mut self, utc: PlainDateTime) -> Option<Database> {
         let (schema, event) = self.claim_event(utc)?;
         let mut worker = self.session().ok()?;
         let result = (|| -> Result<()> {
@@ -65,7 +65,7 @@ impl Database {
 
 pub(crate) fn claim(
     events: &mut Tree<String, Event>,
-    utc: NaiveDateTime,
+    utc: PlainDateTime,
 ) -> (bool, Option<(String, Event)>) {
     let mut changed = false;
     for (key, event) in events.clone().iter() {
@@ -85,7 +85,7 @@ pub(crate) fn claim(
         changed = true;
         let mut updated = event.clone();
         if due {
-            updated.last = Some(now.format("%Y-%m-%d %H:%M:%S").to_string());
+            updated.last = Some(crate::temporal::sql_datetime(now, 0));
         }
         if finished && !event.preserve {
             events.remove_mut(key);

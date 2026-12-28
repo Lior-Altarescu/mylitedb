@@ -31,7 +31,11 @@ impl User {
             .unwrap_or_default()
             .as_micros() as u64;
         #[cfg(target_arch = "wasm32")]
-        let now = temporal::clock().and_utc().timestamp_micros().max(0) as u64;
+        let now = temporal::clock()
+            .assume_utc()
+            .unix_timestamp_nanos()
+            .div_euclid(1000)
+            .max(0) as u64;
         self.update_history(key, verifier, count as usize, days, now)
     }
 
@@ -71,9 +75,9 @@ impl State {
                 account.password_records.iter().map(move |(stamp, _)| {
                     let time = i64::try_from(*stamp)
                         .ok()
-                        .and_then(chrono::DateTime::from_timestamp_micros)
+                        .and_then(crate::temporal::from_micros)
                         .map_or(Null, |dt| {
-                            Cell::Timestamp(dt.format("%Y-%m-%d %H:%M:%S%.6f").to_string())
+                            Cell::Timestamp(crate::temporal::sql_datetime(dt, 6))
                         });
                     vec![Text(host.clone()), Text(user.clone()), time]
                 })

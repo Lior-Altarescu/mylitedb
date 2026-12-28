@@ -44,7 +44,7 @@ impl Work {
 #[derive(Clone)]
 pub(super) struct Transaction {
     pub(super) work: Work,
-    pub(super) started: chrono::NaiveDateTime,
+    pub(super) started: time::PlainDateTime,
     pub(super) isolation: TransactionIsolationLevel,
     pub(super) read_only: bool,
     pub(super) start: Snapshot,

@@ -1,4 +1,5 @@
-use chrono::{Datelike, Duration, NaiveDate};
+use super::{calendar_date, Date};
+use time::SignedDuration as Duration;
 
 fn monday_first(mode: i64) -> bool {
     mode & 1 != 0
@@ -13,30 +14,30 @@ fn first_weekday(mode: i64) -> bool {
     (mode & 4 != 0) == monday_first(mode)
 }
 
-fn start_of_week(date: NaiveDate, monday: bool) -> NaiveDate {
+fn start_of_week(date: Date, monday: bool) -> Date {
     let weekday = if monday {
-        date.weekday().num_days_from_monday()
+        date.weekday().number_days_from_monday()
     } else {
-        date.weekday().num_days_from_sunday()
+        date.weekday().number_days_from_sunday()
     };
     date - Duration::days(i64::from(weekday))
 }
 
-fn first_week_start(year: i32, mode: i64) -> NaiveDate {
+fn first_week_start(year: i32, mode: i64) -> Date {
     let monday = monday_first(mode);
-    let jan1 = NaiveDate::from_ymd_opt(year, 1, 1).expect("valid calendar year");
+    let jan1 = calendar_date(year, 1, 1).expect("valid calendar year");
     let mut start = start_of_week(jan1, monday);
     if first_weekday(mode) {
         if start < jan1 {
             start += Duration::days(7);
         }
-    } else if (jan1 - start).num_days() >= 4 {
+    } else if (jan1 - start).whole_days() >= 4 {
         start += Duration::days(7);
     }
     start
 }
 
-pub(super) fn number(date: NaiveDate, mode: i64, year_week: bool) -> i64 {
+pub(super) fn number(date: Date, mode: i64, year_week: bool) -> i64 {
     let mode = (mode & 7) | if year_week { 2 } else { 0 };
     let calendar_year = date.year();
     let this_start = first_week_start(calendar_year, mode);
@@ -54,7 +55,7 @@ pub(super) fn number(date: NaiveDate, mode: i64, year_week: bool) -> i64 {
     let week = if !uses_week_year(mode) && date < start {
         0
     } else {
-        (date - start).num_days() / 7 + 1
+        (date - start).whole_days() / 7 + 1
     };
     if year_week {
         i64::from(week_year) * 100 + week
@@ -67,8 +68,8 @@ pub(super) fn number(date: NaiveDate, mode: i64, year_week: bool) -> i64 {
 mod tests {
     use super::*;
 
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    fn date(year: i32, month: u32, day: u32) -> Date {
+        calendar_date(year, month, day).unwrap()
     }
 
     #[test]

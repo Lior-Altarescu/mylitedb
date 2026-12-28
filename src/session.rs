@@ -1740,7 +1740,7 @@ impl Database {
 
     pub(crate) fn claim_event(
         &self,
-        utc: chrono::NaiveDateTime,
+        utc: time::PlainDateTime,
     ) -> Option<(String, events::Event)> {
         let mut hub = self.shared.as_ref()?.hub.borrow_mut();
         let mut events = hub.committed.events.clone();

@@ -10,7 +10,7 @@ pub(super) fn now() -> u64 {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        temporal::clock().and_utc().timestamp().max(0) as u64
+        temporal::clock().assume_utc().unix_timestamp().max(0) as u64
     }
 }
 
@@ -65,9 +65,13 @@ impl User {
         }
         i64::try_from(self.password_changed)
             .ok()
-            .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+            .and_then(|seconds| {
+                seconds
+                    .checked_mul(1_000_000)
+                    .and_then(temporal::from_micros)
+            })
             .map_or(Null, |dt| {
-                Cell::Timestamp(dt.format("%Y-%m-%d %H:%M:%S").to_string())
+                Cell::Timestamp(crate::temporal::sql_datetime(dt, 0))
             })
     }
 

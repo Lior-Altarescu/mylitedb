@@ -1,9 +1,12 @@
 use super::*;
 
-// Year zero contributes 365 days in MySQL, even though chrono treats
-// it as a leap year in the proleptic Gregorian calendar.
-fn day_number(date: NaiveDate) -> i64 {
-    i64::from(date.num_days_from_ce()) + 365 + i64::from(date.year() == 0 && date.month() < 3)
+// Year zero contributes 365 days in MySQL, even though the Gregorian calendar treats
+// it as a leap year.
+const CE_OFFSET: i32 = 1_721_425; // Julian day immediately before 0001-01-01.
+fn day_number(date: Date) -> i64 {
+    i64::from(date.to_julian_day() - CE_OFFSET)
+        + 365
+        + i64::from(date.year() == 0 && (date.month() as u8) < 3)
 }
 
 pub(super) fn integer(value: &Cell) -> i64 {
@@ -31,7 +34,7 @@ pub(super) fn integer(value: &Cell) -> i64 {
     }
 }
 
-fn parse(text: &str, numeric: bool) -> Option<NaiveDateTime> {
+fn parse(text: &str, numeric: bool) -> Option<PlainDateTime> {
     let s = text.trim();
     let digits = s.bytes().all(|c| c.is_ascii_digit());
     let compact;
@@ -54,15 +57,15 @@ fn parse(text: &str, numeric: bool) -> Option<NaiveDateTime> {
         // not relax date storage validation for unrelated column types.
         let year = s.get(..4)?.parse::<i32>().ok()?;
         let dt = datetime(&format!("{}{}", year + 2000, &s[4..])).ok()?;
-        if year == 0 && dt.month() == 2 && dt.day() == 29 {
+        if year == 0 && dt.month() == time::Month::February && dt.day() == 29 {
             return None;
         }
-        return dt.with_year(year);
+        return dt.replace_year(year).ok();
     }
     datetime(s).ok()
 }
 
-pub(super) fn read(value: &Cell, seconds: bool) -> Option<NaiveDateTime> {
+pub(super) fn read(value: &Cell, seconds: bool) -> Option<PlainDateTime> {
     if value == &Null {
         return None;
     }
@@ -86,7 +89,7 @@ pub(super) fn to_number(value: &Cell, seconds: bool) -> Cell {
     };
     let n = day_number(dt.date());
     Num(if seconds {
-        n * 86400 + i64::from(dt.num_seconds_from_midnight())
+        n * 86400 + i64::from(seconds_of_day(dt))
     } else {
         n
     })
@@ -118,5 +121,5 @@ pub(super) fn from_number(value: &Cell) -> Cell {
         return Null;
     }
     let ordinal = (n - 365 - i64::from(n < 60)) as i32;
-    NaiveDate::from_num_days_from_ce_opt(ordinal).map_or(Null, |d| Text(d.to_string()))
+    Date::from_julian_day(ordinal + CE_OFFSET).map_or(Null, |d| Text(d.to_string()))
 }

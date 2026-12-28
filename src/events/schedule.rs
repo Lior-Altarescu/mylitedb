@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
-use chrono::{NaiveDateTime, TimeDelta};
+use time::{PlainDateTime, SignedDuration};
 
 #[derive(Clone)]
 enum Base {
@@ -191,7 +191,7 @@ impl TimeSpec {
         if !temporal::valid_event_time(dt) {
             return Err(invalid(source));
         }
-        Ok(dt.format("%Y-%m-%d %H:%M:%S").to_string())
+        Ok(crate::temporal::sql_datetime(dt, 0))
     }
 }
 impl Schedule<TimeSpec> {
@@ -229,7 +229,7 @@ fn seconds(unit: &str) -> Option<i64> {
 impl Schedule {
     // Anchor recurring invocations to STARTS. When the scheduler is resumed,
     // skip missed periods instead of replaying a backlog of writes.
-    pub(super) fn due(&self, now: NaiveDateTime, last: Option<&str>) -> Result<(bool, bool)> {
+    pub(super) fn due(&self, now: PlainDateTime, last: Option<&str>) -> Result<(bool, bool)> {
         let Self::Every {
             amount,
             unit,
@@ -251,10 +251,9 @@ impl Schedule {
         }
         let slot = if let Some(scale) = seconds(unit) {
             let period = scale * i64::from(*amount);
-            let elapsed = (now - start).num_seconds();
-            start + TimeDelta::seconds(elapsed - elapsed % period)
+            let elapsed = (now - start).whole_seconds();
+            start + SignedDuration::seconds(elapsed - elapsed % period)
         } else {
-            use chrono::Datelike;
             let months =
                 (now.year() - start.year()) * 12 + now.month() as i32 - start.month() as i32;
             let period = u64::from(*amount)

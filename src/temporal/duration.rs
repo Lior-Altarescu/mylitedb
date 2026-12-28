@@ -88,8 +88,7 @@ pub(super) fn parse_clock(raw: &str) -> Option<i128> {
     if (s.contains('-') && s.contains([' ', 'T'])) || s.len() == 14 {
         if let Ok(dt) = datetime(s) {
             return Some(
-                i128::from(dt.num_seconds_from_midnight()) * SECOND
-                    + i128::from(dt.nanosecond() / 1000),
+                i128::from(seconds_of_day(dt)) * SECOND + i128::from(dt.nanosecond() / 1000),
             );
         }
     }

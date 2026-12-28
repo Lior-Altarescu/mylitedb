@@ -383,6 +383,7 @@ impl Database {
         set: Option<Vec<Assignment>>,
         filter: Option<Expr>,
         args: &mut Args,
+        ignore: bool,
     ) -> Result<Value> {
         require(t.joins.is_empty(), "multi-table write unsupported")?;
         let (mut n, alias) = self.resolve_table(&t.relation)?;
@@ -400,12 +401,21 @@ impl Database {
         } else {
             None
         };
-        self.write_rows(prior, true, n, event, |t, ids, before, d, _| {
+        self.write_rows(prior, true, n.clone(), event, |t, ids, before, d, db| {
             let scope = view
                 .as_ref()
                 .map_or_else(|| t.scope(&alias), |v| v.scope(&alias));
             ids.view = view;
-            t.modify(&scope, set, filter, args, ids, before, d)
+            t.modify(
+                &scope,
+                set,
+                filter,
+                args,
+                ids,
+                before,
+                d,
+                ignore.then_some((db, n.as_str())),
+            )
         })
     }
     fn apply(
@@ -1147,7 +1157,14 @@ impl Database {
                 from: None,
                 returning: None,
                 or: None,
-            } => self.modify(prior, table, Some(assignments), selection, args),
+            } => self.modify(
+                prior,
+                table,
+                Some(assignments),
+                selection,
+                args,
+                options.ignore,
+            ),
             Statement::Delete(d) => {
                 let FromTable::WithFromKeyword(mut tables) = d.from else {
                     return Err("expected DELETE FROM".into());
@@ -1161,7 +1178,14 @@ impl Database {
                         && d.returning.is_none(),
                     "unsupported DELETE clause",
                 )?;
-                self.modify(prior, tables.pop().unwrap(), None, d.selection, args)
+                self.modify(
+                    prior,
+                    tables.pop().unwrap(),
+                    None,
+                    d.selection,
+                    args,
+                    options.ignore,
+                )
             }
             Statement::Query(q) => {
                 if let Some(result) = self.sleep_query(&q, args, arrays, &options.labels)? {

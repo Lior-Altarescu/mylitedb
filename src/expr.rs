@@ -633,6 +633,14 @@ impl Term {
                     extract
                 }
             }
+            Expr::BinaryOp {
+                left,
+                op: Op::Custom(name),
+                right,
+            } if name == "MEMBER OF" => Func(
+                name.clone(),
+                vec![Self::bind(left, s, args)?, Self::bind(right, s, args)?],
+            ),
             Expr::BinaryOp { left, op, right } => {
                 match (left.as_ref(), op, right.as_ref()) {
                     (date, Op::Plus | Op::Minus, Expr::Interval(i)) => {
@@ -1009,6 +1017,16 @@ impl Term {
             }
             Binary(l, op, r) => {
                 let (mut a, mut b) = collation::compare(l, r, l.eval(row)?, r.eval(row)?)?;
+                if matches!(
+                    op,
+                    Op::Plus | Op::Minus | Op::Multiply | Op::Divide | Op::MyIntegerDivide
+                ) {
+                    for v in [&mut a, &mut b] {
+                        if matches!(v, Document(_)) {
+                            *v = document::numeric_cast(v, false)?;
+                        }
+                    }
+                }
                 let textual = |v: &Cell| matches!(v, Text(_) | Collated(_));
                 let numeric =
                     |v: &Cell| matches!(v, Num(_) | Unsigned(_) | Fixed(_) | Real(_) | Wide(_));

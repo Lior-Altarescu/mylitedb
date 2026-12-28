@@ -18,7 +18,7 @@ enum Output {
     Concat(concat::GroupConcat),
     JsonAggregate(Box<document::Aggregate>),
     CountConstant { is_null: bool, distinct: bool },
-    Extremum(String, Term),
+    ExpressionAggregate(String, Term, bool),
     GroupExpression(Term, Vec<Output>),
     Aggregate(String, Option<usize>, bool),
 }
@@ -234,10 +234,12 @@ impl Output {
                     distinct,
                 });
             }
-            [FunctionArg::Unnamed(FunctionArgExpr::Expr(e))]
-                if matches!(name.as_str(), "MIN" | "MAX") && col(s, e).is_err() =>
-            {
-                return Ok(Self::Extremum(name, Term::bind(e, s, params)?));
+            [FunctionArg::Unnamed(FunctionArgExpr::Expr(e))] if col(s, e).is_err() => {
+                return Ok(Self::ExpressionAggregate(
+                    name,
+                    Term::bind(e, s, params)?,
+                    distinct,
+                ));
             }
             [FunctionArg::Unnamed(FunctionArgExpr::Expr(e))] => Some(col(s, e)?),
             _ => return Err("expected one column or COUNT(*)".into()),
@@ -254,7 +256,22 @@ impl Output {
                     .collect::<Result<Row>>()?;
                 return term.eval(&row);
             }
-            Self::Extremum(name, term) => {
+            Self::ExpressionAggregate(name, term, distinct) => {
+                if !matches!(name.as_str(), "MIN" | "MAX") {
+                    let mut values = Vec::with_capacity(rows.len());
+                    for row in rows {
+                        let mut v = term.eval(row)?;
+                        if name != "COUNT" && matches!(v, Document(_)) {
+                            v = document::numeric_cast(&v, false)?;
+                        }
+                        values.push(v);
+                    }
+                    if *distinct {
+                        values.sort_unstable();
+                        values.dedup();
+                    }
+                    return aggregate_values(name, values.iter());
+                }
                 let mut best = Null;
                 for row in rows {
                     let mut value = term.eval(row)?;
@@ -1107,7 +1124,7 @@ impl Database {
                 matches!(
                     o,
                     Output::GroupExpression(..)
-                        | Output::Extremum(..)
+                        | Output::ExpressionAggregate(..)
                         | Output::Aggregate(..)
                         | Output::CountConstant { .. }
                         | Output::Concat(_)

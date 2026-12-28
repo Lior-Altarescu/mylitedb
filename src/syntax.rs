@@ -1,11 +1,13 @@
 // sqlparser's MySQL grammar omits index prefixes, expression indexes,
 // INVISIBLE columns and ROW_FORMAT. Keep those attributes alongside the AST.
 mod labels;
+mod member;
 use super::*;
 use sqlparser::tokenizer::{Token, Tokenizer};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Default)]
 pub(crate) struct Options {
+    pub ignore: bool,
     pub join_locks: Option<Box<query::JoinLocks>>,
     pub labels: Vec<(usize, String)>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -598,6 +600,15 @@ fn extended(tokens: &[Token]) -> Result<(Statement, Options)> {
     }
     let mut opts = Options::default();
     let mut normalized = tokens.to_vec();
+    if let [verb, modifier, target, ..] = tokens {
+        if matches!(word(verb).as_str(), "UPDATE" | "DELETE")
+            && word(modifier) == "IGNORE"
+            && word(target) != "SET"
+        {
+            normalized.remove(1);
+            opts.ignore = true;
+        }
+    }
     if let Some(stmt) = crate::online::normalize(&mut normalized, &mut opts)? {
         return Ok((stmt, opts));
     }
@@ -776,7 +787,15 @@ fn extended(tokens: &[Token]) -> Result<(Statement, Options)> {
             }
         }
     }
-    let mut parsed = Parser::new(&MySqlDialect {})
+    let dialect: &dyn sqlparser::dialect::Dialect = if cleaned
+        .windows(2)
+        .any(|w| word(&w[0]) == "MEMBER" && word(&w[1]) == "OF")
+    {
+        &member::MemberDialect
+    } else {
+        &MySqlDialect {}
+    };
+    let mut parsed = Parser::new(dialect)
         .with_tokens(expand_lock_lists(cleaned))
         .parse_statements()
         .map_err(|e| format!("1064 42000 {e}"))?;
@@ -899,7 +918,32 @@ impl VisitorMut for DummyTable {
 }
 
 pub(crate) fn parse(sql: &str) -> Result<Vec<program::Command>> {
-    let mut commands = parse_commands(sql)?;
+    let mut commands = Vec::new();
+    // Remove only bare wrappers, before access checks and query planning.
+    for command in parse_commands(sql)? {
+        commands.push(match command {
+            program::Command::Sql(Statement::Query(mut q), opts) => {
+                while q.with.is_none()
+                    && q.order_by.is_none()
+                    && q.limit.is_none()
+                    && q.limit_by.is_empty()
+                    && q.offset.is_none()
+                    && q.fetch.is_none()
+                    && q.locks.is_empty()
+                    && q.for_clause.is_none()
+                    && q.settings.is_none()
+                    && q.format_clause.is_none()
+                {
+                    let SetExpr::Query(inner) = *q.body else {
+                        break;
+                    };
+                    q = inner;
+                }
+                program::Command::Sql(Statement::Query(q), opts)
+            }
+            other => other,
+        });
+    }
     labels::capture(sql, &mut commands);
     if sql
         .as_bytes()
@@ -934,6 +978,8 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
         "INFORMATION_SCHEMA_STATS_EXPIRY",
         "SQL_QUOTE_SHOW_CREATE",
         "SQL_BUFFER_RESULT",
+        "IGNORE",
+        "MEMBER",
         "SQL_MODE",
         "FOREIGN_KEY_CHECKS",
         "UNIQUE_CHECKS",

@@ -1133,6 +1133,8 @@ impl Database {
             | ReleaseSavepoint { .. }
             | SetTransaction { .. }
             | SetVariable { .. }
+            | SetNames { .. }
+            | SetNamesDefault {}
             | ShowDatabases { .. }
             | ShowVariables { .. }
             | LockTables { .. }

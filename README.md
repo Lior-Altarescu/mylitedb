@@ -14,7 +14,7 @@ If you only need SQL, run the same Rust engine inside Node.js or a browser with 
 >
 > MyLiteDB implements a subset of MySQL 8.4 and newer. Keep real MySQL tests for [behaviors your application depends on](#compatibility).
 
-**[1.1.0-rc.1 on `main`](#contributing)** supports Skeema’s `SQL_BUFFER_RESULT` queries, adds schema metadata and supports `HASH(TO_DAYS(d))` subpartitions.
+**[1.2.0-rc.1 on `main`](#contributing)** adds JSON `MEMBER OF`, numeric JSON arithmetic, aggregate expressions, parenthesized queries and single-table `UPDATE IGNORE` and `DELETE IGNORE`. Regular users can run `SET NAMES utf8mb4`.
 
 ## See it in action
 

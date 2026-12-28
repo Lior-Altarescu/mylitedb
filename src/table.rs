@@ -1470,7 +1470,10 @@ impl Table {
         writes: &mut Writes,
         before: &[program::RowProgram],
         d: &mut diagnostics::Diagnostics,
+        ignore: Option<(&Database, &str)>,
     ) -> Result<Value> {
+        d.relaxed |= ignore.is_some();
+        let check_references = ignore.filter(|(db, name)| db.has_foreign_keys_for(name));
         let delete = set.is_none();
         let mut edits = vec![];
         for a in set.unwrap_or_default() {
@@ -1495,7 +1498,7 @@ impl Table {
             }
             ids = visible;
         }
-        writes.ids.extend_from_slice(&ids);
+        writes.ids.reserve(ids.len());
         let mut changed = 0;
         for &id in &ids {
             let old = self.rows.get(&id).unwrap();
@@ -1508,9 +1511,61 @@ impl Table {
                 action.apply(&mut row, (!delete).then_some(old))?;
             }
             if !delete && row == *old {
+                writes.ids.push(id);
                 continue;
             }
+            if !delete {
+                if let Err(err) = self.normalize_row(&mut row, d) {
+                    if let Some(message) =
+                        err.strip_prefix("3819 HY000 ").filter(|_| ignore.is_some())
+                    {
+                        d.messages.push((3819, message.into()));
+                        continue;
+                    }
+                    return Err(err);
+                }
+                if let Some(view) = &writes.view {
+                    if !view.accept(&row, ignore.is_some(), d)? {
+                        continue;
+                    }
+                }
+                if let Some((_, name)) = ignore {
+                    let table = schema::parts(name).1;
+                    if let Some((_, message)) = self
+                        .conflicts(&row, table)?
+                        .into_iter()
+                        .find(|(other, _)| *other != id)
+                    {
+                        d.messages.push((1062, message));
+                        continue;
+                    }
+                }
+            }
+            // Validate a tentative row before recording changes for triggers
+            // or replication. The statement still applies cascades as usual.
+            if let Some((db, name)) = check_references {
+                let mut candidate = self.clone();
+                candidate.remove_row(id)?;
+                if !delete {
+                    candidate.store_row(id, row.clone())?;
+                }
+                let mut trial = db.clone();
+                trial.tables.insert_mut(name.into(), candidate);
+                if let Err(err) = trial.references(db, true) {
+                    if let Some(message) = err.strip_prefix("1451 23000 ") {
+                        d.messages.push((1451, message.into()));
+                        continue;
+                    }
+                    if let Some(message) = err.strip_prefix("1452 23000 ") {
+                        d.messages.push((1452, message.into()));
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+            writes.ids.push(id);
             changed += 1;
+            let old = self.rows.get(&id).unwrap();
             for idx in self.indexes.values_mut() {
                 idx.change(id, old, false)?;
             }
@@ -1519,10 +1574,6 @@ impl Table {
             if delete {
                 self.rows.remove_mut(&id);
             } else {
-                self.normalize_row(&mut row, d)?;
-                if let Some(view) = &writes.view {
-                    view.accept(&row, false, d)?;
-                }
                 self.store_row(id, row)?;
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -1534,9 +1585,9 @@ impl Table {
             }
         }
         if delete {
-            Ok(json!({"affectedRows":ids.len()}))
+            Ok(json!({"affectedRows":changed}))
         } else {
-            Ok(json!({"affectedRows":ids.len(),"changedRows":changed}))
+            Ok(json!({"affectedRows":writes.ids.len(),"changedRows":changed}))
         }
     }
 }

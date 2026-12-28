@@ -273,6 +273,17 @@ impl Database {
         }
         Ok(())
     }
+    pub(super) fn has_foreign_keys_for(&self, name: &str) -> bool {
+        !self.foreign_checks_disabled
+            && self.tables.iter().any(|(child, t)| {
+                t.rules.foreign.iter().any(|fk| {
+                    child == name
+                        || schema::parent(schema::parts(child).0, &fk.parent)
+                            .is_ok_and(|parent| parent == name)
+                })
+            })
+    }
+
     // Apply referential actions only to keys changed by this statement.
     pub(crate) fn references(&mut self, old: &Self, mutations: bool) -> Result<()> {
         self.validate_table_references(old, mutations, None)

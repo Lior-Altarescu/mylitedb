@@ -5,6 +5,7 @@ pub(super) fn accepts(n: &str, k: usize) -> bool {
     match n {
         "JSON_VALID" | "JSON_TYPE" | "JSON_UNQUOTE" | "JSON_QUOTE" | "JSON_DEPTH" => k == 1,
         "JSON_KEYS" | "JSON_LENGTH" => k == 1 || k == 2,
+        "MEMBER OF" => k == 2,
         "JSON_ARRAY" => true,
         "JSON_OBJECT" => k % 2 == 0,
         "JSON_MERGE_PATCH" | "JSON_EXTRACT" | "JSON_REMOVE" => k >= 2,
@@ -238,6 +239,17 @@ pub(super) fn eval(name: &str, a: &[Cell]) -> Result<Cell> {
         return Ok(Null);
     }
     match name {
+        "MEMBER OF" => {
+            if a[1] == Null {
+                return Ok(Null);
+            }
+            let needle = item(&a[0].raw());
+            let matched = match parse(&a[1])? {
+                Value::Array(values) => values.contains(&needle),
+                scalar => scalar == needle,
+            };
+            return Ok(Num(i64::from(matched)));
+        }
         "JSON_VALID" => return Ok(Num(parse(&a[0]).is_ok() as i64)),
         "JSON_QUOTE" => return Ok(Text(item(&a[0]).to_string())),
         "JSON_UNQUOTE" => {

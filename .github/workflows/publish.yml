@@ -103,7 +103,7 @@ jobs:
             grep -E '^(✖ |not ok |test at |  (Error|AssertionError|TypeError|RangeError))' native-tests.txt | head -20 | sed 's/^/::error::/' || true
             exit 1
           fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server-${{ matrix.platform }}
           path: staging/
@@ -120,7 +120,7 @@ jobs:
           cp target/aarch64-apple-darwin/release/mylite-wire staging-arm64/
           lipo staging-arm64/mylite-wire -verify_arch arm64
           codesign --verify staging-arm64/mylite-wire
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.cross
         with:
           name: server-darwin-arm64
@@ -143,7 +143,7 @@ jobs:
           cargo install wasm-bindgen-cli --version 0.2.100 --locked
           RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME=/build" sh build.sh
           npm test
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bindings
           path: |
@@ -185,7 +185,7 @@ jobs:
           node .github/scripts/check-package.mjs mylitedb-*.tgz
           tar -xOf mylitedb-*.tgz package/README.md | cmp - README.md
           npm publish mylitedb-*.tgz --ignore-scripts --dry-run --access public --tag "$CHANNEL"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-package
           path: mylitedb-*.tgz

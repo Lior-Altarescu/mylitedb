@@ -224,6 +224,13 @@ impl Table {
                 nulls_distinct: NullsDistinctOption::None,
             });
         }
+        options.expressions.retain_mut(|(label, _)| {
+            let key = label.to_ascii_lowercase();
+            if let Some(new) = renames.remove(&key) {
+                *label = new.value;
+            }
+            !dropped.remove(&key)
+        });
         c.constraints.retain_mut(|key| {
             let Some(name) = name_of(key) else {
                 return true;

@@ -9,19 +9,19 @@ impl Table {
     }
     // There are no physical data files. Use declared row widths for a
     // stable estimate and account for each InnoDB partition's root page.
-    pub(super) fn estimated_data_length(&self) -> i64 {
+    pub(super) fn estimated_data_length(&self, rows: u64) -> i64 {
         let width: u64 = self
             .columns
             .iter()
             .map(|c| self.width(&c.kind).unwrap_or(0))
             .sum();
-        let bytes = width.saturating_mul(self.rows.size() as u64);
+        let bytes = width.saturating_mul(rows);
         self.allocated_bytes(bytes)
     }
 
     // InnoDB accounts for the clustered primary key in DATA_LENGTH.
     // Estimate a separate tree for each secondary index, including its row locator.
-    pub(super) fn estimated_index_length(&self) -> i64 {
+    pub(super) fn estimated_index_length(&self, rows: u64) -> i64 {
         let clustered = self.engine() == "INNODB";
         let width = |index: &super::Index| {
             index
@@ -42,9 +42,7 @@ impl Table {
             .iter()
             .filter(|(key, _)| !clustered || key.as_str() != "primary")
             .map(|(_, index)| {
-                let bytes = width(index)
-                    .saturating_add(locator)
-                    .saturating_mul(self.rows.size() as u64);
+                let bytes = width(index).saturating_add(locator).saturating_mul(rows);
                 self.allocated_bytes(bytes)
             })
             .fold(0, i64::saturating_add)
@@ -59,8 +57,7 @@ impl Table {
                 } else {
                     16384
                 };
-                let leaves = self.scheme.as_ref().map_or(1, |s| s.leaf_count() as u64);
-                bytes.div_ceil(page).max(leaves).saturating_mul(page)
+                bytes.div_ceil(page).max(1).saturating_mul(page)
             }
         };
         estimate.min(i64::MAX as u64) as i64

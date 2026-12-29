@@ -926,6 +926,10 @@ impl Database {
                 for (key_name, t) in self.permanent() {
                     let (db_name, local) = schema::parts(key_name);
                     let name = &local.to_string();
+                    let (data, index) = t.partition_sizes()?.into_iter().fold(
+                        (0i64, 0i64),
+                        |(d, i), (data, index)| (d.saturating_add(data), i.saturating_add(index)),
+                    );
                     let engine = match t.engine().as_str() {
                         "MYISAM" => "MyISAM",
                         "MEMORY" => "MEMORY",
@@ -962,8 +966,8 @@ impl Database {
                                 .unwrap_or(collation::DEFAULT)
                                 .into()
                         })),
-                        Num(t.estimated_data_length()),
-                        Num(t.estimated_index_length()),
+                        Num(data),
+                        Num(index),
                         Text(t.create_options()),
                     ]);
                 }
@@ -985,7 +989,7 @@ impl Database {
                 for (key_name, t) in self.permanent() {
                     let (db_name, local) = schema::parts(key_name);
                     let name = &local.to_string();
-                    t.partition_rows(db_name, name, &mut rows);
+                    t.partition_rows(db_name, name, &mut rows)?;
                 }
                 &[
                     "TABLE_SCHEMA",
@@ -1000,6 +1004,8 @@ impl Database {
                     "PARTITION_ORDINAL_POSITION",
                     "SUBPARTITION_ORDINAL_POSITION",
                     "PARTITION_COMMENT",
+                    "DATA_LENGTH",
+                    "INDEX_LENGTH",
                 ]
             }
             "COLUMNS" => {

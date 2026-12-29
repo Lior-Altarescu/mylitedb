@@ -529,6 +529,21 @@ impl Database {
     }
 }
 
+fn alter_collation(name: &str, charset: Option<&str>) -> Result<String> {
+    let cs = name.split('_').next().unwrap_or_default();
+    if !collation::conversion_mode(cs, false).is_ok_and(|mode| mode == name) {
+        collation::resolve(name)?;
+    }
+    if let Some(charset) = charset {
+        let mode = collation::conversion_mode(charset, false)?;
+        require(
+            mode.split('_').next() == Some(cs),
+            "1253 42000 COLLATION is not valid for CHARACTER SET",
+        )?;
+    }
+    Ok(cs.to_owned())
+}
+
 impl Table {
     pub(crate) fn ddl(&self) -> &CreateTable {
         self.definition.as_deref().unwrap()
@@ -559,11 +574,13 @@ impl Table {
         if !changes.partition.is_empty() {
             options.partition.clone_from(&changes.partition);
         }
-        if let Some(cs) = changes.charset.clone() {
-            c.default_charset = Some(cs);
+        if let Some(cs) = changes.charset.as_deref() {
+            c.default_charset = Some(cs.to_ascii_lowercase());
             c.collation = None;
         }
-        if let Some(co) = changes.collation.clone() {
+        if let Some(co) = changes.collation.as_deref() {
+            let co = co.to_ascii_lowercase();
+            c.default_charset = Some(alter_collation(&co, changes.charset.as_deref())?);
             c.collation = Some(co);
         }
         for (name, visible) in &changes.column_visibility {
@@ -664,6 +681,14 @@ impl Table {
                         )?;
                         changes.copy_algorithm = true;
                     }
+                    if let Some(co) = changes.modify_collations.pop_front().flatten() {
+                        let cs = new_options.iter().find_map(|o| match o {
+                            ColumnOption::CharacterSet(n) => Some(n.to_string()),
+                            _ => None,
+                        });
+                        alter_collation(&co, cs.as_deref())?;
+                        column.collation = Some(ObjectName(vec![Ident::new(co)]));
+                    }
                     column.data_type = data_type;
                     column.options.retain(|o| {
                         matches!(
@@ -756,6 +781,18 @@ impl Table {
                             ((key, if field == old { new.clone() } else { field }), len)
                         })
                         .collect();
+                    for (_, parts) in &mut options.expressions {
+                        for part in parts {
+                            let _ = visit_expressions_mut(&mut part.expr, |expr| {
+                                if let Expr::Identifier(id) = expr {
+                                    if id.value.eq_ignore_ascii_case(&old) {
+                                        *id = new_column_name.clone();
+                                    }
+                                }
+                                std::ops::ControlFlow::<()>::Continue(())
+                            });
+                        }
+                    }
                     c.columns[i].name = new_column_name.clone();
                     for constraint in &mut c.constraints {
                         // The default key name is assigned when the index is
@@ -822,10 +859,10 @@ impl Table {
                 source.insert(at, from);
             }
         }
-        require(
-            self.options.original.is_none(),
-            "ALTER on extended syntax unsupported",
-        )?;
+        // Rebuild functional keys against the edited columns. Snapshots must
+        // serialize the new definition, never the pre-ALTER CREATE statement.
+        options.original = None;
+        options.expressions.append(&mut changes.expressions);
         options.invisible.append(&mut changes.invisible);
         options
             .unsigned_decimals

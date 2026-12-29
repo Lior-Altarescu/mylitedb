@@ -24,6 +24,7 @@ pub(crate) struct Options {
     pub remove_partition: bool,
     pub charset: Option<String>,
     pub collation: Option<String>,
+    pub modify_collations: std::collections::VecDeque<Option<String>>,
     pub drop_indexes: Vec<String>,
     pub rename_indexes: Vec<(String, Ident)>,
     pub copy_algorithm: bool,
@@ -326,6 +327,14 @@ pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -
 }
 
 fn schema_options(tokens: &[Token], opts: &mut Options) -> Result<()> {
+    charset_options(tokens, &mut opts.schema_charset, &mut opts.schema_collation)
+}
+
+pub(crate) fn charset_options(
+    tokens: &[Token],
+    charset: &mut Option<String>,
+    collation: &mut Option<String>,
+) -> Result<()> {
     let mut i = 0;
     while i < tokens.len() {
         if word(&tokens[i]) == "DEFAULT" {
@@ -355,9 +364,9 @@ fn schema_options(tokens: &[Token], opts: &mut Options) -> Result<()> {
             _ => return Err("1064 42000 invalid schema option value".into()),
         };
         if kind == "CHARSET" {
-            opts.schema_charset = Some(value);
+            *charset = Some(value);
         } else {
-            opts.schema_collation = Some(value);
+            *collation = Some(value);
         }
         i += 1;
     }

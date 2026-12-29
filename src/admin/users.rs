@@ -80,10 +80,7 @@ impl State {
                     (imported || kw(tail, 0) == "BY") && tail.len() >= 2,
                     INVALID,
                 )?;
-                let password = match &tail[1] {
-                    Token::SingleQuotedString(s) | Token::DoubleQuotedString(s) => s.as_str(),
-                    _ => return Err(INVALID.into()),
-                };
+                let password = expiration::literal(&tail[1]).ok_or(INVALID)?;
                 tail = &tail[2..];
                 let own = db.server.account.as_ref() == Some(&key);
                 if kw(tail, 0) == "REPLACE" {

@@ -493,6 +493,8 @@ Use `await member.partition()` to isolate a server while leaving it available fo
 
 ### SQL administration
 
+Use randomly generated, disposable test credentials. MySQL fast authentication requires a double SHA-256 verifier. It is fast to guess offline if copied, so protect snapshots and never reuse production passwords.
+
 The engine supports individual CREATE, ALTER and DROP USER statements, account locking, GRANT, REVOKE, SHOW GRANTS and FLUSH PRIVILEGES. Use quoted accounts such as `'reader'@'%'`. TCP verifies the caching_sha2_password fast authentication response and checks supported privileges during execution. Embedded sessions are trusted administrators. User and grant changes apply immediately. Use CREATE ROLE, GRANT, SET DEFAULT ROLE and SET ROLE to assign and activate nested roles. The session keeps inherited database grants until it refreshes active roles or reconnects. Inspect CURRENT_ROLE(), information_schema.enabled_roles, mysql.role_edges and mysql.default_roles. A scoped WITH GRANT OPTION can delegate privileges the grantor holds in that scope. REPLICATION CLIENT allows status inspection.
 
 `SET GLOBAL` accepts read_only, super_read_only, sync_binlog, innodb_flush_log_at_trx_commit, max_connections and innodb_lock_wait_timeout. The two durability settings are configuration values only. No data is flushed to disk. Read selected counters and active sessions with SHOW GLOBAL STATUS, mysql.user, information_schema.PROCESSLIST, information_schema.INNODB_TRX and performance_schema.threads. Compare SHOW SESSION STATUS with SHOW GLOBAL STATUS for per-connection and aggregate command counts. Selected variables and status rows are available through performance_schema.session_variables, session_status, global_variables and global_status.

@@ -14,7 +14,7 @@ pub(super) fn now() -> u64 {
     }
 }
 
-fn literal(t: &Token) -> Option<&str> {
+pub(super) fn literal(t: &Token) -> Option<&str> {
     match t {
         Token::SingleQuotedString(s) | Token::DoubleQuotedString(s) => Some(s),
         _ => None,

@@ -23,7 +23,7 @@ jobs:
         run: |
           mkdir guides
           cp -R docs GUIDE.md COMPATIBILITY.md KIT.md CONTRIBUTING.md RELEASE.md SECURITY.md CODE_OF_CONDUCT.md .github/guides/{index.html,_layouts,site.css,site.js} guides/
-          printf 'title: MyLiteDB\ntheme: jekyll-theme-primer\nbaseurl: /mylitedb\nplugins: [jekyll-relative-links]\n' > guides/_config.yml
+          printf 'title: MyLiteDB\ntheme: jekyll-theme-primer\nbaseurl: /mylitedb\nplugins: [jekyll-relative-links]\ninclude: [CONTRIBUTING.md, CODE_OF_CONDUCT.md]\n' > guides/_config.yml
       - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
         with:
           source: ./guides

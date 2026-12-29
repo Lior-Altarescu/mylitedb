@@ -124,11 +124,44 @@ fn add_element(part: &[Token], opts: &mut Options, cleaned: &mut Vec<Token>) -> 
     };
     let (definition, position) = element.split_at(element.len() - pos);
     syntax::item(definition, opts, cleaned)?;
-    cleaned.extend_from_slice(position);
-    require(
-        cleaned.len() > before,
-        "unsupported functional index in ALTER",
-    )
+    if cleaned.len() == before {
+        require(position.is_empty(), "unexpected index position")?;
+        // Functional keys are held in Options rather than the parser AST.
+        cleaned.pop();
+        if cleaned.last() == Some(&Token::Comma) {
+            cleaned.pop();
+        }
+    } else {
+        cleaned.extend_from_slice(position);
+    }
+    Ok(())
+}
+
+// sqlparser has no collation field on CHANGE or MODIFY. Keep one slot per
+// operation, leaving nested expressions and quoted identifiers untouched.
+fn modify_element(part: &[Token], opts: &mut Options, cleaned: &mut Vec<Token>) -> Result<()> {
+    let mut collate = None;
+    let mut i = 0;
+    while i < part.len() {
+        if part[i] == Token::LParen {
+            let end = closing(part, i)?;
+            cleaned.extend_from_slice(&part[i..=end]);
+            i = end + 1;
+            continue;
+        }
+        match word(&part[i]).as_str() {
+            "COLLATE" => {
+                require(collate.is_none(), "duplicate COLLATE")?;
+                i += 1;
+                collate = Some(ident(part.get(i).ok_or("missing collation")?)?);
+            }
+            "CHARSET" => cleaned.extend(["CHARACTER", "SET"].map(Token::make_keyword)),
+            _ => cleaned.push(part[i].clone()),
+        }
+        i += 1;
+    }
+    opts.modify_collations.push_back(collate);
+    Ok(())
 }
 
 fn empty_alter(name: &[Token]) -> Result<Statement> {
@@ -251,23 +284,7 @@ pub(crate) fn normalize(tokens: &mut Vec<Token>, opts: &mut Options) -> Result<O
                         opts.partition = part[2..].to_vec()
                     }
                     "DEFAULT" | "CHARACTER" | "CHARSET" | "COLLATE" => {
-                        let mut p = if kind == "DEFAULT" { &part[1..] } else { part };
-                        let ty = word(p.first().ok_or("missing table option")?);
-                        p = match ty.as_str() {
-                            "CHARACTER" if p.len() > 1 && word(&p[1]) == "SET" => &p[2..],
-                            "CHARSET" | "COLLATE" => &p[1..],
-                            _ => return Err("unknown table option".into()),
-                        };
-                        if p.first() == Some(&Token::Eq) {
-                            p = &p[1..];
-                        }
-                        require(p.len() == 1, "invalid table option")?;
-                        let name = ident(&p[0])?;
-                        if ty == "COLLATE" {
-                            opts.collation = Some(name)
-                        } else {
-                            opts.charset = Some(name)
-                        }
+                        syntax::charset_options(part, &mut opts.charset, &mut opts.collation)?;
                     }
                     _ => {
                         if cleaned.len() > head {
@@ -303,6 +320,8 @@ pub(crate) fn normalize(tokens: &mut Vec<Token>, opts: &mut Options) -> Result<O
                             } else {
                                 add_element(body, opts, &mut cleaned)?;
                             }
+                        } else if matches!(kind.as_str(), "CHANGE" | "MODIFY") {
+                            modify_element(part, opts, &mut cleaned)?;
                         } else {
                             cleaned.extend_from_slice(part);
                         }

@@ -352,3 +352,62 @@ test("migration session lock timeout is atomic and connection-local", () =>
       assert.deepEqual(await read(c), initial);
     } finally { await c.end(); }
   }, options));
+
+test("partition sizes include only the rows and indexes of each leaf", () =>
+  withServer(async server => {
+    const sizes = name => server.query(
+      "SELECT p.data_length AS bytes_used, p.index_length AS index_bytes " +
+      "FROM information_schema.partitions p WHERE p.table_name=? " +
+      "ORDER BY p.partition_ordinal_position, p.subpartition_ordinal_position", [name]);
+    await server.query("CREATE TABLE plain (id INT PRIMARY KEY)");
+    assert.deepEqual(await sizes("plain"), [{bytes_used:16384, index_bytes:0}]);
+    await server.query("CREATE TABLE buckets (id INT, payload VARCHAR(1000), KEY by_id (id)) " +
+      "PARTITION BY RANGE(id) SUBPARTITION BY HASH(id) SUBPARTITIONS 2 " +
+      "(PARTITION lo VALUES LESS THAN (20), PARTITION hi VALUES LESS THAN MAXVALUE)");
+    await server.query("INSERT INTO buckets (id) VALUES (1),(3),(5),(7),(9),(11)");
+    const rows = await sizes("buckets");
+    assert.equal(rows.length, 4);
+    assert.ok(rows.every(r => r.index_bytes === 16384));
+    assert.deepEqual(rows.map(r => r.bytes_used), [16384,32768,16384,16384]);
+    assert.deepEqual(await server.query(
+      "SELECT data_length AS d, index_length AS i FROM information_schema.tables WHERE table_name='buckets'"),
+      [{d:81920, i:65536}]);
+  }, options));
+
+test("combined ALTER keeps functional indexes and column collations replayable", () =>
+  withServer(async server => {
+    await server.query("CREATE TABLE changeset (id INT, label VARCHAR(12), KEY bump ((id+1)))");
+    await server.query("INSERT INTO changeset VALUES (1, 'a')");
+    await server.query("ALTER TABLE changeset DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, " +
+      "MODIFY COLUMN label VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, " +
+      "ADD COLUMN extra INT DEFAULT 3, RENAME INDEX bump TO next_id");
+    assert.deepEqual(await server.query("SELECT * FROM changeset"), [{id:1,label:"a",extra:3}]);
+    const ddl = async () => (await server.query("SHOW CREATE TABLE changeset"))[0]["Create Table"];
+    const saved = await ddl();
+    assert.match(saved, /next_id/);
+    assert.match(saved, /utf8mb4_bin/i);
+    await assert.rejects(server.query("ALTER TABLE changeset DROP INDEX next_id, MODIFY label TEXT COLLATE missing_ci"), {errno:1273});
+    assert.equal(await ddl(), saved);
+    await server.query(saved.replace("changeset", "restored"));
+    assert.deepEqual(await server.query("SELECT column_name AS c, collation_name AS co FROM information_schema.columns " +
+      "WHERE table_name='restored' AND column_name='label'"), [{c:"label",co:"utf8mb4_bin"}]);
+    await server.query("ALTER TABLE changeset CHANGE label title VARCHAR(32) COLLATE utf8mb4_general_ci, " +
+      "DROP KEY next_id, ADD KEY shifted ((id+2))");
+    assert.match(await ddl(), /shifted/);
+    assert.doesNotMatch(await ddl(), /next_id/);
+    await server.query("ALTER TABLE changeset RENAME COLUMN id TO seq");
+    assert.match((await server.query("SHOW KEYS FROM changeset WHERE Key_name='shifted'"))[0].Expression, /seq/);
+    assert.deepEqual(await server.query("SELECT seq, title FROM changeset"), [{seq:1,title:"a"}]);
+  }, options));
+
+test("ALTER preserves multi-valued JSON keys and data across restart", () =>
+  withServer(async server => {
+    await server.query("CREATE TABLE sample (id INT, doc JSON, KEY items ((CAST(doc AS UNSIGNED ARRAY))))");
+    await server.query("INSERT INTO sample VALUES (1, '[1,2,3]')");
+    await server.query("ALTER TABLE sample ADD COLUMN extra INT DEFAULT 3, RENAME INDEX items TO items2");
+    await server.restart();
+    assert.deepEqual(await server.query("SELECT id, extra FROM sample"), [{id:1, extra:3}]);
+    const [key] = await server.query("SHOW KEYS FROM sample WHERE Key_name='items2'");
+    assert.equal(key.Expression, "CAST(`doc` AS UNSIGNED ARRAY)");
+    assert.equal(key.Cardinality, 3);
+  }, options));

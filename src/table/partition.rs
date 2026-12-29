@@ -211,10 +211,6 @@ pub(super) struct Scheme {
     parts: Vec<Part>,
 }
 impl Scheme {
-    pub(super) fn leaf_count(&self) -> usize {
-        self.parts.iter().map(|part| part.subs.len().max(1)).sum()
-    }
-
     pub fn parse(t: &Table, tokens: &[Token]) -> Result<Self> {
         require(!t.ddl().temporary, "1562 HY000 temporary partitioned table")?;
         let mut p = Cursor(tokens);
@@ -544,7 +540,44 @@ impl Table {
         }
         Ok(result)
     }
-    pub(super) fn partition_rows(&self, schema: &str, name: &str, rows: &mut Vec<Row>) {
+    // Use the same routing as writes. Each leaf has its own data and index pages.
+    pub(super) fn partition_sizes(&self) -> Result<Vec<(i64, i64)>> {
+        let size = |count| {
+            (
+                self.estimated_data_length(count),
+                self.estimated_index_length(count),
+            )
+        };
+        let Some(s) = &self.scheme else {
+            return Ok(vec![size(self.rows.size() as u64)]);
+        };
+        let mut counts: Vec<_> = s
+            .parts
+            .iter()
+            .map(|p| vec![0u64; p.subs.len().max(1)])
+            .collect();
+        for (_, row) in self.rows.iter() {
+            let (part, sub) = s.route(row)?;
+            counts[part][sub] += 1;
+        }
+        Ok(counts.into_iter().flatten().map(size).collect())
+    }
+
+    pub(super) fn partition_rows(
+        &self,
+        schema: &str,
+        name: &str,
+        rows: &mut Vec<Row>,
+    ) -> Result<()> {
+        let start = rows.len();
+        self.partition_definitions(schema, name, rows);
+        for (row, (data, index)) in rows[start..].iter_mut().zip(self.partition_sizes()?) {
+            row.extend([Num(data), Num(index)]);
+        }
+        Ok(())
+    }
+
+    fn partition_definitions(&self, schema: &str, name: &str, rows: &mut Vec<Row>) {
         let Some(s) = &self.scheme else {
             rows.push(vec![
                 Text(schema.into()),

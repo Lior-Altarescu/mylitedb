@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page.title | default: "Documentation" | escape }} · MyLiteDB</title>
+  {% unless page.home %}<link rel="stylesheet" href="{{ site.baseurl }}/assets/css/style.css">{% endunless %}
+  <link rel="stylesheet" href="{{ site.baseurl }}/site.css">
+  <script defer src="{{ site.baseurl }}/site.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header><div class="wrap bar">
+    <a class="brand" href="{{ site.baseurl }}/">
+      <svg width="34" height="36" viewBox="0 0 34 36" fill="none" aria-hidden="true">
+        <path fill="#006c53" d="M1 8Q1 1 17 1T33 8V27Q33 35 17 35T1 27Z"/>
+        <path stroke="#adffd9" stroke-width="2" d="M2 8C2 17 32 17 32 8M2 17C2 26 32 26 32 17"/>
+        <circle fill="#fff" cx="25" cy="28" r="2"/>
+      </svg>MyLiteDB
+    </a>
+    <nav aria-label="Documentation">
+      <a href="{{ site.baseurl }}/#guides">Guides</a>
+      <a href="{{ site.baseurl }}/COMPATIBILITY.html">Compatibility</a>
+      <a href="https://github.com/Lior-Altarescu/mylitedb">GitHub →</a>
+    </nav>
+  </div></header>
+  <main id="main" class="wrap {% if page.home %}home{% else %}article markdown-body{% endif %}">
+    {{ content }}
+  </main>
+  <footer class="wrap"><a href="{{ site.baseurl }}/">MyLiteDB docs</a>
+    <a href="https://github.com/Lior-Altarescu/mylitedb/releases">Releases →</a>
+    <a href="https://github.com/Lior-Altarescu/mylitedb/discussions">Ask a question →</a>
+  </footer>
+</body>
+</html>

@@ -1,6 +1,6 @@
 # mylitedb compatibility report
 
-MySQL 8.4 is the minimum supported version. The available profiles are 8.4, 9.7, 26.7 and 26.10. The engine implements a subset of MySQL. Earlier release reports below retain their original scope.
+The available MySQL compatibility profiles are 8.0, 8.4, 9.7, 26.7 and 26.10. The engine implements a subset of MySQL. Earlier release reports below retain their original scope.
 
 See the [MySQL compatibility roadmap and live test runner](docs/mysql-roadmap.md) for current work beyond rc.8.
 

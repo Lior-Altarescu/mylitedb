@@ -6,7 +6,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-types_included-3178c6)](https://github.com/Lior-Altarescu/mylitedb/blob/main/index.d.mts)
 [![License](https://img.shields.io/badge/license-MIT-168565)](https://github.com/Lior-Altarescu/mylitedb/blob/main/LICENSE)
 
-**[Documentation →](https://lior-altarescu.github.io/mylitedb/)** · [Quick start](#usage) · [Compatibility](#compatibility) · [Contributing](https://github.com/Lior-Altarescu/mylitedb/blob/main/CONTRIBUTING.md) · [Release policy](https://github.com/Lior-Altarescu/mylitedb/blob/main/RELEASE.md) · [Security](https://github.com/Lior-Altarescu/mylitedb/blob/main/SECURITY.md)
+**[Documentation →](https://lior-altarescu.github.io/mylitedb/)** · [Quick start](https://lior-altarescu.github.io/mylitedb/GUIDE.html#quick-start) · [Compatibility](https://lior-altarescu.github.io/mylitedb/COMPATIBILITY.html) · [Contributing](https://lior-altarescu.github.io/mylitedb/CONTRIBUTING.html) · [Release policy](https://lior-altarescu.github.io/mylitedb/RELEASE.html) · [Security](https://lior-altarescu.github.io/mylitedb/SECURITY.html)
 
 Start a temporary database from Node.js, connect your application with `mysql2`, and stop the server when the test ends. MyLiteDB picks a free local port and includes the server binary in the npm package. You don't need Docker or a MySQL installation.
 
@@ -96,7 +96,7 @@ try {
 
 ### Security defaults
 
-Unix socket launches now require [a password on standard input](GUIDE.md#connect-a-mysql-driver). TCP binds to loopback. Supply `tls` to require encryption and set `MYLITEDB_REQUIRE_TLS=1` to reject missing certificates. General logs hide statement text unless explicitly enabled. See the [storage and backup guide](GUIDE.md#private-storage-and-backups).
+Unix socket launches now require [a password on standard input](https://lior-altarescu.github.io/mylitedb/GUIDE.html#connect-a-mysql-driver). TCP binds to loopback. Supply `tls` to require encryption and set `MYLITEDB_REQUIRE_TLS=1` to reject missing certificates. General logs hide statement text unless explicitly enabled. See the [storage and backup guide](https://lior-altarescu.github.io/mylitedb/GUIDE.html#private-storage-and-backups).
 
 ### Server options
 
@@ -106,9 +106,9 @@ Unix socket launches now require [a password on standard input](GUIDE.md#connect
 | `database` | Database available when the first client connects. |
 | `port` | TCP port. Omit it to let the OS choose an available port. |
 | `initSql` or `initFile` | SQL text or a fixture file to load before the server is ready. |
-| `dataDir` | Private directory for [standalone snapshots](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#base-tables-across-processes). |
-| `tls` | Certificate and key paths for [encrypted connections](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#tls-for-local-tests). |
-| `binlog` | Capture supported changes for [binary log replay](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#exporting-committed-row-events). |
+| `dataDir` | Private directory for [standalone snapshots](https://lior-altarescu.github.io/mylitedb/GUIDE.html#base-tables-across-processes). |
+| `tls` | Certificate and key paths for [encrypted connections](https://lior-altarescu.github.io/mylitedb/GUIDE.html#tls-for-local-tests). |
+| `binlog` | Capture supported changes for [binary log replay](https://lior-altarescu.github.io/mylitedb/GUIDE.html#exporting-committed-row-events). |
 
 See [ServerOptions](https://github.com/Lior-Altarescu/mylitedb/blob/main/server.d.mts) and [ClusterOptions](https://github.com/Lior-Altarescu/mylitedb/blob/main/cluster.d.mts) for the complete option lists.
 
@@ -130,7 +130,7 @@ test('the fixture contains five pens', async () => {
 });
 ```
 
-For Jest or Vitest, use the test runner's own `test` import. If your setup already uses a container builder, see [MyLiteDBContainer](https://github.com/Lior-Altarescu/mylitedb/blob/main/docs/testing-patterns.md#connect-an-application-with-mylitedbcontainer).
+For Jest or Vitest, use the test runner's own `test` import. If your setup already uses a container builder, see [MyLiteDBContainer](https://lior-altarescu.github.io/mylitedb/docs/testing-patterns.html#connect-an-application-with-mylitedbcontainer).
 
 ### TCP and replication
 
@@ -154,7 +154,7 @@ await withCluster(async (cluster) => {
 }, { version: "8.4", replicas: 2 });
 ```
 
-The local cluster runs in one process. You can [configure independent servers with SQL](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#replication-between-test-servers), [follow a running MySQL source](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#following-a-running-mysql-source) or [replay additive migrations](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#replaying-additive-migrations).
+The local cluster runs in one process. You can [configure independent servers with SQL](https://lior-altarescu.github.io/mylitedb/GUIDE.html#replication-between-test-servers), [follow a running MySQL source](https://lior-altarescu.github.io/mylitedb/GUIDE.html#following-a-running-mysql-source) or [replay additive migrations](https://lior-altarescu.github.io/mylitedb/GUIDE.html#replaying-additive-migrations).
 
 ### Test with a reusable fixture
 
@@ -185,7 +185,7 @@ test('selling two pens changes only the first fork', t => {
 });
 ```
 
-Use `fork()` for independent tests. Use `session()` when two clients should share committed rows. See [transaction and session behavior](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#transactions-and-scripts).
+Use `fork()` for independent tests. Use `session()` when two clients should share committed rows. See [transaction and session behavior](https://lior-altarescu.github.io/mylitedb/GUIDE.html#transactions-and-scripts).
 
 ### Run a SQL file
 
@@ -233,27 +233,27 @@ The following checks ran against disposable MySQL servers. Each count covers the
 | mysql2 protocol and session checks | 51/51 | 51/51 | 51/51 | 51/51 |
 | Scalar values | 10,894/10,894 | 10,894/10,894 | 10,894/10,894 | 10,894/10,894 |
 
-For production migrations, complex locking, collation rules and replication recovery, verify your workload against the MySQL release you deploy. See the [compatibility roadmap](https://github.com/Lior-Altarescu/mylitedb/blob/main/docs/mysql-roadmap.md) and [comparison results](https://github.com/Lior-Altarescu/mylitedb/blob/main/COMPATIBILITY.md).
+For production migrations, complex locking, collation rules and replication recovery, verify your workload against the MySQL release you deploy. See the [compatibility roadmap](https://lior-altarescu.github.io/mylitedb/docs/mysql-roadmap.html) and [comparison results](https://lior-altarescu.github.io/mylitedb/COMPATIBILITY.html).
 
 ### Security
 
-Use trusted SQL and disposable credentials. The TCP server binds to loopback with a generated password by default. [TLS](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#tls-for-local-tests) is optional. A private Unix socket relies on directory permissions. Enabling `binlogAccounts` exports password verifiers, so protect those logs as credentials.
+Use trusted SQL and disposable credentials. The TCP server binds to loopback with a generated password by default. [TLS](https://lior-altarescu.github.io/mylitedb/GUIDE.html#tls-for-local-tests) is optional. A private Unix socket relies on directory permissions. Enabling `binlogAccounts` exports password verifiers, so protect those logs as credentials.
 
 ## Performance
 
-A fork shares unchanged data with its seed. Writes copy the affected tree paths. Long-lived forks can keep older data in memory. Run `node bench.mjs` to measure your workload, or see the [fork benchmarks](https://github.com/Lior-Altarescu/mylitedb/blob/main/docs/benchmarks.md) and [server measurements](https://github.com/Lior-Altarescu/mylitedb/blob/main/docs/server-performance.md).
+A fork shares unchanged data with its seed. Writes copy the affected tree paths. Long-lived forks can keep older data in memory. Run `node bench.mjs` to measure your workload, or see the [fork benchmarks](https://lior-altarescu.github.io/mylitedb/docs/benchmarks.html) and [server measurements](https://lior-altarescu.github.io/mylitedb/docs/server-performance.html).
 
 ## Documentation
 
-- [Shared sessions, container setup and failover tests](https://github.com/Lior-Altarescu/mylitedb/blob/main/docs/testing-patterns.md)
-- [User guide](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md) and [supported SQL](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#supported-sql)
-- [Replication and recovery](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#replication-and-recovery)
-- [SQL fixture and migration tooling](https://github.com/Lior-Altarescu/mylitedb/blob/main/KIT.md)
+- [Shared sessions, container setup and failover tests](https://lior-altarescu.github.io/mylitedb/docs/testing-patterns.html)
+- [User guide](https://lior-altarescu.github.io/mylitedb/GUIDE.html) and [supported SQL](https://lior-altarescu.github.io/mylitedb/GUIDE.html#supported-sql)
+- [Replication and recovery](https://lior-altarescu.github.io/mylitedb/GUIDE.html#replication-and-recovery)
+- [SQL fixture and migration tooling](https://lior-altarescu.github.io/mylitedb/KIT.html)
 - [Release history](https://github.com/Lior-Altarescu/mylitedb/releases)
 
 ## Contributing
 
-To test the latest `main` build without Rust, open a successful [build on GitHub Actions](https://github.com/Lior-Altarescu/mylitedb/actions/workflows/publish.yml?query=branch%3Amain), download the **npm-package** artifact and unzip it. In the extracted directory, run `npm install --save-dev ./mylitedb-*.tgz mysql2`. GitHub requires sign-in for artifact downloads. The Apple Silicon preview is cross-compiled on Intel macOS. Release builds run tests on Apple Silicon. Preview builds do not change the npm release.
+To test the latest `main` build without Rust, open a successful [build on GitHub Actions](https://github.com/Lior-Altarescu/mylitedb/actions/workflows/build.yml?query=branch%3Amain), download the **npm-package** artifact and unzip it. In the extracted directory, run `npm install --save-dev ./mylitedb-*.tgz mysql2`. GitHub requires sign-in for artifact downloads. The Apple Silicon preview is cross-compiled on Intel macOS. Preview builds do not change the npm release.
 
 Include the smallest SQL example that reproduces the issue, the MySQL version, and the expected and actual results. Remove credentials and customer data before sharing.
 
@@ -267,7 +267,7 @@ npm run test:server
 cargo test --release --locked
 ```
 
-See [build instructions](https://github.com/Lior-Altarescu/mylitedb/blob/main/GUIDE.md#verification-and-builds) and [live MySQL comparisons](https://github.com/Lior-Altarescu/mylitedb/blob/main/COMPATIBILITY.md#reproduce-the-release-checks).
+See [build instructions](https://lior-altarescu.github.io/mylitedb/GUIDE.html#verification-and-builds) and [live MySQL comparisons](https://lior-altarescu.github.io/mylitedb/COMPATIBILITY.html#reproduce-the-release-checks).
 
 ## License
 

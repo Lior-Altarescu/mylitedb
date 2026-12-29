@@ -74,7 +74,7 @@
     "type": "git",
     "url": "git+https://github.com/Lior-Altarescu/mylitedb.git"
   },
-  "homepage": "https://github.com/Lior-Altarescu/mylitedb#readme",
+  "homepage": "https://lior-altarescu.github.io/mylitedb/",
   "bugs": "https://github.com/Lior-Altarescu/mylitedb/issues",
   "keywords": [
     "mysql",

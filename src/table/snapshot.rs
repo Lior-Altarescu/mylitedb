@@ -182,7 +182,7 @@ impl Database {
     // The row encoder uses shared definition identity to distinguish DML from
     // DDL. Reunite identical snapshots before opening sessions or binary logs.
     pub fn share_recovered_image(&mut self, other: &Self) -> Result<bool> {
-        if self.data_image()? != other.data_image()? {
+        if !self.same_replication_image(other)? {
             return Ok(false);
         }
         self.schemas = other.schemas.clone();
@@ -194,6 +194,12 @@ impl Database {
         self.procedures = other.procedures.clone();
         self.triggers = other.triggers.clone();
         Ok(true)
+    }
+
+    // Compare the full published state, including SQL-managed accounts.
+    // Startup logins are local to each server and excluded from snapshots.
+    pub fn same_replication_image(&self, other: &Self) -> Result<bool> {
+        Ok(self.data_image()? == other.data_image()?)
     }
 
     fn data_image(&self) -> Result<Value> {

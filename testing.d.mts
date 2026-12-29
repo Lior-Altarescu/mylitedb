@@ -1,5 +1,7 @@
 import type { ServerOptions, MyLiteDBServer } from "mylitedb/server";
 import type { ClusterOptions, MyLiteDBCluster } from "mylitedb/cluster";
+export function normalizeCharset(name: string): string;
+export function normalizeCharset(name: string | null): string | null;
 export function withServer<T>(
   fn: (server: MyLiteDBServer) => T | Promise<T>,
   options?: ServerOptions,

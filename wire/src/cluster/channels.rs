@@ -133,7 +133,7 @@ impl Channel {
                     base,
                     n.published()?,
                     event.ddl.clone(),
-                    n.db.has_table_store(),
+                    n.standalone || n.db.has_table_store(),
                 )?;
                 n.apply_event(Rc::new(Entry {
                     image: Ok(merged),
@@ -471,12 +471,14 @@ impl filters::Filters {
         base: &Database,
         target: Database,
         mut ddl: Option<mylite::LoggedQuery>,
-        durable: bool,
+        independent_images: bool,
     ) -> Result<(Database, Option<mylite::LoggedQuery>)> {
-        // After recovery the same definitions can have independent allocation
+        // Separate servers and restored tables can have different allocation
         // identities. Compare changed objects against the source before-image
         // instead of relying on shared pointers for subsequent live DDL.
-        if durable && (ddl.is_some() || image.account_revision() != base.account_revision()) {
+        if independent_images
+            && (ddl.is_some() || image.account_revision() != base.account_revision())
+        {
             return self.replay_metadata(&target, &image.relay_metadata(base)?, ddl);
         }
         // Query events use their selected database. Row events use
@@ -497,7 +499,7 @@ impl filters::Filters {
                 },
                 ddl.is_some(),
                 rewrites,
-                durable,
+                independent_images,
             )?
         };
 

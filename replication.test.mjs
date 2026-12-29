@@ -2267,3 +2267,43 @@ test("a durable secondary publishes to the primary and earlier peers without los
     assert.deepEqual(await s.query(history),[{ids}]);
   },opts);
 });
+
+test("standalone replicas with independent setup use source offsets without losing local history", async t => {
+  const [source, first, second, different] = await Promise.all(
+    [51, 52, 53, 54].map(serverId => start(undefined, { serverId, version: "8.4" })));
+  t.after(() => Promise.all([source, first, second, different].map(n => n.stop())));
+  const status = async n => (await n.query("SHOW REPLICA STATUS"))[0];
+  const history = async n => (await n.query("SELECT @@global.gtid_executed AS ids"))[0].ids;
+  for (const node of [source, first, second, different]) {
+    await node.query("CREATE TABLE items(id INT PRIMARY KEY)");
+    await node.query("INSERT INTO items VALUES(?)", [node === different ? 9 : 1]);
+  }
+  await first.query("CREATE DATABASE scratch");
+  await first.query("DROP DATABASE scratch");
+  const before = await history(first);
+  for (const node of [first, second, different]) {
+    await node.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=?, SOURCE_USER=?, SOURCE_PASSWORD=?, SOURCE_AUTO_POSITION=1",
+      [source.port, source.connectionOptions.user, source.getPassword()]);
+    await node.query("START REPLICA");
+  }
+  assert.equal(await history(first), before);
+  assert.equal((await status(first)).Seconds_Behind_Source, 0);
+  assert.match((await status(different)).Last_SQL_Error, /diverged/);
+  assert.deepEqual(await different.query("SELECT * FROM items"), [{ id: 9 }]);
+  await first.query("STOP REPLICA");
+  await first.query("CHANGE REPLICATION SOURCE TO SOURCE_DELAY=1");
+  await first.query("START REPLICA");
+  assert.deepEqual((await source.query("SHOW REPLICAS")).map(r => r.Server_Id).sort(), [52, 53]);
+  await source.query("INSERT INTO items VALUES(2)");
+  assert.ok((await status(first)).Seconds_Behind_Source >= 1);
+  assert.equal((await status(second)).Last_SQL_Error, "");
+  assert.deepEqual(await second.query("SELECT * FROM items ORDER BY id"), [{ id: 1 }, { id: 2 }]);
+  await first.query("STOP REPLICA");
+  await first.query("CHANGE REPLICATION SOURCE TO SOURCE_DELAY=0");
+  await first.query("START REPLICA");
+  assert.equal((await status(first)).Seconds_Behind_Source, 0);
+  assert.deepEqual(await first.query("SELECT * FROM items ORDER BY id"), [{ id: 1 }, { id: 2 }]);
+  await source.query("ALTER TABLE items ADD COLUMN amount INT");
+  await source.query("UPDATE items SET amount=7 WHERE id=2");
+  assert.deepEqual(await first.query("SELECT amount FROM items WHERE id=2"), [{ amount: 7 }]);
+});

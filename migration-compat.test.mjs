@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { withCluster, withServer } from "mylitedb/testing";
+import { normalizeCharset, withCluster, withServer } from "mylitedb/testing";
 
 const options = { executable: process.env.MYLITEDB_TEST_BINARY };
 
@@ -37,10 +37,16 @@ test("explicit processlist names, joins and sleeping lock holders", () =>
   withServer(async server => {
     const c = await server.connect();
     try {
-      await c.query("CREATE TABLE fixture(id INT PRIMARY KEY)");
-      await c.query("INSERT INTO fixture VALUES(1)");
+      await c.query("CREATE TABLE fixture(id INT PRIMARY KEY, value INT)");
+      await c.query("INSERT INTO fixture VALUES(1,4)");
       await c.beginTransaction();
       await c.query("SELECT * FROM fixture FOR UPDATE");
+      assert.deepEqual(await server.query("SELECT trx_rows_locked FROM information_schema.innodb_trx WHERE trx_mysql_thread_id=?", [c.threadId]),
+        [{ trx_rows_locked: 1 }]);
+      await c.rollback();
+      await c.beginTransaction();
+      const [update] = await c.query("UPDATE fixture SET value=5 WHERE id=1");
+      assert.equal(update.affectedRows, 1);
       const rows = await server.query(
         "SELECT p.id,p.user,p.command,t.trx_rows_locked FROM information_schema.processlist p " +
         "JOIN information_schema.innodb_trx t ON p.id=t.trx_mysql_thread_id WHERE p.id=?", [c.threadId]);
@@ -472,3 +478,53 @@ test("DROP PARTITION checks privileges and uses the old RANGE boundaries", () =>
     await server.query("CREATE TABLE hashed (id INT) PARTITION BY HASH(id) PARTITIONS 2");
     await assert.rejects(server.query("ALTER TABLE hashed DROP PARTITION p0"), {errno:1512});
   }, options));
+
+test("metadata preserves declared program names and distinguishes utf8mb4 from utf8 aliases", () =>
+  withServer(async s => {
+    await s.query("CREATE TABLE T1(ID INT, NAME VARCHAR(2) PRIMARY KEY) DEFAULT CHARSET=utf8");
+    await s.query("CREATE TRIGGER TICKER BEFORE INSERT ON T1 FOR EACH ROW SET NEW.NAME='x'");
+    await s.query("CREATE PROCEDURE MiXeD() BEGIN END");
+    await s.query("CREATE FUNCTION sk.`AddOne`(i INT) RETURNS INT DETERMINISTIC RETURN i+1");
+    assert.deepEqual(await s.query("SELECT TRIGGER_NAME FROM information_schema.triggers WHERE trigger_schema='sk'"),
+      [{ TRIGGER_NAME: "TICKER" }]);
+    assert.deepEqual(await s.query("SELECT ROUTINE_NAME,SPECIFIC_NAME FROM information_schema.routines WHERE routine_schema='sk' ORDER BY ROUTINE_NAME"),
+      [{ ROUTINE_NAME: "AddOne", SPECIFIC_NAME: "AddOne" }, { ROUTINE_NAME: "MiXeD", SPECIFIC_NAME: "MiXeD" }]);
+    await s.query("CALL mixed()");
+    assert.deepEqual(await s.query("SELECT sk.addone(1) AS n"), [{ n: 2 }]);
+    await s.query("DROP TRIGGER ticker");
+    assert.deepEqual(await s.query("SELECT TRIGGER_NAME FROM information_schema.triggers WHERE trigger_schema='sk'"), []);
+    const [row] = await s.query("SELECT character_set_name FROM information_schema.columns WHERE table_schema='sk' AND column_name='NAME'");
+    assert.equal(row.character_set_name, "utf8mb3");
+    assert.equal(normalizeCharset(null), null);
+    assert.equal(normalizeCharset(row.character_set_name), normalizeCharset("UTF8"));
+    assert.notEqual(normalizeCharset(row.character_set_name), normalizeCharset("utf8mb4"));
+    assert.match((await s.query("SHOW CREATE TABLE T1"))[0]["Create Table"], /DEFAULT CHARSET=utf8 /i);
+  }, { ...options, database: "sk" }));
+
+test("two replicas expose independent receiver, applier, lag and read-only source state", () =>
+  withCluster(async cluster => {
+    const { primary, replicas: [a, b] } = cluster;
+    const status = async node => (await node.query("SHOW REPLICA STATUS"))[0];
+    assert.equal((await status(a)).Seconds_Behind_Source, 0);
+    await a.query("STOP REPLICA");
+    await a.query("CHANGE REPLICATION SOURCE TO SOURCE_DELAY=1");
+    await a.query("START REPLICA");
+    for (const view of ["replication_connection_status", "replication_applier_status"]) {
+      assert.deepEqual(await a.query("SELECT SERVICE_STATE FROM performance_schema." + view), [{ SERVICE_STATE: "ON" }]);
+    }
+    assert.equal((await primary.query("SHOW REPLICAS")).length, 2);
+    await primary.query("CREATE TABLE workload(id INT)");
+    await primary.query("INSERT INTO workload VALUES(1)");
+    const delayed = await status(a);
+    assert.equal(delayed.Replica_IO_Running, "Yes");
+    assert.equal(delayed.Replica_SQL_Running, "Yes");
+    assert.ok(delayed.Seconds_Behind_Source >= 1);
+    assert.equal((await status(b)).Seconds_Behind_Source, 0);
+    await cluster.waitForReplication();
+    assert.equal((await status(a)).Seconds_Behind_Source, 0);
+    assert.deepEqual(await a.query("SELECT * FROM workload"), [{ id: 1 }]);
+    await primary.query("SET GLOBAL read_only=ON");
+    assert.deepEqual(await primary.query("SELECT @@global.read_only AS ro"), [{ ro: 1 }]);
+    assert.deepEqual(await primary.query("SHOW REPLICA STATUS"), []);
+    assert.equal((await primary.query("SHOW REPLICAS")).length, 2);
+  }, { ...options, version: "8.4", replicas: 2 }));

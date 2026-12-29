@@ -298,7 +298,7 @@ await withServer(async server => {
 
 Each commit replaces a checksummed snapshot of schemas, supported base tables, rows and auto-increment counters. This runs even with `sql_log_bin=0`. A failed table save returns an error before the new table image becomes visible. Reopening rebuilds indexes and rejects damaged snapshots or an incompatible release. The file contains readable data. Keep it private.
 
-SQL-created accounts retain password verifiers, transport requirements, account locks, connection limits, grants and default roles. MyLiteDB encrypts the account section, including password history, with AES-256-GCM. Older snapshots acquire this protection on the next save. Back up the private `.mylitedb-accounts-v1.key` file with the directory. Losing it makes encrypted accounts unrecoverable. Anyone with both the key and snapshot can read the accounts. Treat the directory and backups as sensitive and use disposable credentials. Reopen with the same startup username. The launcher supplies that account’s credentials and privileges on each start. Active sessions and connection counts reset. Local account recovery works independently of the `binlogAccounts` export option.
+SQL-created accounts retain password verifiers, transport requirements, account locks, connection limits, grants and default roles. MyLiteDB encrypts the account section, including password history, with AES-256-GCM. Back up the private `.mylitedb-accounts-v1.key` file with the directory. Losing it makes encrypted accounts unrecoverable. Anyone with both the key and snapshot can read the accounts. Treat the directory and backups as sensitive and use disposable credentials. Reopen with the same startup username. The launcher supplies that account’s credentials and privileges on each start. Active sessions and connection counts reset. Local account recovery works independently of the `binlogAccounts` export option.
 
 Use `CREATE USER 'app'@'localhost' WITH MAX_QUERIES_PER_HOUR 100 MAX_UPDATES_PER_HOUR 20 MAX_CONNECTIONS_PER_HOUR 10 MAX_USER_CONNECTIONS 3` to limit a test account. The first three limits share an hourly window across sessions on one server. The last limit caps simultaneous connections. Set an hourly limit to zero with `ALTER USER` to disable it. Inspect limits in `mysql.user` and run `FLUSH USER_RESOURCES` as an administrator to reset usage for all accounts. Restarting clears usage while retaining the configured limits in `dataDir`.
 
@@ -351,7 +351,7 @@ To prevent reuse of the last two passwords or any password used in the last seve
 
 The server records nonempty password changes while history is enabled. A policy change alone leaves existing records intact. To inspect recorded changes, query `Host`, `User` and `Password_timestamp` in `mysql.password_history`. Treat the snapshot as sensitive because it includes password verifiers for the retained history.
 
-For a SQL-created account, query `mysql.user.password_last_changed` to inspect its last password change. mysql2 returns a `Date` by default or a string with `dateStrings: true`. An older snapshot without a recorded change time returns `NULL`.
+For a SQL-created account, query `mysql.user.password_last_changed` to inspect its last password change. mysql2 returns a `Date` by default or a string with `dateStrings: true`. Missing change times return `NULL`.
 
 Views retain their query, definer, SQL security mode and check option. The server checks that it can reconstruct the same query before saving a view. It loads definitions without running them, so revoking a definer’s privileges can make a view unusable without preventing startup.
 
@@ -363,7 +363,7 @@ The server saves each occurrence before running its body. If the save fails, the
 
 The server rewrites the entire snapshot on each supported commit and scheduler claim, with a 64 MiB limit on the encoded file. This mode rejects definitions it cannot reconstruct. Standalone replication connection settings are process-local. Named import checkpoints persist with the target. Embedded databases and WASM do not use this storage mode. Native clusters use `clusterDir`.
 
-The snapshot also saves `@@server_uuid` and the executed GTID set, including tags and gaps. Without binary capture, the server reports the recovered set as purged. `RESET BINARY LOGS AND GTIDS` clears the saved history and keeps the server UUID and tables. A snapshot created before UUID support receives a new UUID and empty history on first upgrade.
+The snapshot also saves `@@server_uuid` and the executed GTID set, including tags and gaps. Without binary capture, the server reports the recovered set as purged. `RESET BINARY LOGS AND GTIDS` clears the saved history and keeps the server UUID and tables.
 
 ### Resuming a binary log after process exit
 
@@ -425,7 +425,7 @@ Replica indices refer to the current `cluster.replicas` array. Use a saved node 
 
 With `clusterDir`, let downstream replicas apply their pending relay transactions before reseeding an intermediate node. The cluster refuses to replace a log that a downstream applier still needs. The replacement snapshot contains the new rows, accounts, GTIDs and reset binary log. It keeps the replica UUID. Allow disk space for two snapshots during reseeding. The topology file selects the active snapshot and its source together. If the process exits, reopening uses only that selection and fails if the selected file is missing. Back up the entire cluster directory together while the cluster is stopped.
 
-Legacy `STOP SLAVE` and `START SLAVE` commands accept thread and channel selectors. `SHOW SLAVE STATUS` uses the legacy field names. For a running, connected replica, lag reports zero when caught up and at least one second while an event is pending.
+Legacy `STOP SLAVE` and `START SLAVE` commands accept thread and channel selectors. `SHOW SLAVE STATUS` uses the legacy field names. For a running, connected replica, lag reports zero when caught up and at least one second while an event is pending. Check `SQL_Delay` for the configured delay and `SQL_Remaining_Delay` for the remaining wait in seconds. The latter returns `NULL` when the applier is not waiting on a delay.
 
 `STOP REPLICA SQL_THREAD` pauses application while the receiver continues receiving transactions. `STOP REPLICA IO_THREAD` pauses reception. Use the matching START commands to resume. Inspect `@@global.gtid_executed`, `@@server_uuid`, `SHOW REPLICA STATUS` and `SHOW BINARY LOG STATUS`. Scalar `GTID_SUBSET` and `GTID_SUBTRACT` accept UUID interval sets with optional tags. On a native replica, use a scalar `SELECT WAIT_FOR_EXECUTED_GTID_SET(?, 5) AS result` with the primary's executed set. A result of 0 means the set was applied. A result of 1 means the timeout expired. The receiver can be ahead of the applier, so compare Retrieved_Gtid_Set with Executed_Gtid_Set. Each cluster uses its own local transaction identifiers. Delay and failover are test controls inside one Rust process.
 
@@ -1239,6 +1239,8 @@ ALTER PROCEDURE ddl_test.record_value SQL SECURITY INVOKER
   MODIFIES SQL DATA COMMENT 'Records a value using caller permissions';
 ```
 
+Schema-level `SELECT` alone does not expose stored routines. A validator with `EXECUTE` on a routine can see its name in `information_schema.ROUTINES` without seeing its body. Global `SHOW_ROUTINE` or global `SELECT` exposes definitions across schemas.
+
 The body, definer, grants and original SQL mode stay in place. An empty comment leaves the previous comment intact. Inspect `SECURITY_TYPE`, `ROUTINE_COMMENT`, `SQL_DATA_ACCESS` and `IS_DETERMINISTIC` in `information_schema.ROUTINES`. Data access declarations describe the routine. They do not restrict what its statements can do. Set determinism at creation time. Only SQL bodies are supported.
 
 ### Calling an integer procedure
@@ -1510,7 +1512,7 @@ Native and embedded builds include 598 names from IANA tzdata 2026c. For example
 
 The embedded data follows the 32-bit transition block used by MySQL's zone import tool. Beyond the last recorded change, the last offset continues. MyLiteDB does not read host zone files at runtime. MySQL installations with empty zone tables, a different release of tzdata or custom transition tables can return different results.
 
-Schema validators should compare canonical character set names. MySQL treats `utf8` as an alias for `utf8mb3`. A table declared with `DEFAULT CHARSET=utf8` can therefore report `utf8mb3` in `information_schema.columns`. Import `normalizeCharset` from `mylitedb/testing` and compare `normalizeCharset(rule) === normalizeCharset(column.character_set_name)`. Keep `utf8mb4` distinct.
+Schema validators should compare canonical character set names. MySQL treats `utf8` as an alias for `utf8mb3`. A table declared with `DEFAULT CHARSET=utf8` can therefore report `utf8mb3` in `information_schema.columns`. Import `normalizeCharset` from `mylitedb/testing` and compare `normalizeCharset(rule) === normalizeCharset(column.character_set_name)`. Keep `utf8mb4` distinct. Apply the same normalization before computing validation IDs from `COLLATION_CHARACTER_SET_APPLICABILITY`.
 
 For character set discovery, use `SHOW CHARACTER SET` (or `SHOW CHARSET`) and `SHOW COLLATION` with optional `LIKE` or `WHERE` filters. The `information_schema` tables `CHARACTER_SETS`, `COLLATIONS` and `COLLATION_CHARACTER_SET_APPLICABILITY` expose the same inventory for joins. The 41 character sets and 286 collations describe MySQL metadata. MyLiteDB still requires utf8mb4 for `SET NAMES` and implements a subset of its comparison rules.
 

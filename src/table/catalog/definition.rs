@@ -40,10 +40,28 @@ impl Table {
         });
         for (i, col) in definition.columns.iter_mut().enumerate() {
             let c = &self.columns[i];
+            // sqlparser prints the separate collation before column options.
+            // Emit it after CHARACTER SET in the display copy only.
+            if let Some(pos) = col.options.iter().position(|o| matches!(o.option, ColumnOption::CharacterSet(_))) {
+                if let Some(collation) = col.collation.take() {
+                    col.options.insert(pos + 1, ColumnOptionDef {
+                        name: None,
+                        option: ColumnOption::DialectSpecific(vec![
+                            sqlparser::tokenizer::Token::make_keyword("COLLATE"),
+                            sqlparser::tokenizer::Token::make_keyword(&collation.to_string()),
+                        ]),
+                    });
+                }
+            }
             let mut has_default = false;
             let mut not_null = false;
             col.options.retain_mut(|o| {
                 match &mut o.option {
+                    ColumnOption::Generated { generation_expr: Some(expr), generated_keyword, .. } => {
+                        *generated_keyword = true;
+                        // Display-only SQL, never used to evaluate or persist the expression.
+                        *expr = Expr::Identifier(Ident::new(generation_sql(expr, Some(quote))));
+                    }
                     ColumnOption::Null => return false,
                     ColumnOption::NotNull => not_null = true,
                     ColumnOption::Default(e) => {

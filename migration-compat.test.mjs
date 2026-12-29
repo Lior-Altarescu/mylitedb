@@ -495,6 +495,8 @@ test("metadata preserves declared program names and distinguishes utf8mb4 from u
     assert.deepEqual(await s.query("SELECT TRIGGER_NAME FROM information_schema.triggers WHERE trigger_schema='sk'"), []);
     const [row] = await s.query("SELECT character_set_name FROM information_schema.columns WHERE table_schema='sk' AND column_name='NAME'");
     assert.equal(row.character_set_name, "utf8mb3");
+    const [joined] = await s.query("SELECT c.CHARACTER_SET_NAME, t.TABLE_NAME FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY c JOIN information_schema.TABLES t ON c.COLLATION_NAME = t.TABLE_COLLATION WHERE t.TABLE_SCHEMA='sk'");
+    assert.equal(normalizeCharset(joined.CHARACTER_SET_NAME), normalizeCharset("utf8"));
     assert.equal(normalizeCharset(null), null);
     assert.equal(normalizeCharset(row.character_set_name), normalizeCharset("UTF8"));
     assert.notEqual(normalizeCharset(row.character_set_name), normalizeCharset("utf8mb4"));
@@ -519,12 +521,86 @@ test("two replicas expose independent receiver, applier, lag and read-only sourc
     assert.equal(delayed.Replica_IO_Running, "Yes");
     assert.equal(delayed.Replica_SQL_Running, "Yes");
     assert.ok(delayed.Seconds_Behind_Source >= 1);
+    assert.equal(delayed.SQL_Delay, 1);
+    assert.equal(delayed.SQL_Remaining_Delay, 1);
     assert.equal((await status(b)).Seconds_Behind_Source, 0);
     await cluster.waitForReplication();
     assert.equal((await status(a)).Seconds_Behind_Source, 0);
+    assert.equal((await status(a)).SQL_Remaining_Delay, null);
     assert.deepEqual(await a.query("SELECT * FROM workload"), [{ id: 1 }]);
     await primary.query("SET GLOBAL read_only=ON");
     assert.deepEqual(await primary.query("SELECT @@global.read_only AS ro"), [{ ro: 1 }]);
     assert.deepEqual(await primary.query("SHOW REPLICA STATUS"), []);
     assert.equal((await primary.query("SHOW REPLICAS")).length, 2);
   }, { ...options, version: "8.4", replicas: 2 }));
+
+test("generated JSON column DDL is canonical and can be replayed", () =>
+  withServer(async s => {
+    await s.query("CREATE TABLE docs (entity JSON, entity_id VARCHAR(36) CHARACTER SET latin1 COLLATE latin1_general_cs GENERATED ALWAYS AS (entity ->> '$._id') STORED NOT NULL)");
+    const ddl = async () => (await s.query("SHOW CREATE TABLE docs"))[0]["Create Table"];
+    const sql = await ddl();
+    assert.ok(sql.includes("`entity_id` varchar(36) CHARACTER SET latin1 COLLATE latin1_general_cs GENERATED ALWAYS AS (json_unquote(json_extract(`entity`,_utf8mb4'$._id'))) STORED NOT NULL"), sql);
+    await s.query("DROP TABLE docs");
+    await s.query(sql);
+    assert.equal(await ddl(), sql);
+    await s.query("INSERT INTO docs(entity) VALUES (?)", [JSON.stringify({_id: "abc"})]);
+    assert.deepEqual(await s.query("SELECT entity_id FROM docs"), [{entity_id: "abc"}]);
+  }, options));
+
+test("trailing REMOVE PARTITIONING rebuilds keys and columns atomically", () =>
+  withServer(async s => {
+    await s.query("CREATE TABLE rp(id INT,k INT, PRIMARY KEY(id,k)) PARTITION BY HASH(k) PARTITIONS 2");
+    await s.query("INSERT INTO rp VALUES (1,1),(1,2)");
+    const alter = "ALTER TABLE rp ALGORITHM=COPY, DROP COLUMN k, DROP PRIMARY KEY, ADD PRIMARY KEY(id) REMOVE PARTITIONING";
+    const ddl = async () => (await s.query("SHOW CREATE TABLE rp"))[0]["Create Table"];
+    const before = await ddl();
+    await assert.rejects(s.query(alter), {errno:1062});
+    assert.equal(await ddl(), before);
+    await s.query("DELETE FROM rp WHERE k=2");
+    await s.query(alter);
+    assert.doesNotMatch(await ddl(), /PARTITION/i);
+    assert.match(await ddl(), /PRIMARY KEY \(`id`\)/);
+    assert.deepEqual(await s.query("SELECT * FROM rp"), [{id:1}]);
+  }, options));
+
+test("routine visibility distinguishes schema readers from global metadata grants", () =>
+  withServer(async s => {
+    const { randomBytes } = await import("node:crypto");
+    const password = randomBytes(24).toString("hex");
+    await s.query("CREATE FUNCTION increment_value(i INT) RETURNS INT DETERMINISTIC RETURN i+1");
+    await s.query("CREATE PROCEDURE DoWork() BEGIN END");
+    await s.query("CREATE USER 'inspector'@'localhost' IDENTIFIED BY ?", [password]);
+    await s.query("GRANT SELECT ON ddl_test.* TO 'inspector'@'localhost'");
+    const read = async () => {
+      const c = await s.connect({user:"inspector",password});
+      try {
+        return (await c.query("SELECT ROUTINE_NAME, ROUTINE_DEFINITION FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='ddl_test' ORDER BY ROUTINE_NAME"))[0];
+      } finally { await c.end(); }
+    };
+    assert.deepEqual(await read(), []);
+    await assert.rejects(s.query("GRANT SHOW_ROUTINE ON ddl_test.* TO 'inspector'@'localhost'"));
+    for (const right of ["SHOW_ROUTINE", "SELECT"]) {
+      await s.query("GRANT " + right + " ON *.* TO 'inspector'@'localhost'");
+      const rows = await read();
+      assert.deepEqual(rows.map(r => r.ROUTINE_NAME), ["DoWork","increment_value"]);
+      assert.ok(rows.every(r => r.ROUTINE_DEFINITION != null));
+      await s.query("REVOKE " + right + " ON *.* FROM 'inspector'@'localhost'");
+      assert.deepEqual(await read(), []);
+    }
+  }, options));
+
+test("reciprocal replication reports both links on the read-only node", () =>
+  withCluster(async ({primary, replicas:[secondary]}) => {
+    assert.deepEqual(await secondary.query("SHOW REPLICAS"), []);
+    await primary.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_PORT=?, SOURCE_AUTO_POSITION=1", [secondary.port]);
+    await primary.query("START REPLICA");
+    for (const [node, id, peer] of [[primary, 31, 32], [secondary, 32, 31]]) {
+      const [status] = await node.query("SHOW REPLICA STATUS");
+      const [child] = await node.query("SHOW REPLICAS");
+      assert.equal(child.Server_Id, peer);
+      assert.equal(child.Source_Id, id);
+      assert.equal(status.Source_Server_Id, peer);
+      assert.equal(status.Replica_IO_Running, "Yes");
+    }
+    assert.deepEqual(await secondary.query("SELECT @@server_id AS id, @@read_only AS ro"), [{id:32,ro:1}]);
+  }, {...options, nodes:[{serverId:31},{serverId:32}]}));

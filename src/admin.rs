@@ -986,7 +986,7 @@ impl Database {
                         || u.grants.iter().any(|((d, _), p)| {
                             (d == "*" || d == n)
                                 && p.iter()
-                                    .any(|p| !matches!(p.as_str(), "USAGE" | "SHOW DATABASES"))
+                                    .any(|p| !matches!(p.as_str(), "USAGE" | "SHOW DATABASES" | "SHOW_ROUTINE"))
                         })
                 }),
                 "1044 42000 Access denied for database",
@@ -1684,6 +1684,7 @@ impl Database {
                             | "ALTER ROUTINE"
                             | "PROCESS"
                             | "SHOW DATABASES"
+                            | "SHOW_ROUTINE"
                             | "REPLICATION SLAVE"
                             | "REPLICATION CLIENT"
                             | "BINLOG_ADMIN"
@@ -1736,6 +1737,7 @@ impl Database {
                         | "RELOAD"
                         | "REPLICATION CLIENT"
                         | "SHOW DATABASES"
+                        | "SHOW_ROUTINE"
                         | "REPLICATION SLAVE"
                 ) {
                     require(

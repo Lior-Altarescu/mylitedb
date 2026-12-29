@@ -69,7 +69,7 @@ The cluster tests use the same Rust implementation across profiles. Real MySQL p
 | Phase | 9.7.4 | 26.7.0 | 26.10.0 |
 | --- | ---: | ---: | ---: |
 | 49 · Same-name views, triggers, procedures and cross-schema calls | 28/28 | 28/28 | 28/28 |
-| 50 · Shared locking reads and upgrades | 5/5 | 5/5 | 5/5 |
+| 50 · Shared reads and conversion to exclusive locks | 5/5 | 5/5 | 5/5 |
 | 51 · Cursor parameters and GET DIAGNOSTICS CONDITION 1 | 13/13 | 13/13 | 13/13 |
 | 52 · Unsigned subtraction, SQL modes and 48-digit DECIMAL columns | 12/12 | 12/12 | 12/12 |
 | 53 · Table and view comments in the catalog | 6/6 | 6/6 | 6/6 |

@@ -30,3 +30,8 @@ wasm-bindgen = "=0.2.131"
 [profile.release]
 opt-level = "s"
 strip = true
+
+[workspace]
+members = ["wire"]
+default-members = ["."]
+resolver = "2"

@@ -4,11 +4,28 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    rebase-strategy: auto
   - package-ecosystem: npm
     directories: ["/", "/integration"]
     schedule:
       interval: weekly
+    rebase-strategy: auto
+    groups:
+      prisma:
+        patterns: ["prisma", "@prisma/*"]
+    # The v8 CLI removed the v7 MySQL client generation and migration commands.
+    ignore:
+      - dependency-name: prisma
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: cargo
-    directories: ["/", "/wire"]
+    directory: /
     schedule:
       interval: weekly
+    rebase-strategy: auto
+    # Core pattern-matches the 0.53 AST. Keep security updates enabled.
+    ignore:
+      - dependency-name: sqlparser
+        update-types: ["version-update:semver-minor"]
+    groups:
+      rust-patches:
+        update-types: ["patch"]

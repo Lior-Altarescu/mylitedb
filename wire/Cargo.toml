@@ -15,7 +15,3 @@ getrandom="0.4"
 serde={version="1",features=["derive"]}
 sqlparser={version="0.64",default-features=false,features=["std"]}
 x509-cert = { version = "0.3.2", default-features = false }
-
-[profile.release]
-opt-level = "s"
-strip = true

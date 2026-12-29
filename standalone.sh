@@ -43,10 +43,10 @@ node database-live.mjs "$scratch" "$driver"
 node changes-live.mjs "$scratch" "$driver"
 node next-live.mjs "$scratch" "$driver"
 cargo build --locked --release --manifest-path wire/Cargo.toml
-node server-live.mjs "$scratch" "$driver" "${CARGO_TARGET_DIR:-wire/target}/release/mylite-wire"
-node workload-live.mjs "$scratch" "$driver" "${CARGO_TARGET_DIR:-wire/target}/release/mylite-wire"
-node concurrency-live.mjs "$scratch" "$driver" "${CARGO_TARGET_DIR:-wire/target}/release/mylite-wire"
-timeout 120 node wire-live.mjs "$scratch" "$driver" "${CARGO_TARGET_DIR:-wire/target}/release/mylite-wire"
+node server-live.mjs "$scratch" "$driver" "${CARGO_TARGET_DIR:-target}/release/mylite-wire"
+node workload-live.mjs "$scratch" "$driver" "${CARGO_TARGET_DIR:-target}/release/mylite-wire"
+node concurrency-live.mjs "$scratch" "$driver" "${CARGO_TARGET_DIR:-target}/release/mylite-wire"
+timeout 120 node wire-live.mjs "$scratch" "$driver" "${CARGO_TARGET_DIR:-target}/release/mylite-wire"
 # Optional upstream regression and client suites. Use only on the disposable servers above.
 if [[ -n ${MYLITE_MATH_TEST:-} ]]; then
   node release-live.mjs "$scratch" "$driver" "$MYLITE_MATH_TEST"
@@ -55,5 +55,5 @@ if [[ -n ${MYLITE_ORM_DIR:-} ]]; then
   for version in 8.4.10 9.7.4 26.7.0 26.10.0; do
     "$base/$version/bin/mysql" --no-defaults --socket="$scratch/$version.s" -uroot -e "CREATE DATABASE IF NOT EXISTS ddl_test"
   done
-  timeout 120 node integration/orm.mjs "$scratch" "$MYLITE_ORM_DIR" "${CARGO_TARGET_DIR:-wire/target}/release/mylite-wire"
+  timeout 120 node integration/orm.mjs "$scratch" "$MYLITE_ORM_DIR" "${CARGO_TARGET_DIR:-target}/release/mylite-wire"
 fi

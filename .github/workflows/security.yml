@@ -22,6 +22,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: Test dependency review policy
+        run: python3 -B .github/scripts/test_review.py
       - name: Verify and audit both npm lockfiles
         run: |
           npm ci --ignore-scripts --no-audit
@@ -29,8 +31,7 @@ jobs:
           cd integration
           npm ci --ignore-scripts --no-audit
           npm audit
-      - name: Check both Rust dependency trees against RustSec
+      - name: Check the Rust workspace against RustSec
         run: |
           cargo install cargo-audit --locked --version 0.23.0
           cargo audit --file Cargo.lock
-          cargo audit --file wire/Cargo.lock

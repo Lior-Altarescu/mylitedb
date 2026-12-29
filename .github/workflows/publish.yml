@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      platforms: ${{ steps.check.outputs.platforms }}
       changed: ${{ steps.check.outputs.changed }}
       version: ${{ steps.check.outputs.version }}
       previous: ${{ steps.check.outputs.previous }}
@@ -32,7 +33,20 @@ jobs:
           package-manager-cache: false
       - run: node --test .github/scripts/release.test.mjs
       - id: check
-        run: node .github/scripts/plan.mjs
+        run: |
+          node .github/scripts/plan.mjs
+          node <<'JS'
+          const cross = process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch';
+          const platforms = [
+            { os: 'ubuntu-latest', platform: 'linux-x64' },
+            { os: 'ubuntu-24.04-arm', platform: 'linux-arm64' },
+            { os: 'macos-15-intel', platform: 'darwin-x64', cross },
+            { os: 'windows-latest', platform: 'win32-x64' },
+          ];
+          if (!cross) platforms.push({ os: 'macos-15', platform: 'darwin-arm64' });
+          console.log(platforms);
+          require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, 'platforms='+JSON.stringify(platforms)+'\n');
+          JS
 
   native:
     needs: version
@@ -41,12 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: ubuntu-latest, platform: linux-x64}
-          - {os: ubuntu-24.04-arm, platform: linux-arm64}
-          - {os: windows-latest, platform: win32-x64}
-          - {os: macos-15-intel, platform: darwin-x64}
-          - {os: macos-15, platform: darwin-arm64}
+        include: ${{ fromJSON(needs.version.outputs.platforms) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,6 +96,26 @@ jobs:
         with:
           name: server-${{ matrix.platform }}
           path: staging/
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+      - name: Cross-compile Apple Silicon binary on Intel
+        if: matrix.cross
+        shell: bash
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME=/build"
+          rustup target add aarch64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin --manifest-path wire/Cargo.toml --target-dir target
+          mkdir -p staging-arm64
+          cp target/aarch64-apple-darwin/release/mylite-wire staging-arm64/
+          lipo staging-arm64/mylite-wire -verify_arch arm64
+          codesign --verify staging-arm64/mylite-wire
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.cross
+        with:
+          name: server-darwin-arm64
+          path: staging-arm64/
           if-no-files-found: error
           retention-days: 1
           overwrite: true

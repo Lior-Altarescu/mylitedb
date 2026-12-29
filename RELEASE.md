@@ -12,7 +12,7 @@ Each main push enters a separate serialized release queue. GitHub allows up to 1
 
 ## Gates
 
-1. Build and test Linux x64 and ARM64, macOS Intel and Apple Silicon, Windows x64 and both Wasm bindings. Audit npm and Cargo dependencies, scan history, run MySQL comparisons and inspect the packed archive.
+1. Build and test Linux x64 and ARM64, macOS Intel, Windows x64 and both Wasm bindings. Automatic builds cross-compile Apple Silicon on Intel and verify architecture and signature. Manual dispatch uses a native Apple Silicon runner for the additional runtime suite. Audit npm and Cargo dependencies, scan history, run MySQL comparisons and inspect the packed archive.
 2. Download the exact artifact in the isolated npm-production job. Verify SHA-512, package identity and version. Publish with OIDC and provenance through publish.yml. No project checkout, dependency installation or package scripts run in this job.
 3. Verify registry integrity and install into a fresh consumer. Import the server and run an embedded SQL query. A separate job creates vX.Y.0 at the source SHA with release notes.
 

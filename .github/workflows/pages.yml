@@ -1,0 +1,47 @@
+name: Publish MyLiteDB guides
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', 'GUIDE.md', 'COMPATIBILITY.md', '.github/guides/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'Lior-Altarescu/mylitedb' && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Stage public guides only
+        run: |
+          mkdir guides
+          cp -R docs GUIDE.md COMPATIBILITY.md .github/guides/*.md guides/
+          printf 'title: MyLiteDB\ntheme: jekyll-theme-primer\nbaseurl: /mylitedb\nplugins: [jekyll-relative-links]\n' > guides/_config.yml
+      - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
+        with:
+          source: ./guides
+          destination: ./_site
+      - run: test -s _site/index.html && test -s _site/GUIDE.html
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
+        with:
+          retention-days: 1
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346

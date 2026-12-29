@@ -1,35 +1,21 @@
-# mylitedb v0.1.0-rc.10
+# Manual npm releases
 
-This documentation release adds a 40-second walkthrough and runnable examples. The database engine is unchanged from rc.9. This prerelease targets MySQL 8.4 and newer integration tests. Install the exact version for reproducible fixtures.
+Pushes, tags, pull requests and scheduled jobs never publish to npm. CI builds archives for testing. Only the repository owner can start the separate Manual npm release workflow. Run it only after deciding to release.
 
-```sh
-npm install --save-dev --save-exact mylitedb@0.1.0-rc.10 mysql2
-```
+1. Check out main with full history and tags. Run `node .github/scripts/plan.mjs` to see the proposed version and `git rev-parse HEAD` for the full commit.
+2. In GitHub Actions select [Manual npm release](https://github.com/Lior-Altarescu/mylitedb/actions/workflows/publish.yml). Select main, enter the exact version and commit, then run the workflow. This explicitly authorizes publication to latest.
+3. Verify the npm version and GitHub Release. A new commit never authorizes another release.
 
-- Use INTERSECT and EXCEPT with DISTINCT or ALL, grouped ADD COLUMN migrations, invisible columns and prefix indexes.
-- Test default roles, account management privileges, TLS and single-byte character set conversions.
-- Stop replica SQL threads at GTID boundaries, replay ENUM and SET row events and follow additive schema changes.
+The first proposed stable release is **1.5.0**. The planner advances one minor version from the last verified stable tag. Disposable builds stamp the npm and Cargo manifests and lockfiles together so the server handshake matches the package. Source versions stay unchanged.
 
-Local comparisons matched 1,449 SQL and protocol scenarios and 58 replication observations on each of MySQL 8.4.10, 9.7.4, 26.7.0 and 26.10.0. See the [roadmap](https://github.com/Lior-Altarescu/mylitedb/blob/v0.1.0-rc.10/docs/mysql-roadmap.md) for remaining limitations, including multi-source replication and InnoDB locking.
+## Gates
 
-Use synthetic credentials and trusted local fixtures. Account binlog export can include password verifiers.
+Build and test Linux x64 and ARM64, macOS Intel, Windows x64 and both Wasm bindings. Standard builds cross-compile Apple Silicon on Intel and verify architecture and signature. For an additional runtime check choose native_mac in Build and test MyLiteDB. Audit dependencies, scan history, run MySQL comparisons and inspect the archive.
 
-## Automated npm releases
+Only the manual publisher requests npm credentials. It checks the tarball digest, package name and version, then publishes with OIDC and provenance. A clean consumer verifies the installed archive and executes a query before the workflow records the release tag.
 
-The GitHub Actions workflow in `.github/workflows/publish.yml` publishes the public `mylitedb` package on a published GitHub Release. The v0.1.0-rc.10 tag push publishes directly to `latest` so the default npm page includes the walkthrough. Later GitHub Releases for rc.9 and rc.10 skip npm publication. Branch pushes, other tag pushes, drafts and manual workflow runs do not publish.
+Keep the repository public. Use standard hosted runners and retain artifacts for one day. The publisher uses the main-only npm-production environment and publish.yml.
 
-### One-time setup
+## Recovery
 
-1. Merge the workflow into the default branch and enable GitHub Actions.
-2. In [npm package settings](https://www.npmjs.com/package/mylitedb/access), add a GitHub Actions trusted publisher for owner `Lior-Altarescu`, repository `mylitedb`, workflow filename `publish.yml`. Leave the environment blank. No npm token is needed.
-3. In GitHub Actions, select **Publish npm package** and **Run workflow**. This builds and tests the package and uploads the tarball without requesting publishing credentials. Only a real release exercises npm authorization.
-
-### Publish a version
-
-1. Update the package version and both Rust manifests and lockfiles together. Choose a version that has never been published. Commit the changes and ensure the tagged commit contains the workflow.
-2. Publish a GitHub Release with a tag exactly matching `v` followed by the package version. Mark versions such as `v0.1.0-rc.9` as prereleases for the `next` channel. Publish stable versions such as `v0.1.0` as regular releases for `latest`.
-3. Check the workflow result and run `npm view mylitedb dist-tags --json`. The publish job uses GitHub OIDC to publish the same tarball that passed the dry run.
-
-The workflow builds the Linux and macOS x64 and arm64 servers and Windows x64 server from source, regenerates the Node and browser bindings, and runs the test suites. A failed build or test blocks publishing.
-
-The package job updates the README release link, channel badge and pinned install commands before packing. It checks the README inside the archive. After npm succeeds, the `sync-readme` job updates those same entries on the default branch. Manual dry runs leave GitHub unchanged. Branch rules must allow the workflow to commit README changes. If that step fails, fix the branch permissions and rerun only the failed job to avoid publishing twice.
+Retry failed jobs on the original approved manual run. A successful upload followed by a verification failure does not require another upload. A conflicting version or digest stops publication. Investigate before retrying. Never move verified release tags.

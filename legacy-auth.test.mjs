@@ -99,6 +99,7 @@ test("legacy opt-in accepts implicit password accounts and revokes access on pas
   withServer(async server => {
     const password = generate();
     const credentials = { user: "implicit_login", password };
+    await assert.rejects(server.query("CREATE USER 'implicit_login' IDENTIFIED BY *"), { errno: 1064 });
     await server.query("CREATE USER 'implicit_login' IDENTIFIED BY ?", [password]);
     await server.query("GRANT ALL PRIVILEGES ON *.* TO 'implicit_login'@'%'");
     await server.query("FLUSH PRIVILEGES");

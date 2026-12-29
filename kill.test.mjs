@@ -148,8 +148,33 @@ test("INSERT waits for SLEEP values and can be interrupted before writing", asyn
       await assert.rejects(writer.query("INSERT INTO waits VALUES (SLEEP(-1))"), { errno: 1210 });
       assert.deepEqual((await writer.query("SELECT id FROM waits ORDER BY id"))[0],
         [{ id: 0 }, { id: 0 }, { id: 7 }]);
+      await server.query("SET SESSION lock_wait_timeout=1");
+      await server.query("DROP TABLE waits");
     } finally {
       await writer.end();
     }
+  }, { executable: process.env.MYLITEDB_TEST_BINARY });
+});
+
+test("DROP waits for a sleeping INSERT before recreating its table", async () => {
+  await helpers.withServer(async server => {
+    const writer = await server.connect();
+    try {
+      await server.query("CREATE TABLE pending_rows(id INT)");
+      const insert = writer.query("INSERT INTO pending_rows (id) VALUES (SLEEP(0.4))");
+      const deadline = Date.now() + 3000;
+      while (!(await server.query("SHOW PROCESSLIST")).some(
+        row => row.Id === writer.threadId && row.State === "User sleep",
+      )) {
+        assert.ok(Date.now() < deadline);
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      await server.query("CREATE TABLE unrelated(id INT)");
+      const drop = server.query("DROP TABLE IF EXISTS pending_rows");
+      const [[result]] = await Promise.all([insert, drop]);
+      assert.equal(result.affectedRows, 1);
+      await server.query("CREATE TABLE pending_rows(id INT)");
+      assert.deepEqual(await server.query("SELECT * FROM pending_rows"), []);
+    } finally { await writer.end(); }
   }, { executable: process.env.MYLITEDB_TEST_BINARY });
 });

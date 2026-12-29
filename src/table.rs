@@ -1241,7 +1241,12 @@ impl Table {
                     _ => db.insert_value(e, args).map(Some),
                 }).collect::<Result<_>>()?);
             }
-            db.wait_for_sleep(delay, crate::INSERT_SLEEP_PENDING)?;
+            if let Err(error) = db.wait_for_sleep(delay, crate::INSERT_SLEEP_PENDING) {
+                if error == crate::INSERT_SLEEP_PENDING {
+                    db.hold_insert_target(db.table_key(&i.table_name)?);
+                }
+                return Err(error);
+            }
             batch
         };
         let table = &table_name(&i.table_name)?.value;

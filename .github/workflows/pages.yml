@@ -22,7 +22,7 @@ jobs:
       - name: Stage public guides only
         run: |
           mkdir guides
-          cp -R docs GUIDE.md COMPATIBILITY.md .github/guides/*.md guides/
+          cp -R docs GUIDE.md COMPATIBILITY.md .github/guides/{index.html,_layouts,site.css,site.js} guides/
           printf 'title: MyLiteDB\ntheme: jekyll-theme-primer\nbaseurl: /mylitedb\nplugins: [jekyll-relative-links]\n' > guides/_config.yml
       - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
         with:

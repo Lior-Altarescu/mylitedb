@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdtemp, rm, stat, symlink } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -76,6 +76,27 @@ test("private storage rejects shared directories and symbolic links", unix, asyn
       await server.query("CREATE TABLE fixtures(id INT)");
       assert.equal((await stat(join(dataDir, "mylitedb-tables-v1.json"))).mode & 0o077, 0);
     }, { executable, dataDir });
+  } finally { await rm(dataDir, { recursive: true, force: true }); }
+});
+
+test("account snapshots protect verifiers and require the original private key", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "mylite-snapshot-"));
+  const key = join(dataDir, ".mylitedb-accounts-v1.key");
+  const path = join(dataDir, "mylitedb-tables-v1.json");
+  try {
+    await withServer(async server => {
+      await server.query("CREATE USER 'fixture_user' IDENTIFIED BY ? PASSWORD HISTORY 2",
+        [randomBytes(24).toString("hex")]);
+      const snapshot = await readFile(path, "utf8");
+      assert.ok(snapshot.includes('"sealed_v1"'));
+      assert.ok(!snapshot.includes('"verifier"') && !snapshot.includes('"password_records"'));
+      if (process.platform !== "win32") assert.equal((await stat(key)).mode & 0o077, 0);
+    }, { executable, dataDir });
+    await writeFile(key, randomBytes(32));
+    await assert.rejects(MyLiteDBServer.start({ executable, dataDir }), /Invalid table snapshot/);
+    await rm(key);
+    await assert.rejects(MyLiteDBServer.start({ executable, dataDir }), /Invalid table snapshot/);
+    assert.ok(!existsSync(key));
   } finally { await rm(dataDir, { recursive: true, force: true }); }
 });
 

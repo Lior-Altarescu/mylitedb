@@ -1,6 +1,7 @@
 // Standalone native test servers only. Save the complete committed image,
 // including the GTID history which identifies the committed rows.
 use super::*;
+mod credentials;
 mod programs;
 mod relay;
 use crate::admin::storage::Store;
@@ -35,6 +36,7 @@ impl CheckpointDraft {
 
 pub(crate) struct TableStore {
     file: Store,
+    account_key: credentials::Identity,
     alternate: std::cell::Cell<bool>,
     checkpoints: RefCell<Checkpoints>,
     pending: RefCell<Option<Checkpoints>>,
@@ -275,6 +277,8 @@ impl Database {
         image["release"] = json!(self.release_name());
         drop(pending);
         drop(committed);
+        credentials::seal(store, &mut image)
+            .map_err(|_| "1105 HY000 Failed to save table snapshot")?;
         let body = image.to_string();
         let data = format!("{}\n{body}", crate::binary::checksum(&body));
         require(
@@ -379,7 +383,12 @@ impl Database {
         Ok(())
     }
 
-    fn restore_tables(&mut self, bytes: &[u8]) -> Result<Option<Restored>> {
+    fn restore_tables(
+        &mut self,
+        store: &Store,
+        account_key: &credentials::Identity,
+        bytes: &[u8],
+    ) -> Result<Option<Restored>> {
         let (sum, body) = std::str::from_utf8(bytes)
             .map_err(|_| INVALID)?
             .split_once('\n')
@@ -388,7 +397,8 @@ impl Database {
             sum == crate::binary::checksum(body),
             INVALID,
         )?;
-        let image: Value = serde_json::from_str(body).map_err(|_| INVALID)?;
+        let mut image: Value = serde_json::from_str(body).map_err(|_| INVALID)?;
+        credentials::open(store, account_key, &mut image)?;
         require(image["release"] == self.release_name(), INVALID)?;
         self.restore_data(&image)?;
         // Snapshots written before GTID support have neither field.
@@ -569,9 +579,10 @@ impl Database {
         if data.is_none() && file.read(snapshot_file(!alternate), LIMIT)?.is_some() {
             return Err(io::Error::other("Missing active table snapshot"));
         }
+        let account_key = credentials::Identity::new();
         let saved = match &data {
             Some(bytes) => self
-                .restore_tables(bytes)
+                .restore_tables(&file, &account_key, bytes)
                 .map_err(|_| io::Error::other("Invalid table snapshot or incompatible release"))?,
             None => None,
         };
@@ -601,6 +612,7 @@ impl Database {
         };
         self.table_store = Some(Rc::new(TableStore {
             file,
+            account_key,
             alternate: alternate.into(),
             uuid,
             ids: ids.into(),

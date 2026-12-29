@@ -493,12 +493,20 @@ mod tests {
         }
     }
 
-    fn interrupted(tries: u32) -> Cluster {
+    fn credential() -> String {
+        format!(
+            "{:016x}{:016x}",
+            getrandom::u64().unwrap(),
+            getrandom::u64().unwrap()
+        )
+    }
+
+    fn interrupted(tries: u32, password: &str) -> Cluster {
         let mut cluster = Cluster(Vec::new(), None);
         for index in 0..3 {
             let port = 33061 + index;
             let mut db = Database::for_version("8.4").unwrap();
-            db.configure_server("root", "fixture", port, index as usize + 1);
+            db.configure_server("root", password, port, index as usize + 1);
             let mut node = Node::new(db, port, 0, false).unwrap();
             node.standalone = true;
             for sql in [
@@ -511,12 +519,15 @@ mod tests {
             ] {
                 node.db.execute(sql, &[]).unwrap();
             }
-            node.db.set_group_recovery("root", "fixture").unwrap();
+            node.db.set_group_recovery("root", password).unwrap();
             cluster.0.push(node);
         }
         cluster.install_view(&[0, 1, 2]);
         cluster.control(1, "isolate", 0).unwrap();
-        cluster.0[1].db.set_group_recovery("root", "wrong").unwrap();
+        cluster.0[1]
+            .db
+            .set_group_recovery("root", &credential())
+            .unwrap();
         cluster.control(1, "heal", 0).unwrap();
         assert!(!cluster.0[1].db.group_online());
         cluster
@@ -524,13 +535,14 @@ mod tests {
 
     #[test]
     fn rejoin_rechecks_credentials_at_the_deadline_without_event_scheduler() {
-        let mut cluster = interrupted(2);
+        let password = &credential();
+        let mut cluster = interrupted(2, password);
         let retry = cluster.0[1].group_retry.unwrap();
         assert_eq!(retry.remaining, 1);
         assert!(cluster.scheduling());
         cluster.0[1]
             .db
-            .set_group_recovery("root", "fixture")
+            .set_group_recovery("root", password)
             .unwrap();
         cluster.retry_groups(retry.due - Duration::from_millis(1));
         assert!(!cluster.0[1].db.group_online());
@@ -543,9 +555,10 @@ mod tests {
     #[test]
     fn rejoin_exhaustion_counts_the_initial_attempt() {
         for tries in [0, 1] {
-            assert!(interrupted(tries).0[1].group_retry.is_none());
+            assert!(interrupted(tries, &credential()).0[1].group_retry.is_none());
         }
-        let mut cluster = interrupted(3);
+        let password = &credential();
+        let mut cluster = interrupted(3, password);
         let first = cluster.0[1].group_retry.unwrap().due;
         cluster.retry_groups(first);
         let last = cluster.0[1].group_retry.unwrap();
@@ -554,7 +567,7 @@ mod tests {
         cluster.retry_groups(last.due);
         cluster.0[1]
             .db
-            .set_group_recovery("root", "fixture")
+            .set_group_recovery("root", password)
             .unwrap();
         cluster.retry_groups(last.due + REJOIN_INTERVAL);
         assert!(!cluster.0[1].db.group_online());
@@ -564,11 +577,12 @@ mod tests {
     #[test]
     fn stop_and_restart_cancel_pending_recovery() {
         for action in ["stop", "restart", "crash", "remove"] {
-            let mut cluster = interrupted(2);
+            let password = &credential();
+            let mut cluster = interrupted(2, password);
             let due = cluster.0[1].group_retry.unwrap().due;
             cluster.0[1]
                 .db
-                .set_group_recovery("root", "fixture")
+                .set_group_recovery("root", password)
                 .unwrap();
             if action == "stop" {
                 cluster.0[1]

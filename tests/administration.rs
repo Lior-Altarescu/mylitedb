@@ -1,10 +1,11 @@
+mod support;
 use mylite::Database;
 #[test]
 fn accounts_and_processes() {
     let mut root = Database::for_version("8.4").unwrap();
     assert_eq!(Database::for_version("8.0").unwrap().release_name(), "8.0.46");
     assert!(Database::for_version("8.1").is_err());
-    root.configure_server("root", "", 3306, 1);
+    root.configure_server("root", &support::server_password(), 3306, 1);
     root.exec("CREATE USER 'reader'@'%' IDENTIFIED BY ''; GRANT SELECT, INSERT ON ddl_test.* TO 'reader'@'%'; CREATE TABLE t(id INT PRIMARY KEY)",false).unwrap();
     let mut c = root.session().unwrap();
     c.login("reader", &[], &[]).unwrap();
@@ -84,7 +85,7 @@ fn text_widths_are_bytes() {
 #[test]
 fn session_roles_and_admin_option() {
     let mut db = Database::for_version("8.4").unwrap();
-    db.configure_server("root", "", 3306, 1);
+    db.configure_server("root", &support::server_password(), 3306, 1);
     db.exec("CREATE ROLE 'auditor','editor'; CREATE USER 'manager'; CREATE USER 'member'; GRANT 'auditor' TO 'manager' WITH ADMIN OPTION; GRANT 'editor' TO 'manager'; SET DEFAULT ROLE 'auditor' TO 'manager';",false).unwrap();
     let mut manager = db.session().unwrap();
     manager.login("manager", &[], &[]).unwrap();
@@ -114,7 +115,7 @@ fn session_roles_and_admin_option() {
 #[test]
 fn trigger_ownership_uses_current_catalog_and_authorization() {
     let mut root = Database::for_version("8.4").unwrap();
-    root.configure_server("root", "", 3306, 1);
+    root.configure_server("root", &support::server_password(), 3306, 1);
     root.exec(
         "CREATE TABLE t(v INT);
          CREATE TABLE other(v INT);
@@ -206,7 +207,7 @@ fn trigger_checks_access_only_for_rows_and_branches_that_execute() {
 #[test]
 fn procedure_role_and_effective_identity() {
     let mut root = Database::for_version("8.4").unwrap();
-    root.configure_server("root", "", 3306, 1);
+    root.configure_server("root", &support::server_password(), 3306, 1);
     root.exec(
         "CREATE ROLE 'writer';
          CREATE USER 'actor'@'localhost';
@@ -263,7 +264,7 @@ fn procedure_role_and_effective_identity() {
 #[test]
 fn delegate_only_authorized_columns_and_revoke_atomically() {
     let mut root = Database::for_version("8.4").unwrap();
-    root.configure_server("root", "", 3306, 1);
+    root.configure_server("root", &support::server_password(), 3306, 1);
     root.exec(
         "CREATE TABLE stock (id INT PRIMARY KEY, qty INT, cost INT);
          CREATE USER 'editor'@'localhost';
@@ -304,7 +305,7 @@ fn delegate_only_authorized_columns_and_revoke_atomically() {
 #[test]
 fn trigger_requires_each_referenced_old_and_new_column() {
     let mut root = Database::for_version("8.4").unwrap();
-    root.configure_server("root", "", 3306, 1);
+    root.configure_server("root", &support::server_password(), 3306, 1);
     root.exec(
         "CREATE TABLE input_values (id INT PRIMARY KEY, x INT, y INT);
          INSERT INTO input_values VALUES(1,2,3);

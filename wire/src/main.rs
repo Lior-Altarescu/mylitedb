@@ -831,12 +831,12 @@ fn worker(
     }
 }
 fn new_salt() -> Option<[u8; 20]> {
-    let mut salt = [0; 20];
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 20];
+    let salt = getrandom::fill_uninit(&mut buffer).ok()?;
     // MySQL challenges are non-NUL ASCII. Connector/J reads the seed as
     // text before converting it back to bytes for caching_sha2_password.
     let mut remaining = &mut salt[..];
     while !remaining.is_empty() {
-        getrandom::fill(remaining).ok()?;
         let mut used = 0;
         for i in 0..remaining.len() {
             let byte = remaining[i] & 0x7f;
@@ -846,8 +846,22 @@ fn new_salt() -> Option<[u8; 20]> {
             }
         }
         remaining = &mut remaining[used..];
+        if !remaining.is_empty() {
+            getrandom::fill(remaining).ok()?;
+        }
     }
-    Some(salt)
+    salt.try_into().ok()
+}
+
+#[test]
+fn fresh_login_challenges_are_connector_safe() {
+    let first = new_salt().unwrap();
+    let second = new_salt().unwrap();
+    assert_ne!(first, second);
+    assert!(first
+        .iter()
+        .chain(&second)
+        .all(|&b| b.is_ascii() && b != 0 && b != b'$'));
 }
 fn accept<T: Read + Write + Send + 'static>(
     stream: T,

@@ -1,10 +1,11 @@
+mod support;
 use mylite::Database;
 use serde_json::json;
 
 #[test]
 fn metadata_timeout_is_session_scoped_and_independent_from_row_locks() {
     let mut root = Database::for_version("8.4").unwrap();
-    root.configure_server("root", "", 3306, 1);
+    root.configure_server("root", &support::server_password(), 3306, 1);
     let mut old = root.session().unwrap();
     root.execute("SET GLOBAL lock_wait_timeout=12", &[])
         .unwrap();
@@ -41,7 +42,7 @@ fn metadata_timeout_is_session_scoped_and_independent_from_row_locks() {
 #[test]
 fn global_defaults_and_persisted_charset_and_flush_settings() {
     let mut db = Database::for_version("8.4").unwrap();
-    db.configure_server("root", "", 3306, 1);
+    db.configure_server("root", &support::server_password(), 3306, 1);
     db.exec("SET GLOBAL sync_binlog=10; SET GLOBAL innodb_flush_log_at_trx_commit=2; SET GLOBAL binlog_expire_logs_seconds=60; SET GLOBAL max_connections=199; SET GLOBAL innodb_max_dirty_pages_pct=30", false).unwrap();
     let read="SELECT @@global.sync_binlog AS s, @@global.innodb_flush_log_at_trx_commit AS f, @@global.binlog_expire_logs_seconds AS b, @@global.max_connections AS m, @@global.innodb_max_dirty_pages_pct AS d";
     assert_eq!(

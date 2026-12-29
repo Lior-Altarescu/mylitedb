@@ -29,7 +29,7 @@ fn migration_settings_validate_before_applying() {
         ),
     ] {
         let err = db.execute(sql, &[]).unwrap_err();
-        assert!(err.starts_with(code), "{err}");
+        assert!(err.starts_with(code));
         assert_eq!(db.execute(state, &[]).unwrap()["rows"], expected);
     }
 }

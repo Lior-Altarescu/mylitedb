@@ -1927,8 +1927,10 @@ async function reopenGroup(t,version,binlog,check,scenario,beforeShutdown) {
   if (scenario==="duplicate identity") {
     const {copyFile}=await import("node:fs/promises");
     const {join}=await import("node:path");
-    const path=o=>join(o.dataDir,"mylitedb-tables-v1.json");
-    await copyFile(path(first),path(second));
+    // Clone the complete node identity so startup reaches the duplicate UUID check.
+    for (const file of ["mylitedb-tables-v1.json", ".mylitedb-accounts-v1.key"]) {
+      await copyFile(join(first.dataDir,file),join(second.dataDir,file));
+    }
   }
   await withServer(async a=>{
     await run(1,a);

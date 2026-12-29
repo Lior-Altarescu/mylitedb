@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { nativeVerifier } from "./tests/native-verifier.mjs";
+import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import mysql from "mysql";
@@ -76,8 +77,7 @@ test("replacing the startup password revokes the original legacy verifier", () =
 test("legacy mysql authenticates imported native verifiers without exposing them", () =>
   withServer(async server => {
     const password = generate();
-    const digest = input => createHash("sha1").update(input).digest();
-    const verifier = "*" + digest(digest(password)).toString("hex").toUpperCase();
+    const verifier = nativeVerifier(password);
     await server.query("CREATE USER 'u2-s5'@'%' IDENTIFIED WITH mysql_native_password AS ?", [verifier]);
     await server.query("GRANT SELECT ON `m4-q9`.* TO 'u2-s5'@'%'");
     await legacy(server, { user: "u2-s5", password });

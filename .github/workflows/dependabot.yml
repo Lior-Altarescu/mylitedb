@@ -1,36 +1,49 @@
 name: Review dependency updates
 on:
   workflow_run:
-    workflows: [Dependency security, MySQL differential tests]
+    workflows: [Dependency security, MySQL differential tests, Build and test MyLiteDB]
     types: [completed]
+  # Retry if the last workflow finished before the CodeQL gate appeared.
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
-  group: review-dependency-${{ github.event.workflow_run.head_sha }}
+  group: review-dependency-updates
   cancel-in-progress: false
 
 jobs:
   review:
     if: >-
+      github.ref == 'refs/heads/main' &&
       vars.ENABLE_DEPENDABOT_REVIEW == 'true' &&
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.head_branch, 'dependabot/')))
+    environment: dependency-review
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: write
-      pull-requests: write
     steps:
-      # workflow_run uses trusted main. Never load PR code, caches or artifacts.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Only trusted main. Never load PR code, caches or artifacts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: .github/scripts
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.DEPENDENCY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DEPENDENCY_APP_PRIVATE_KEY }}
+          permission-actions: read
+          permission-checks: read
+          permission-contents: write
+          permission-pull-requests: write
       - run: python3 -I .github/scripts/review.py
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}

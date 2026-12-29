@@ -1,21 +1,41 @@
 # Dependency updates
 
-Dependabot rebases conflicting branches automatically. The Rust crates share one
-workspace lockfile. Prisma's CLI, adapter and client update together. The Wasm
-build installs the exact CLI version from Cargo.lock.
+Dependabot checks npm, Cargo, GitHub Actions and the Go comparison driver weekly.
+Enable Dependabot alerts and security updates in repository security settings
+for advisory-driven fixes between scheduled runs.
 
-## Repository settings
+## Optional automatic approval and merge
 
-Keep Actions read-only by default with automatic PR approvals disabled.
-Dependabot proposes updates. Merge reviewed PRs as a maintainer after CI.
-Merges made with the built-in Actions token do not start a main push workflow.
-Leave ENABLE_DEPENDABOT_REVIEW unset. No personal access token is needed.
+The reviewer is off until the repository owner completes the following setup.
+Keep the default Actions token read-only and automatic Actions approvals disabled.
 
-For a stale branch, request a Dependabot rebase. For a failing update,
-fix the compatibility issue on a separate branch and rerun both workflows.
-Do not disable the audits or force-merge a failing update.
+1. [Register a private GitHub App](https://github.com/settings/apps/new?public=false&webhook_active=false&contents=write&pull_requests=write&checks=read&actions=read)
+   and install it only on this repository. Grant read
+   access to Actions and Checks, and read/write access to Contents and Pull requests.
+   Disable webhooks. Do not grant administration or workflow write access.
+2. Allow that App **only via pull requests** on the
+   [owner-only update ruleset](https://github.com/Lior-Altarescu/mylitedb/settings/rules/30785086).
+   Leave the separate required checks and history rulesets intact. Never grant
+   a bypass for CI or direct pushes.
+3. Create the [GitHub Actions environment](https://github.com/Lior-Altarescu/mylitedb/settings/environments) `dependency-review` restricted to
+   the `main` branch. Set the environment variable `DEPENDENCY_APP_CLIENT_ID`
+   and store the private key in the environment secret `DEPENDENCY_APP_PRIVATE_KEY`.
+   Never paste the key in a PR, issue, chat, or source file.
+4. Set the [repository Actions variable](https://github.com/Lior-Altarescu/mylitedb/settings/variables/actions) `ENABLE_DEPENDABOT_REVIEW` to `true`.
+   Run **Review dependency updates** on main. Set the variable to `false`
+   to stop automation. Revoke the installation to remove access.
 
-Core SQL parsing still uses the 0.53 AST. The wire tokenizer supports 0.64.
-Prisma's v8 CLI lacks the MySQL generation and migration interfaces used
-by this suite. Revisit these migrations separately. The version update
-filters do not suppress Dependabot security alerts.
+The trusted workflow checks the latest PR commit after CI and every six hours.
+Only a single verified Dependabot commit based on current main qualifies.
+The reviewer checks the file list, versions, strict ruleset, package build,
+security audit, MySQL comparisons and CodeQL. It checks the branch and commit
+again before merging. Merges trigger normal main CI and never publish npm.
+
+Only stable minor and patch updates and compatible pre-1.0 patches qualify.
+Workflow edits, major versions, 0.x minor upgrades, failed tests, missing checks,
+stale branches and unrecognized metadata need manual review. Ask Dependabot
+to rebase a stale PR. Fix breaking changes separately without bypassing CI.
+
+The core SQL parser uses the 0.53 AST and the wire tokenizer uses 0.64.
+Prisma v8 removed CLI interfaces used by the integration suite.
+Keep these migrations separate from routine updates.

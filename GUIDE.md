@@ -1,6 +1,6 @@
 # mylitedb user guide
 
-[Overview and installation](README.md) · [Compatibility and test results](COMPATIBILITY.md)
+[Overview and installation](https://github.com/Lior-Altarescu/mylitedb#installation) · [Compatibility and test results](COMPATIBILITY.md)
 
 ## Quick start
 
@@ -128,7 +128,7 @@ afterAll(async () => { await server?.stop(); });
 - For trusted SQL scripts, use `const c = await server.connect({ multipleStatements: true })` and `await c.query(sql)`. Results follow statement order. Execution stops at the first error and earlier commits remain. Keep this option disabled for untrusted input.
 - `MyLiteDBCluster.start({ replicas: 2 })` from `mylitedb/cluster` starts one primary and two replicas. Pass `coPrimary: true` for a writable first replica. This uses one replica slot, so `replicas: 1` makes a pair and `replicas: 2` adds one read-only replica. The maximum replica count is 32. Stopping any node ends the shared process.
 - `cluster.waitForReplication({ timeout: 5000 })` waits for every replica. `cluster.promote(i)` selects the current zero-based replica index, rejects stale histories and switches the old primary to read-only. Read `cluster.primary` again after promotion.
-- For a single Jest or Vitest test, return the promise from `withServer` or `withCluster` in `mylitedb/testing`. See the [examples](README.md#tcp-and-replication).
+- For a single Jest or Vitest test, return the promise from `withServer` or `withCluster` in `mylitedb/testing`. See the [examples](https://github.com/Lior-Altarescu/mylitedb#tcp-and-replication).
 
 ### Local fixture imports
 
@@ -236,7 +236,7 @@ Use `REQUIRE SUBJECT '/CN=client' AND ISSUER '/CN=test-ca'` to restrict certific
 
 Supply either `initFile` (a path or file URL) or `initSql` (SQL text) to the server or cluster. The script runs in the selected database before the listener is ready. With `dataDir` it runs only when creating the initial snapshot. An SQL error or an open transaction rejects startup. Cluster nodes begin with independent copies of the same initialized state. Use SQL statements supported by the engine and omit mysql client commands such as SOURCE.
 
-The [fixture example](README.md#load-a-fixture-and-connect-an-application) uses `MyLiteDBContainer`. Its builder also accepts `withUsername`, `withPassword` and `withInitSql`. The configured startup account is an administrator. Create additional SQL users for permission tests. `await server.createPool(options)` returns a mysql2 promise pool. Check out a single connection for an entire transaction and release it in a finally block. A node crash closes its managed pools. Create a fresh pool after restart.
+The [fixture example](https://github.com/Lior-Altarescu/mylitedb#load-a-fixture-and-connect-an-application) uses `MyLiteDBContainer`. Its builder also accepts `withUsername`, `withPassword` and `withInitSql`. The configured startup account is an administrator. Create additional SQL users for permission tests. `await server.createPool(options)` returns a mysql2 promise pool. Check out a single connection for an entire transaction and release it in a finally block. A node crash closes its managed pools. Create a fresh pool after restart.
 
 ### Persisted settings across processes
 
@@ -1064,7 +1064,7 @@ In a standalone embedded transaction, `CREATE TEMPORARY TABLE` and `DROP TEMPORA
 
 Use query(sql, params, { rowMode: 'array' }) to retain duplicate labels. exec(sql, { rowMode: 'array' }) parses a whole script up front and executes it statement by statement, returning one result per statement. It stops on execution errors. Earlier successful statements remain effective unless explicitly rolled back. Use query for bound parameters.
 
-See [sql-ddl-kit integration and reproduction notes](KIT.md) for the native client and the optional mysql-wasm catalog adapter.
+See [sql-ddl-kit integration and reproduction notes](https://github.com/Lior-Altarescu/mylitedb/blob/main/KIT.md) for the native client and the optional mysql-wasm catalog adapter.
 
 ### Cross-database queries
 

@@ -12,7 +12,7 @@ A fork shares unchanged data with the seed. You can create a fork for each test,
 
 ## What can another session see?
 
-Append this test to [the reusable fixture test](../README.md#test-with-a-reusable-fixture). Both connections share committed state. With autocommit disabled, the writer sees its own update while the reader still sees five pens.
+Append this test to [the reusable fixture test](https://github.com/Lior-Altarescu/mylitedb#test-with-a-reusable-fixture). Both connections share committed state. With autocommit disabled, the writer sees its own update while the reader still sees five pens.
 
 ```js
 test('a rolled-back sale never becomes visible to another session', t => {

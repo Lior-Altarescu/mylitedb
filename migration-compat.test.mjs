@@ -411,3 +411,64 @@ test("ALTER preserves multi-valued JSON keys and data across restart", () =>
     assert.equal(key.Expression, "CAST(`doc` AS UNSIGNED ARRAY)");
     assert.equal(key.Cardinality, 3);
   }, options));
+
+test("DROP PARTITION removes only the named LIST partitions and preserves indexes", () =>
+  withServer(async server => {
+    await server.query("CREATE TABLE pt (id INT) PARTITION BY LIST(id) (" +
+      "PARTITION p0 VALUES IN (0), PARTITION p1 VALUES IN (1))");
+    await server.query("INSERT INTO pt VALUES (0),(1)");
+    await server.query("ALTER TABLE pt DROP PARTITION `p0`");
+    assert.deepEqual(await server.query("SELECT * FROM pt"), [{id:1}]);
+    await assert.rejects(server.query("INSERT INTO pt VALUES (0)"), {errno:1526});
+    await assert.rejects(server.query("ALTER TABLE pt DROP PARTITION p1"), {errno:1508});
+    await server.query("CREATE TABLE grp (id INT PRIMARY KEY) PARTITION BY LIST(id) PARTITIONS 3 (" +
+      "PARTITION a VALUES IN (0,3), PARTITION b VALUES IN (1,4), PARTITION c VALUES IN (2,5))");
+    await server.query("INSERT INTO grp VALUES (0),(1),(2),(3),(4),(5)");
+    await assert.rejects(server.query("ALTER TABLE grp DROP PARTITION a, missing"), {errno:1507});
+    assert.equal((await server.query("SELECT * FROM grp")).length, 6);
+    await server.query("ALTER TABLE grp DROP PARTITION `A`,c");
+    await server.restart();
+    assert.deepEqual(await server.query("SELECT id FROM grp ORDER BY id"), [{id:1},{id:4}]);
+    await assert.rejects(server.query("INSERT INTO grp VALUES (4)"), {errno:1062});
+    assert.deepEqual(await server.query("SELECT partition_name AS p, partition_ordinal_position AS n " +
+      "FROM information_schema.partitions WHERE table_name='grp'"), [{p:"b",n:1}]);
+    const ddl = (await server.query("SHOW CREATE TABLE grp"))[0]["Create Table"];
+    await server.query(ddl.replace("grp", "restored"));
+  }, options));
+
+test("ALTER COPY accepts case-sensitive latin1 and validates the character set", () =>
+  withServer(async server => {
+    await server.query("CREATE TABLE u (id INT, name VARCHAR(36))");
+    await server.query("INSERT INTO u VALUES (1,'abc'),(2,'ABC')");
+    const alter = "ALTER TABLE u ALGORITHM=COPY, MODIFY COLUMN name VARCHAR(36) ";
+    await server.query(alter + "CHARACTER SET latin1 COLLATE latin1_general_cs");
+    await assert.rejects(server.query(alter + "CHARACTER SET utf8mb4 COLLATE latin1_general_cs"), {errno:1253});
+    await assert.rejects(server.query(alter + "CHARACTER SET latin1 COLLATE latin1_missing"), {errno:1273});
+    assert.deepEqual(await server.query("SELECT id FROM u WHERE name='abc'"), [{id:1}]);
+    assert.deepEqual(await server.query("SELECT character_set_name AS cs, collation_name AS co " +
+      "FROM information_schema.columns WHERE table_name='u' AND column_name='name'"),
+      [{cs:"latin1",co:"latin1_general_cs"}]);
+  }, options));
+
+test("DROP PARTITION checks privileges and uses the old RANGE boundaries", () =>
+  withServer(async server => {
+    await server.query("CREATE TABLE rangeset (id INT PRIMARY KEY) PARTITION BY RANGE(id) " +
+      "SUBPARTITION BY HASH(id) SUBPARTITIONS 2 (PARTITION lo VALUES LESS THAN (10), " +
+      "PARTITION mid VALUES LESS THAN (20), PARTITION hi VALUES LESS THAN MAXVALUE)");
+    await server.query("INSERT INTO rangeset VALUES (1),(11),(12),(21)");
+    await server.query("CREATE USER editor");
+    await server.query("GRANT SELECT, ALTER ON ddl_test.* TO editor");
+    const c = await server.connect({user:"editor",password:""});
+    try {
+      await assert.rejects(c.query("ALTER TABLE rangeset DROP PARTITION mid"), {errno:1142});
+    } finally { await c.end(); }
+    await assert.rejects(server.query("ALTER TABLE rangeset DROP PARTITION mid, mid"), {errno:1507});
+    await server.query("ALTER TABLE rangeset DROP PARTITION mid");
+    assert.deepEqual(await server.query("SELECT id FROM rangeset ORDER BY id"), [{id:1},{id:21}]);
+    await server.query("INSERT INTO rangeset VALUES (11)");
+    assert.deepEqual(await server.query("SELECT id FROM rangeset PARTITION(hi) ORDER BY id"), [{id:11},{id:21}]);
+    await server.query("CREATE TABLE plain (id INT)");
+    await assert.rejects(server.query("ALTER TABLE plain DROP PARTITION p0"), {errno:1505});
+    await server.query("CREATE TABLE hashed (id INT) PARTITION BY HASH(id) PARTITIONS 2");
+    await assert.rejects(server.query("ALTER TABLE hashed DROP PARTITION p0"), {errno:1512});
+  }, options));

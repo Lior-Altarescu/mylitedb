@@ -209,6 +209,7 @@ pub(super) struct Scheme {
     sub_to_days: bool,
     sub: Vec<usize>,
     parts: Vec<Part>,
+    definitions_start: usize,
 }
 impl Scheme {
     pub fn parse(t: &Table, tokens: &[Token]) -> Result<Self> {
@@ -314,6 +315,7 @@ impl Scheme {
                 "1503 HY000 unique key lacks partition columns",
             )?;
         }
+        let definitions_start = tokens.len() - p.0.len();
         let mut parts: Vec<Part> = vec![];
         if hash {
             require(
@@ -435,6 +437,7 @@ impl Scheme {
             vec![]
         };
         Ok(Self {
+            definitions_start,
             key_types,
             sub_key,
             fields,
@@ -447,6 +450,62 @@ impl Scheme {
             parts,
         })
     }
+    // Keep the original bounds, comments and explicit subpartition names.
+    // Only the outer definition list and an optional PARTITIONS count change.
+    pub(super) fn drop_partitions(
+        &self,
+        tokens: &mut Vec<Token>,
+        names: &BTreeSet<String>,
+    ) -> Result<BTreeSet<usize>> {
+        require(
+            matches!(
+                self.method.as_str(),
+                "RANGE" | "RANGE COLUMNS" | "LIST" | "LIST COLUMNS"
+            ),
+            "1512 HY000 DROP PARTITION can only be used on RANGE/LIST partitions",
+        )?;
+        let removed: BTreeSet<_> = self
+            .parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, part)| names.contains(&part.name).then_some(i))
+            .collect();
+        require(
+            removed.len() == names.len(),
+            "1507 HY000 Error in list of partitions to DROP",
+        )?;
+        let remaining = self.parts.len() - removed.len();
+        require(
+            remaining > 0,
+            "1508 HY000 Cannot remove all partitions, use DROP TABLE instead",
+        )?;
+        let (header, definitions) = tokens.split_at(self.definitions_start);
+        let mut updated = header.to_vec();
+        if let Some(i) = header
+            .windows(2)
+            .position(|pair| word(&pair[0]) == "PARTITIONS" && matches!(pair[1], Token::Number(..)))
+        {
+            updated[i + 1] = Token::Number(remaining.to_string(), false);
+        }
+        let parts = syntax::comma_parts(Cursor(definitions).group()?)?;
+        require(
+            parts.len() == self.parts.len(),
+            "invalid partition definition count",
+        )?;
+        updated.push(Token::LParen);
+        for (i, definition) in parts.into_iter().enumerate() {
+            if !removed.contains(&i) {
+                if updated.last() != Some(&Token::LParen) {
+                    updated.push(Token::Comma);
+                }
+                updated.extend_from_slice(definition);
+            }
+        }
+        updated.push(Token::RParen);
+        *tokens = updated;
+        Ok(removed)
+    }
+
     pub fn route(&self, row: &Row) -> Result<(usize, usize)> {
         let mut key: Row = self.fields.iter().map(|&i| row[i].raw()).collect();
         if self.to_days {

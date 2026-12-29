@@ -22,6 +22,7 @@ pub(crate) struct Options {
     pub partition: Vec<Token>,
     pub no_default: BTreeSet<String>,
     pub remove_partition: bool,
+    pub drop_partitions: BTreeSet<String>,
     pub charset: Option<String>,
     pub collation: Option<String>,
     pub modify_collations: std::collections::VecDeque<Option<String>>,
@@ -117,8 +118,8 @@ pub(crate) struct FunctionalPart {
     pub descending: bool,
 }
 
-// Split only at key-part boundaries. CAST and JSON paths can contain commas.
-fn key_parts(body: &[Token]) -> Result<Vec<&[Token]>> {
+// Split lists at top-level commas, leaving expressions and nested definition lists intact.
+pub(crate) fn comma_parts(body: &[Token]) -> Result<Vec<&[Token]>> {
     let mut parts = Vec::new();
     let mut start = 0;
     let mut i = 0;
@@ -262,7 +263,7 @@ pub(crate) fn item(tokens: &[Token], opts: &mut Options, out: &mut Vec<Token>) -
         }
         _ => (tokens, None),
     };
-    let parts = key_parts(body)?;
+    let parts = comma_parts(body)?;
     if parts.iter().any(|p| p.first() == Some(&Token::LParen)) {
         require(
             matches!(word(first).as_str(), "KEY" | "INDEX") && close + 1 == tokens.len(),

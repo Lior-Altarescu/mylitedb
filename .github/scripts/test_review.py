@@ -45,11 +45,18 @@ class ReviewTests(unittest.TestCase):
                 "commit": {"verification": {"verified": True}, "message": message(metadata())},
             }],
             "pulls/1/files": [{"filename": "Cargo.lock", "status": "modified"}],
-            "branches/main": {
-                "protected": True, "commit": {"sha": "old"},
-                "protection": {"required_status_checks": {
-                    "strict": True, "contexts": list(set.union(*review.CHECKS.values())),
+            "branches/main": {"protected": True, "commit": {"sha": "old"}},
+            "rules/branches/main": [
+                {"type": "pull_request"},
+                {"type": "required_status_checks", "parameters": {
+                    "strict_required_status_checks_policy": True,
+                    "required_status_checks": [{"context": c, "integration_id": 15368}
+                                               for c in review.REQUIRED],
                 }},
+            ],
+            "commits/new/check-runs?per_page=100": {
+                "total_count": 1,
+                "check_runs": [{"name": "CodeQL", "app": {"id": 57789}, "conclusion": "success"}],
             },
             "pulls/1/reviews": {}, "pulls/1/merge": {"merged": True},
         }
@@ -76,13 +83,30 @@ class ReviewTests(unittest.TestCase):
             (("pulls/1/merge", "PUT"), {"sha": "new", "merge_method": "squash"}),
         ])
 
+    def test_indirect_go_patch(self):
+        self.pr["changed_files"] = 2
+        self.data["pulls/1/commits"][0]["commit"]["message"] = "Indirect update"
+        mod = {"filename": review.GO_MOD, "status": "modified", "additions": 1, "deletions": 1}
+        sums = {"filename": "differential/go-driver/go.sum", "status": "modified"}
+        self.data["pulls/1/files"] = [mod, sums]
+        for old, new, allowed in [
+            ("1.1.0", "1.1.1", True), ("1.1.0", "1.2.0", True),
+            ("1.1.0", "2.0.0", False), ("0.2.1", "0.3.0", False),
+            ("1.1.1", "1.1.0", False), ("1.1.1", "1.1.2-rc.1", False),
+        ]:
+            mod["patch"] = f"-\texample.org/a v{old} // indirect\n+\texample.org/a v{new} // indirect"
+            self.assertEqual(bool(self.writes()), allowed)
+
     def test_reject_unsafe(self):
         for obj, key, change in [
             (self.pr["head"]["repo"], "full_name", "fork/project"),
             (self.pr["head"], "sha", "replaced"),
             (self.pr["user"], "id", 1), (self.pr, "commits", 2),
             (self.data["branches/main"], "protected", False),
-            (self.data["branches/main"], "protection", {}),
+            (self.data["rules/branches/main"][1]["parameters"], "required_status_checks", []),
+            (self.data["rules/branches/main"][1]["parameters"], "strict_required_status_checks_policy", False),
+            (self.data["commits/new/check-runs?per_page=100"]["check_runs"][0], "conclusion", "failure"),
+            (self.data["commits/new/check-runs?per_page=100"]["check_runs"][0]["app"], "id", 1),
             (self.data["branches/main"]["commit"], "sha", "moved"),
             (self.data["pulls/1/files"][0], "filename", "build.sh"),
             (self.data["pulls/1/commits"][0]["commit"]["verification"], "verified", False),

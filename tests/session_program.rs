@@ -136,7 +136,7 @@ fn endless_trigger_stops_and_rolls_back_prior_rows() {
     let err = db
         .execute("INSERT INTO queue VALUES(1),(2)", &[])
         .unwrap_err();
-    assert!(err.starts_with("1317 70100"), "{err}");
+    assert!(err.starts_with("1317 70100"));
     for table in ["queue", "audit"] {
         assert_eq!(
             db.execute(&format!("SELECT * FROM {table}"), &[]).unwrap()["rows"],

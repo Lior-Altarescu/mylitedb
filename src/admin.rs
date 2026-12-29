@@ -170,7 +170,23 @@ impl User {
         self.verifier = Self::password_verifier(p);
     }
     fn password_verifier(p: &str) -> Option<[u8; 32]> {
-        (!p.is_empty()).then(|| Sha256::digest(Sha256::digest(p.as_bytes())).into())
+        (!p.is_empty()).then(|| Self::fast_auth_token(p.as_bytes()))
+    }
+
+    // caching_sha2_password fast authentication requires exactly two SHA-256
+    // rounds for interoperability. This token is a protocol secret. The
+    // native snapshot layer seals it together with the password history.
+    fn fast_auth_token(input: &[u8]) -> [u8; 32] {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use ring::digest::{digest, SHA256};
+            let stage = digest(&SHA256, input);
+            digest(&SHA256, stage.as_ref()).as_ref().try_into().expect("SHA-256 length")
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Sha256::digest(Sha256::digest(input)).into()
+        }
     }
     fn permits(&self, action: &str, db: &str, table: &str) -> bool {
         self.grants.iter().any(|((d, t), p)| {
@@ -3308,7 +3324,7 @@ impl Database {
                         denied,
                     )?;
                 } else {
-                    let candidate = Sha256::digest(Sha256::digest(response));
+                    let candidate = User::fast_auth_token(response);
                     require(bool::from(candidate.as_slice().ct_eq(&hash)), denied)?;
                 }
             } else {

@@ -4,7 +4,8 @@ import { accountFields, passwordChangeMetadata, passwordDefaults, passwordExpira
 import { projectedViewPrivileges, viewColumnPrivileges, viewDefinerReads, viewDefinerWrites, writableViewPrivileges } from "./differential/column-privileges.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { nativeVerifier } from "./tests/native-verifier.mjs";
+import { randomBytes } from "node:crypto";
 import { MyLiteDBServer } from "mylitedb/server";
 import * as helpers from "mylitedb/testing";
 const executable = process.env.MYLITEDB_TEST_BINARY;
@@ -3660,8 +3661,7 @@ test("FLUSH_TABLES privilege, metadata timeout and disconnect release", () =>
 
 function referenceCredentials() {
   const password = randomBytes(24).toString("hex");
-  const sha1 = value => createHash("sha1").update(value).digest();
-  const verifier = "*" + sha1(sha1(password)).toString("hex").toUpperCase();
+  const verifier = nativeVerifier(password);
   return { password, verifier };
 }
 

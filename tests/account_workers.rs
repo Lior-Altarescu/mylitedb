@@ -1,10 +1,11 @@
+mod support;
 use mylite::Database;
 use serde_json::json;
 
 #[test]
 fn bare_user_with_host_and_no_password() {
     let mut db = Database::for_version("8.4").unwrap();
-    db.configure_server("root", "", 3306, 1);
+    db.configure_server("root", &support::server_password(), 3306, 1);
     db.execute(
         "CREATE USER IF NOT EXISTS u1@'10.%', u2@localhost, 'u@3'@'%'",
         &[],
@@ -32,7 +33,7 @@ fn bare_user_with_host_and_no_password() {
 fn worker_count_aliases_share_global_and_persisted_state() {
     for version in ["8.4", "9.7", "26.7", "26.10"] {
         let mut db = Database::for_version(version).unwrap();
-        db.configure_server("root", "", 3306, 1);
+        db.configure_server("root", &support::server_password(), 3306, 1);
         let check = |db: &mut Database, value: i64| {
             assert_eq!(
                 db.execute(

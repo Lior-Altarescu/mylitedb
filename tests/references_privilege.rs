@@ -1,9 +1,10 @@
+mod support;
 use mylite::Database;
 
 #[test]
 fn foreign_key_ddl_requires_references_on_parent() {
     let mut db = Database::for_version("8.4").unwrap();
-    db.configure_server("root", "", 3306, 1);
+    db.configure_server("root", &support::server_password(), 3306, 1);
     db.exec(
         "CREATE TABLE parent_ref(id INT PRIMARY KEY);
          CREATE TABLE child_ref(pid INT);

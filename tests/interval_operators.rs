@@ -1,3 +1,4 @@
+mod support;
 use mylite::Database;
 use serde_json::json;
 
@@ -23,7 +24,7 @@ fn interval_operators_share_date_arithmetic_and_bind_in_sql_order() {
 #[test]
 fn lock_monitor_can_compare_transaction_start_with_interval() {
     let mut db = Database::for_version("8.4").unwrap();
-    db.configure_server("root", "", 3306, 1);
+    db.configure_server("root", &support::server_password(), 3306, 1);
     db.exec("CREATE TABLE t(id INT PRIMARY KEY); INSERT INTO t VALUES(1); CREATE USER monitor; GRANT PROCESS ON *.* TO monitor", false).unwrap();
     let mut monitor = db.session().unwrap();
     monitor.login("monitor", &[], &[]).unwrap();
@@ -45,7 +46,7 @@ fn lock_monitor_can_compare_transaction_start_with_interval() {
 #[test]
 fn processlist_hides_other_sessions_without_process_privilege() {
     let mut db = Database::for_version("8.4").unwrap();
-    db.configure_server("root", "", 3306, 1);
+    db.configure_server("root", &support::server_password(), 3306, 1);
     db.execute("CREATE USER observer", &[]).unwrap();
     let mut observer = db.session().unwrap();
     observer.login("observer", &[], &[]).unwrap();

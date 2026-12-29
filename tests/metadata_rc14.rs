@@ -1,3 +1,4 @@
+mod support;
 use mylite::Database;
 use serde_json::json;
 
@@ -24,7 +25,7 @@ fn columns_report_text_charsets_and_normalized_generation_expressions() {
 #[test]
 fn innodb_trx_reports_distinct_locked_tables() {
     let mut db = Database::for_version("8.4").unwrap();
-    db.configure_server("root", "", 3306, 1);
+    db.configure_server("root", &support::server_password(), 3306, 1);
     db.exec("CREATE TABLE a(id INT PRIMARY KEY); CREATE TABLE b(id INT PRIMARY KEY); INSERT INTO a VALUES (1), (2); CREATE USER monitor; GRANT PROCESS ON *.* TO monitor", false).unwrap();
     let mut monitor = db.session().unwrap();
     monitor.login("monitor", &[], &[]).unwrap();

@@ -567,8 +567,16 @@ fn atom(t: &Token) -> Result<String> {
         Token::SingleQuotedString(s) | Token::DoubleQuotedString(s) | Token::Number(s, _) => {
             Ok(s.clone())
         }
-        Token::Mul => Ok("*".into()),
         _ => Err(INVALID.into()),
+    }
+}
+// Only privilege scopes accept an unquoted wildcard. In particular, never
+// interpret one as an account name, password or plugin option.
+fn scope_atom(t: &Token) -> Result<String> {
+    if *t == Token::Mul {
+        Ok("*".into())
+    } else {
+        atom(t)
     }
 }
 pub(super) fn account(t: &[Token]) -> Result<(Account, &[Token])> {
@@ -1614,9 +1622,9 @@ impl Database {
         } else {
             let on = t.iter().position(|x| word(x) == "ON").ok_or(INVALID)?;
             let (scope, target) = match &t[on + 1..] {
-                [db, Token::Period, table, tail @ ..] => ((atom(db)?, atom(table)?), tail),
+                [db, Token::Period, table, tail @ ..] => ((scope_atom(db)?, scope_atom(table)?), tail),
                 [table, tail @ ..] if !self.schema().is_empty() => {
-                    ((self.schema().to_owned(), atom(table)?), tail)
+                    ((self.schema().to_owned(), scope_atom(table)?), tail)
                 }
                 _ => return Err(INVALID.into()),
             };

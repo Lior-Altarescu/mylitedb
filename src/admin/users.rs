@@ -80,7 +80,8 @@ impl State {
                     (imported || kw(tail, 0) == "BY") && tail.len() >= 2,
                     INVALID,
                 )?;
-                let password = expiration::literal(&tail[1]).ok_or(INVALID)?;
+                require(expiration::literal(&tail[1]).is_some(), INVALID)?;
+                let password = atom(&tail[1])?;
                 tail = &tail[2..];
                 let own = db.server.account.as_ref() == Some(&key);
                 if kw(tail, 0) == "REPLACE" {
@@ -94,17 +95,17 @@ impl State {
                             "3892 HY000 Current password needs to be specified in the REPLACE clause in order to change it.")?;
                 }
                 if imported {
-                    user.set_native_hash(password)?;
+                    user.set_native_hash(&password)?;
                 } else if native {
                     #[cfg(not(target_arch = "wasm32"))]
-                    user.set_native_password(password);
+                    user.set_native_password(&password);
                     #[cfg(target_arch = "wasm32")]
                     return Err(INVALID.into());
                 } else {
-                    user.password(password);
+                    user.password(&password);
                     #[cfg(not(target_arch = "wasm32"))]
                     if create && !explicit && self.native_password {
-                        user.bootstrap_native = Some(User::native_verifier(password));
+                        user.bootstrap_native = Some(User::native_verifier(&password));
                     }
                 }
             }

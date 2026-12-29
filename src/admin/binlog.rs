@@ -263,8 +263,8 @@ pub(crate) fn statement(t: &[Token], current_schema: &str) -> Option<String> {
             let routine = matches!(kind.as_str(), "PROCEDURE" | "FUNCTION");
             let object = &t[on + 1 + usize::from(routine)..split];
             let (schema, name) = match object {
-                [d, Token::Period, n] => (atom(d).ok()?, atom(n).ok()?),
-                [n] if !current_schema.is_empty() => (current_schema.to_owned(), atom(n).ok()?),
+                [d, Token::Period, n] => (scope_atom(d).ok()?, scope_atom(n).ok()?),
+                [n] if !current_schema.is_empty() => (current_schema.to_owned(), scope_atom(n).ok()?),
                 _ => return None,
             };
             sql.push_str(&format!("{privileges} ON "));

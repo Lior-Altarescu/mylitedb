@@ -227,7 +227,7 @@ impl RowLog {
         // Transaction context and GTID headers vary by server generation.
         // Each 64-bit write-set fingerprint takes 12 bytes in base64.
         let envelope = match version {
-            Version::V84 | Version::V97 => 296,
+            Version::V80 | Version::V84 | Version::V97 => 296,
             Version::V267 | Version::V2610 => 337,
         };
         self.bytes + envelope + 12 * self.write_set_entries

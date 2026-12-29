@@ -580,6 +580,8 @@ SET SESSION sql_log_bin = OFF;
 SET SESSION sql_log_bin = @saved_logging;
 ```
 
+A single statement can also set `default_storage_engine`, `foreign_key_checks` and `sql_log_bin` together. The server checks all assignments before applying them.
+
 Change the setting outside a transaction with `SESSION_VARIABLES_ADMIN` or `SYSTEM_VARIABLES_ADMIN`. With automatic GTID assignment, local changes made while logging is off consume no GTIDs. An explicit GTID followed by `COMMIT` can still produce an empty transaction. The in-process cluster keeps private rows separate from subsequent logged inserts. If a logged update needs a missing row or conflicts with local metadata, the simulated applier stops. Inspect `SHOW REPLICA STATUS` before continuing.
 
 For mysql2 prepared statements, use `await connection.execute("SET SESSION sql_log_bin=?", [false])` and restore with a Boolean on the same connection. JavaScript numbers are sent as DOUBLE and cause error 1232. Keep the parameter type consistent across executions. After an integer binding, a later string such as `"ON"` can convert to zero and disable logging.
@@ -852,7 +854,7 @@ Run `STOP REPLICA` before changing sources. A new independent source requires bo
 
 ## Compatibility profiles
 
-Select `8.4`, `9.7`, `26.7` or `26.10`. MySQL 8.0 is unsupported. Embedded databases default to 26.10 and retain their selection across forks. TCP helpers default to 8.4. The 8.4 profile ignores inline column REFERENCES. Use a table-level FOREIGN KEY for enforcement across all four profiles. VERSION_WITH_UPDATE() is unavailable on 8.4 and 26.7.
+Select `8.0`, `8.4`, `9.7`, `26.7` or `26.10`. The 8.0 compatibility profile reports 8.0.46 and shares the 8.4 execution rules. Use a real MySQL 8.0 server to verify release-specific differences. Embedded databases default to 26.10 and retain their selection across forks. TCP helpers default to 8.4. The 8.x profiles ignore inline column REFERENCES. Use a table-level FOREIGN KEY for enforcement across all profiles. VERSION_WITH_UPDATE() is unavailable on 8.0, 8.4 and 26.7.
 
 See [the compatibility report](COMPATIBILITY.md) for measurements, commands and gaps.
 
@@ -1601,7 +1603,7 @@ With `logQueryText: true`, text queries retain hints and literal values. Binary-
 - Use `FLUSH TABLES WITH READ LOCK` with the global `RELOAD` or `FLUSH_TABLES` privilege. It commits pending work and holds a global read lock until `UNLOCK TABLES`, session reset or disconnect. Other sessions can read. On TCP, conflicting writers wait up to `lock_wait_timeout` seconds. Each holder must release its own lock.
 - `SET GLOBAL max_connections = DEFAULT` restores the compiled default. The server also tracks `sync_binlog`, `innodb_max_dirty_pages_pct`, `innodb_flush_log_at_trx_commit`, `binlog_expire_logs_seconds` and `character_set_server`. The storage settings support configuration tests without simulating physical disk flushes or automatic log expiration.
 - `@@replica_parallel_workers` and its deprecated alias `@@slave_parallel_workers` share a global setting with a default of 4. Changing this value does not start parallel replication threads.
-- Use `caching_sha2_password` for new accounts. MyLiteDB follows the MySQL 8.4 default and returns error 1524 for `mysql_native_password`. For legacy test fixtures only, start a server or cluster with `{ version: "8.4", mysqlNativePassword: true }`. The legacy `mysql` npm driver can then connect using the configured startup account or an explicitly native account. The startup account still uses `caching_sha2_password` with modern clients. Changing its password clears the extra legacy verifier.
+- Use `caching_sha2_password` for new accounts. MyLiteDB follows the MySQL 8.4 default and returns error 1524 for `mysql_native_password`. For legacy test fixtures only, opt in on 8.0 or 8.4. For example, start a server or cluster with `{ version: "8.4", mysqlNativePassword: true }`. The legacy `mysql` npm driver can then connect using the configured startup account or an explicitly native account. The startup account still uses `caching_sha2_password` with modern clients. Changing its password clears the extra legacy verifier.
 - With that option enabled, `CREATE USER` and `ALTER USER` accept `IDENTIFIED WITH mysql_native_password BY` followed by a quoted password or `IDENTIFIED WITH mysql_native_password AS` followed by a quoted native hash. Generate test credentials at runtime and keep both forms private. These credential statements are omitted from binary log query events. Reopening stored native accounts requires the same option. Newer MySQL profiles reject it.
 - `GRANT SHOW DATABASES ON *.*` allows listing database names without granting access to their contents. `DROP TABLE IF EXISTS` returns Note 1051 for each missing table, including a qualified table in a missing schema. Use `SHOW WARNINGS` to read the notes.
 - For schema discovery use `SHOW DATABASES LIKE 'reference%'`, `SHOW CREATE TABLE` or query `information_schema.STATISTICS` for index order, nullability, expressions and comments. In `information_schema.TABLES`, `DATA_LENGTH` and `INDEX_LENGTH` estimate allocation from declared widths, row counts and partition counts. InnoDB primary keys are included in data size. Views report NULL for both lengths.

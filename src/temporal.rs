@@ -222,7 +222,7 @@ pub(super) fn eval(name: &str, a: &[Cell]) -> Result<Cell> {
             return Ok(Null);
         };
         let (default_mode, version) = CALENDAR.get();
-        let legacy = matches!(version, Version::V84);
+        let legacy = version.is_mysql8();
         let mode = match a.get(1) {
             None if name == "WEEKOFYEAR" => 3,
             None if name == "WEEK" => i64::from(default_mode),
@@ -441,7 +441,7 @@ thread_local! {
     static CALENDAR: std::cell::Cell<(u8, Version)> = const { std::cell::Cell::new((0, Version::V84)) };
 }
 pub(crate) fn legacy_calendar() -> bool {
-    matches!(CALENDAR.get().1, Version::V84)
+    CALENDAR.get().1.is_mysql8()
 }
 
 pub(crate) fn session_midnight() -> PlainDateTime {

@@ -94,7 +94,7 @@ fn read_clock(input: &Cell) -> Option<i128> {
     let value = duration::parse_clock(&raw);
     // Newer servers retry an out-of-range string as a datetime. A
     // colon-separated year, month and day then represent midnight.
-    if matches!(input, Text(_)) && !matches!(CALENDAR.get().1, Version::V84) {
+    if matches!(input, Text(_)) && !CALENDAR.get().1.is_mysql8() {
         if value.is_none() {
             diagnostics::expression_warning(1292, format!("Incorrect datetime value: '{raw}'"));
             return None;

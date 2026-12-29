@@ -1088,12 +1088,12 @@ test("dataDir preserves password expiration and reset across restarts", async ()
   }
 });
 
-test("8.4 floor", async () => {
+test("supported version profiles", async () => {
   await assert.rejects(
     MyLiteDBServer.start({ disconnectOnExpiredPassword: "false" }),
     { name: "TypeError", message: "Expected a boolean disconnectOnExpiredPassword option" },
   );
-  for (const version of ["5.7", "8.0"]) {
+  for (const version of ["5.7", "8.1"]) {
     assert.throws(() => new MyLiteDB({ version }));
     await assert.rejects(MyLiteDBServer.start({ version }));
   }
@@ -3665,7 +3665,7 @@ function referenceCredentials() {
   return { password, verifier };
 }
 
-test("native password imports are disabled by default and limited to 8.4", async () => {
+test("native password imports are disabled by default and limited to MySQL 8 profiles", async () => {
   await assert.rejects(MyLiteDBServer.start({version:"9.7", mysqlNativePassword:true}),
     /requires MySQL 8.4/);
   await withServer(async server => {

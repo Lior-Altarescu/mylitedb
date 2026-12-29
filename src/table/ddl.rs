@@ -317,7 +317,7 @@ impl Database {
                         }) if name == target => {
                             ordinal >= *retained
                                 || *copy
-                                    && (!matches!(self.version, Version::V84)
+                                    && (!self.version.is_mysql8()
                                         || !self.tables.contains_key(&parent_key))
                         }
                         _ => false,
@@ -352,7 +352,7 @@ impl Database {
                             let value = key(row, &fk.fields);
                             // With no parent table, 9.7+ also checks an
                             // orphan when only a non-key column changed.
-                            let allowed = if matches!(self.version, Version::V84) {
+                            let allowed = if self.version.is_mysql8() {
                                 unchanged(id, &value)
                             } else {
                                 prior_child.and_then(|c| c.rows.get(&id)) == Some(row)
@@ -448,7 +448,7 @@ impl Database {
                         } else {
                             fk.delete
                         };
-                        if replacement.is_some() || !matches!(self.version, Version::V84) {
+                        if replacement.is_some() || !self.version.is_mysql8() {
                             let mut path = cascade_paths
                                 .get(&(parent_key.clone(), pid))
                                 .cloned()
@@ -481,10 +481,9 @@ impl Database {
                         changed = true;
                         let mut child = self.table(name)?.clone();
                         #[cfg(not(target_arch = "wasm32"))]
-                        let mut images = (mutations
-                            && !matches!(self.version, Version::V84)
-                            && self.capture_rows())
-                        .then(|| Vec::with_capacity(actions.len()));
+                        let mut images =
+                            (mutations && !self.version.is_mysql8() && self.capture_rows())
+                                .then(|| Vec::with_capacity(actions.len()));
                         for (id, target) in actions {
                             let Some(mut row) = child.rows.get(&id).cloned() else {
                                 continue;

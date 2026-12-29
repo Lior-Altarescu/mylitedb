@@ -235,7 +235,7 @@ export async function launch(options, replicas) {
     password = randomBytes(24).toString("hex"),
     coPrimary = false,
   } = options;
-  if (!["8.4", "9.7", "26.7", "26.10"].includes(version))
+  if (!["8.0", "8.4", "9.7", "26.7", "26.10"].includes(version))
     throw Error("Unsupported MySQL version");
   if (
     !Number.isInteger(port) ||
@@ -272,8 +272,8 @@ export async function launch(options, replicas) {
     throw TypeError("Expected a boolean generalLog option");
   if (options.mysqlNativePassword !== undefined && typeof options.mysqlNativePassword !== "boolean")
     throw TypeError("Expected a boolean mysqlNativePassword option");
-  if (options.mysqlNativePassword && version !== "8.4")
-    throw Error("mysqlNativePassword requires MySQL 8.4");
+  if (options.mysqlNativePassword && !["8.0", "8.4"].includes(version))
+    throw Error("mysqlNativePassword requires MySQL 8.4 or 8.0");
   if (options.disconnectOnExpiredPassword !== undefined && typeof options.disconnectOnExpiredPassword !== "boolean")
     throw TypeError("Expected a boolean disconnectOnExpiredPassword option");
   if (options.binlogAccounts && !options.binlog)

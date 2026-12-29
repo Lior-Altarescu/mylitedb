@@ -12,9 +12,9 @@ If you only need SQL, run the same Rust engine inside Node.js or a browser with 
 
 > **[mylitedb 0.1.0-rc.10](https://github.com/Lior-Altarescu/mylitedb/tree/v0.1.0-rc.10)** · npm `latest`
 >
-> MyLiteDB implements a subset of MySQL 8.4 and newer. Keep real MySQL tests for [behaviors your application depends on](#compatibility).
+> MyLiteDB implements a subset of MySQL 8.0 and newer. Keep real MySQL tests for [behaviors your application depends on](#compatibility).
 
-**[1.3.0-rc.1 on `main`](#contributing)** adds `JSON_OVERLAPS` and `WHERE` filters for `SHOW KEYS`. `UPDATE IGNORE` now counts matched rows when the client enables `FOUND_ROWS`.
+**[1.4.0-rc.1 on `main`](#contributing)** supports `sql_log_bin` in multi-variable `SET`, infers named subpartition counts and returns computed `FROM_UNIXTIME` values as `DATETIME`. Use `version: "8.0"` for the MySQL 8.0 compatibility profile.
 
 ## See it in action
 
@@ -106,7 +106,7 @@ Unix socket launches now require [a password on standard input](GUIDE.md#connect
 
 | Option | What it controls |
 | --- | --- |
-| `version` | MySQL profile. Choose `8.4`, `9.7`, `26.7` or `26.10`. Servers default to `8.4` and embedded databases to `26.10`. |
+| `version` | MySQL profile. Choose `8.0`, `8.4`, `9.7`, `26.7` or `26.10`. Servers default to `8.4` and embedded databases to `26.10`. |
 | `database` | Database available when the first client connects. |
 | `port` | TCP port. Omit it to let the OS choose an available port. |
 | `initSql` or `initFile` | SQL text or a fixture file to load before the server is ready. |

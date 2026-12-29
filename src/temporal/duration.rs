@@ -61,7 +61,7 @@ pub(super) fn make(args: &[Cell]) -> Cell {
     }
     let us = (i128::from(h.unsigned_abs()) * 3600 + i128::from(m) * 60) * SECOND + micros(s);
     if us > LIMIT {
-        let signed = h < 0 && matches!(CALENDAR.get().1, Version::V84);
+        let signed = h < 0 && CALENDAR.get().1.is_mysql8();
         warn(&render(signed, us, scale));
     }
     Text(render(h < 0, us.min(LIMIT), scale))
@@ -70,7 +70,7 @@ pub(super) fn make(args: &[Cell]) -> Cell {
 pub(super) fn from_seconds(value: &Cell) -> Cell {
     let (d, scale) = seconds(value);
     let mut us = micros(d).abs();
-    let legacy = matches!(CALENDAR.get().1, Version::V84);
+    let legacy = CALENDAR.get().1.is_mysql8();
     // Later SEC_TO_TIME permits fractions of the last second.
     if us > LIMIT && (legacy || us >= LIMIT + SECOND) {
         warn(&functions::string(value));

@@ -102,7 +102,7 @@ impl ReplicationStatus {
             Text(opt.user.clone()),
             empty(),
             Text(u8::from(opt.auto_position).to_string()),
-            yes_no(opt.ssl.unwrap_or(!matches!(version, Version::V84))),
+            yes_no(opt.ssl.unwrap_or(!version.is_mysql8())),
         ];
         row.extend((0..5).map(|_| empty()));
         row.extend([

@@ -73,7 +73,7 @@ pub(super) fn read(value: &Cell, seconds: bool) -> Option<PlainDateTime> {
     let string = matches!(value, Text(_));
     let date = parse(&text, !string);
     if date.is_none() {
-        let message = if !seconds && string && !matches!(CALENDAR.get().1, Version::V84) {
+        let message = if !seconds && string && !CALENDAR.get().1.is_mysql8() {
             "Truncated incorrect date value"
         } else {
             "Incorrect datetime value"
@@ -97,7 +97,7 @@ pub(super) fn to_number(value: &Cell, seconds: bool) -> Cell {
 
 pub(super) fn from_number(value: &Cell) -> Cell {
     let n = integer(value);
-    let legacy = matches!(CALENDAR.get().1, Version::V84);
+    let legacy = CALENDAR.get().1.is_mysql8();
     if legacy && !(366..3652500).contains(&n) {
         return Text("0000-00-00".into());
     }

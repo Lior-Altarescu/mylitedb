@@ -663,7 +663,6 @@ pub(super) fn handles(t: &[Token]) -> bool {
                 || gtid_offset(t, "DEFAULT_PASSWORD_LIFETIME").is_some()
                 || gtid_offset(t, "DISCONNECT_ON_EXPIRED_PASSWORD").is_some()
                 || gtid_offset(t, "GTID_PURGED").is_some()
-                || gtid_offset(t, "SQL_LOG_BIN").is_some()
                 || checks::handles(t)
                 || gtid_offset(t, "GTID_NEXT").is_some()
                 || matches!(kw(t, 1).as_str(), "PERSIST" | "PERSIST_ONLY")
@@ -1261,20 +1260,14 @@ impl Database {
     pub fn sql_log_bin(&self) -> bool {
         !self.log_bin_disabled
     }
-    fn set_sql_log_bin(&mut self, args: &[Token]) -> Result<Value> {
-        let [Token::Eq, v] = args else {
-            return Err(INVALID.into());
-        };
+    fn validate_sql_log_bin(&self, v: &Token) -> Result<bool> {
         require(["SUPER","SYSTEM_VARIABLES_ADMIN","SESSION_VARIABLES_ADMIN"].iter().any(|p|self.has_global_privilege(p)),
             "1227 42000 Access denied; you need (at least one of) the SUPER, SYSTEM_VARIABLES_ADMIN or SESSION_VARIABLES_ADMIN privilege(s) for this operation")?;
         require(
             self.transaction.is_none(),
             "1694 HY000 Cannot modify @@session.sql_log_bin inside a transaction",
         )?;
-        self.log_bin_disabled = !self.boolean_setting("sql_log_bin", v, true)?;
-        self.warnings.clear();
-        self.has_error = false;
-        Ok(json!({"affectedRows":0}))
+        self.boolean_setting("sql_log_bin", v, true)
     }
 
     fn boolean_setting(&self, name: &str, v: &Token, default: bool) -> Result<bool> {
@@ -1464,12 +1457,8 @@ impl Database {
                 require(matches!(kind.as_str(),"GLOBAL"|"@@GLOBAL"),"1229 HY000 Variable 'gtid_purged' is a GLOBAL variable and should be set with SET GLOBAL")?;
                 return Err("1295 HY000 GTID_PURGED requires the native binary log".into());
             }
-            if checks::handles(t) {
+            if checks::handles(t) || gtid_offset(t, "SQL_LOG_BIN").is_some() {
                 return self.set_checks(t);
-            }
-            if let Some(i) = gtid_offset(t, "SQL_LOG_BIN") {
-                require(!matches!(kind.as_str(),"GLOBAL"|"@@GLOBAL"),"1228 HY000 Variable 'sql_log_bin' is a SESSION variable and can't be used with SET GLOBAL")?;
-                return self.set_sql_log_bin(&t[i + 1..]);
             }
             if let Some(i) = gtid_offset(t, "GTID_NEXT") {
                 require(!matches!(kind.as_str(),"GLOBAL"|"@@GLOBAL"),"1228 HY000 Variable 'gtid_next' is a SESSION variable and can't be used with SET GLOBAL")?;
@@ -1973,7 +1962,7 @@ impl Database {
         let (min, max) = restart::bounds(&key, scope == "PERSIST_ONLY")
             .ok_or("1193 HY000 Unknown or immutable global variable")?;
         let workers = restart::worker_alias(&key);
-        let min = if workers.is_some() && !matches!(self.version, Version::V84) {
+        let min = if workers.is_some() && !self.version.is_mysql8() {
             1
         } else {
             min

@@ -305,11 +305,9 @@ impl Scheme {
             if is_key {
                 sub_key = KeyType::parse_all(t, &sub)?;
             }
-            subcount = if p.eat("SUBPARTITIONS") {
-                p.count()?
-            } else {
-                1
-            };
+            if p.eat("SUBPARTITIONS") {
+                subcount = p.count()?;
+            }
         }
         for idx in t.indexes.values().filter(|i| i.unique) {
             require(
@@ -405,11 +403,16 @@ impl Scheme {
                                 break;
                             }
                         }
+                        // Without SUBPARTITIONS n, the first list fixes the count.
+                        if subcount == 0 {
+                            subcount = subs.len();
+                        }
                         require(
                             items.0.is_empty() && subs.len() == subcount,
                             "subpartition count mismatch",
                         )?;
                     } else {
+                        subcount = subcount.max(1);
                         subs = (0..subcount).map(|i| format!("{name}sp{i}")).collect();
                     }
                 }

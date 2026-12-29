@@ -101,19 +101,17 @@ impl User {
                     require(value.is_object(), BAD_ATTRIBUTE)?;
                     value
                 };
-                // Only 8.4 preserves null keys on the initial assignment.
-                self.metadata = Some(
-                    if self.metadata.is_none() && matches!(version, Version::V84) {
-                        patch
-                    } else {
-                        let mut merged = json!({});
-                        if let Some(previous) = self.metadata.take() {
-                            document::merge_patch(&mut merged, previous);
-                        }
-                        document::merge_patch(&mut merged, patch);
-                        merged
-                    },
-                );
+                // Only 8.x preserves null keys on the initial assignment.
+                self.metadata = Some(if self.metadata.is_none() && version.is_mysql8() {
+                    patch
+                } else {
+                    let mut merged = json!({});
+                    if let Some(previous) = self.metadata.take() {
+                        document::merge_patch(&mut merged, previous);
+                    }
+                    document::merge_patch(&mut merged, patch);
+                    merged
+                });
                 return Ok(&tail[2..]);
             }
             if kw(tail, 0) == "FAILED_LOGIN_ATTEMPTS" {

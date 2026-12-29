@@ -87,7 +87,7 @@ pub(crate) fn eval(name: &str, args: [Cell; 2], kinds: [Kind; 2]) -> Cell {
     if args.contains(&Null) {
         return Null;
     }
-    let legacy = matches!(CALENDAR.get().1, Version::V84);
+    let legacy = CALENDAR.get().1.is_mysql8();
     let diff = name == "TIMEDIFF";
     let a = functions::string(&args[0]);
     let b = functions::string(&args[1]);

@@ -332,8 +332,7 @@ impl Database {
                 f["merged"] = json!(true);
                 // Only 8.4 reports merged temporal fields in the result
                 // charset. JSON uses the largest whole utf8mb4 width on all profiles.
-                let temporal_text = matches!(self.version, Version::V84)
-                    && matches!(ty, 7 | 10 | 11 | 12);
+                let temporal_text = self.version.is_mysql8() && matches!(ty, 7 | 10 | 11 | 12);
                 if (temporal_text || ty == 245) && f["charset"] == 63 {
                     let length = if ty == 245 {
                         u64::from(u32::MAX - 3)
@@ -520,7 +519,7 @@ impl Database {
                 return Some(json!({"type":10,"length":10,"decimals":0,"flags":128,"charset":63}));
             }
             if func == "FROM_DAYS" {
-                let required = matches!(self.version, Version::V84)
+                let required = self.version.is_mysql8()
                     && matches!(&f.args,FunctionArguments::List(list)
                     if matches!(list.args.first(),Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(Literal::Number(..) | Literal::SingleQuotedString(_)))))));
                 return Some(
@@ -1000,7 +999,7 @@ fn computed_field<'a>(
                 return None;
             };
             let flags = 128 + u32::from(period_required(arg, lookup));
-            let length = if matches!(version, Version::V84) { 10 } else { 11 };
+            let length = if version.is_mysql8() { 10 } else { 11 };
             Some(json!({"type":8,"length":length,"flags":flags,"decimals":0,"charset":63}))
         }
         Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("HEX") => {
@@ -1520,10 +1519,13 @@ fn epoch_field(f: &Function, table: Option<&Table>) -> Option<Value> {
                     {
                         0
                     }
+                    _ if from => 6,
                     _ => return None,
                 };
                 (p, col.required)
             }
+            // Computed epoch values, including JSON aggregates, may be fractional.
+            _ if from => (6, false),
             _ => return None,
         },
         _ => return None,

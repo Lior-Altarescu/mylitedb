@@ -213,7 +213,7 @@ impl Column {
                 *cell = Cell::Text(match cell {
                     Cell::Bytes(bytes) => match std::str::from_utf8(bytes) {
                         Ok(s) => s.to_owned(),
-                        Err(_) if !matches!(version, Version::V84) => {
+                        Err(_) if !version.is_mysql8() => {
                             return Err(
                                 "3854 HY000 Cannot convert string from binary to utf8mb4".into()
                             );

@@ -194,9 +194,7 @@ impl VariableType {
 
     pub(crate) fn metadata(self, version: Version, charset: u16, out: bool) -> Value {
         let (ty, length, flags) = match self {
-            Self::Temporal(t) => {
-                return t.metadata(charset, out || !matches!(version, Version::V84))
-            }
+            Self::Temporal(t) => return t.metadata(charset, out || !version.is_mysql8()),
             Self::Decimal(d) => return d.metadata(),
             Self::Integer(i) => {
                 let (ty, length, flags) = i.metadata();

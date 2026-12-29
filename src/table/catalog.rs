@@ -2067,7 +2067,9 @@ impl Database {
             "version_compile_machine" => Text("x86_64".into()),
             "version_compile_os" => Text("Linux".into()),
             "version_compile_zlib" => Text("1.3.2".into()),
-            "version_with_update" if !matches!(self.version, Version::V267 | Version::V84) => {
+            "version_with_update"
+                if !matches!(self.version, Version::V267 | Version::V80 | Version::V84) =>
+            {
                 Text(format!("{}.0", self.version.release()))
             }
             "system_time_zone" => Text("UTC".into()),

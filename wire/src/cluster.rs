@@ -853,6 +853,7 @@ impl Cluster {
                 Some("SHOW" | "START" | "STOP" | "CHANGE" | "RESET" | "FLUSH" | "PURGE")
             ) || (!upper.contains("REPLICA")
                 && !upper.contains("SLAVE")
+                && !upper.contains("MASTER")
                 && !upper.contains("BINARY")
                 && !upper.contains("BINLOG")
                 && !upper.starts_with("FLUSH")
@@ -912,13 +913,40 @@ impl Cluster {
                 tokens.truncate(tokens.len() - 3);
             }
         }
+        // Translate legacy replication syntax without modifying quoted
+        // option values. Both spellings use the same privilege and host checks.
+        let keyword = |t: &Token, name: &str| matches!(t, Token::Word(w) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(name));
+        if matches!(tokens.as_slice(), [a,b,c,..] if keyword(a,"CHANGE") && keyword(b,"MASTER") && keyword(c,"TO"))
+        {
+            tokens.splice(
+                1..2,
+                [
+                    Token::make_keyword("REPLICATION"),
+                    Token::make_keyword("SOURCE"),
+                ],
+            );
+            for option in tokens[4..].split_mut(|t| *t == Token::Comma) {
+                if let Some(Token::Word(w)) = option.first_mut() {
+                    if let Some(suffix) = w.value.to_ascii_uppercase().strip_prefix("MASTER_") {
+                        if w.quote_style.is_none() {
+                            w.value = format!("SOURCE_{suffix}");
+                        }
+                    }
+                }
+            }
+        }
         let parts: Vec<_> = tokens
             .iter()
             .map(|t| t.to_string().to_ascii_uppercase())
             .collect();
         let mut words = parts.join(" ");
-        if matches!(parts.first().map(String::as_str), Some("START" | "STOP"))
-            && parts.get(1).is_some_and(|s| s == "SLAVE")
+        if words == "SHOW MASTER STATUS" {
+            words = "SHOW BINARY LOG STATUS".into();
+        }
+        if matches!(
+            parts.first().map(String::as_str),
+            Some("START" | "STOP" | "RESET")
+        ) && parts.get(1).is_some_and(|s| s == "SLAVE")
         {
             words = words.replacen("SLAVE", "REPLICA", 1);
         }
@@ -927,6 +955,12 @@ impl Cluster {
             "STOP REPLICA IO_THREAD , SQL_THREAD" | "STOP REPLICA SQL_THREAD , IO_THREAD"
         ) {
             words = "STOP REPLICA".into();
+        }
+        if matches!(
+            words.as_str(),
+            "START REPLICA IO_THREAD , SQL_THREAD" | "START REPLICA SQL_THREAD , IO_THREAD"
+        ) {
+            words = "START REPLICA".into();
         }
         let legacy_hosts = words == "SHOW SLAVE HOSTS";
         if legacy_hosts {

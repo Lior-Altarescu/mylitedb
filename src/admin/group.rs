@@ -160,7 +160,7 @@ impl State {
         if self.group.is_none() {
             return;
         }
-        let stack = if matches!(version, Version::V84 | Version::V97) {
+        let stack = if matches!(version, Version::V80 | Version::V84 | Version::V97) {
             "XCOM"
         } else {
             "MYSQL"
@@ -312,7 +312,7 @@ impl State {
                 ]),
             );
         }
-        let legacy = matches!(version, Version::V84);
+        let legacy = version.is_mysql8();
         let identity = started || !legacy;
         let stack = match &self.vars["group_replication_communication_stack"] {
             _ if !identity => "",

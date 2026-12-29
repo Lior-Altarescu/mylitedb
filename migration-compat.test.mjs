@@ -238,3 +238,86 @@ test("custom replication IDs agree across discovery, stop and restart", async ()
   }, {...options,nodes});
   await assert.rejects(withCluster(async () => {}, {...options,nodes:[{serverId:2},{serverId:2}]}), /duplicate replication serverId/);
 });
+
+test("combined sql_log_bin assignments are atomic, privileged and session-local", () =>
+  withServer(async server => {
+    const c = await server.connect();
+    const read = async conn => (await conn.query("SELECT @@session.sql_log_bin AS logging, @@foreign_key_checks AS fk"))[0][0];
+    try {
+      await c.query("SET default_storage_engine='InnoDB', foreign_key_checks=0, sql_log_bin=0");
+      assert.deepEqual(await read(c), {logging:0,fk:0});
+      assert.deepEqual(await server.query("SELECT @@session.sql_log_bin AS logging, @@foreign_key_checks AS fk"), [{logging:1,fk:1}]);
+      await assert.rejects(c.query("SET sql_log_bin=1, default_storage_engine='missing'"), {errno:1286});
+      await assert.rejects(c.query("SET foreign_key_checks=1, sql_log_bin=2"), {errno:1231});
+      await assert.rejects(c.query("SET foreign_key_checks=1, @@global.sql_log_bin=1"), {errno:1228});
+      assert.deepEqual(await read(c), {logging:0,fk:0});
+      await c.execute("SET @@session.sql_log_bin=?, foreign_key_checks=?", [true,true]);
+      await c.beginTransaction();
+      await assert.rejects(c.query("SET foreign_key_checks=0, sql_log_bin=0"), {errno:1694});
+      assert.deepEqual(await read(c), {logging:1,fk:1});
+      await c.rollback();
+      await c.query("CREATE USER limited");
+      await c.query("GRANT SELECT ON ddl_test.* TO limited");
+      const reader = await server.connect({user:"limited", password:""});
+      try {
+        await assert.rejects(reader.query("SET foreign_key_checks=0, sql_log_bin=0"), {errno:1227});
+        assert.deepEqual(await read(reader), {logging:1,fk:1});
+      } finally { await reader.end(); }
+    } finally { await c.end(); }
+  }, options));
+
+test("named date subpartitions infer and enforce a common count", () =>
+  withServer(async server => {
+    const head = " (d DATE) PARTITION BY RANGE(YEAR(d)) SUBPARTITION BY HASH(TO_DAYS(d)) ";
+    const part = "PARTITION p0 VALUES LESS THAN MAXVALUE (SUBPARTITION s0, SUBPARTITION s1)";
+    await server.query("CREATE TABLE p" + head + "(" + part + ")");
+    await server.query("INSERT INTO p VALUES ('2024-01-01'),('2024-01-02')");
+    for (const name of ["s0","s1"]) {
+      assert.equal((await server.query("SELECT d FROM p PARTITION(" + name + ")")).length, 1);
+    }
+    await assert.rejects(server.query("CREATE TABLE bad" + head + "SUBPARTITIONS 3 (" + part + ")"), /count mismatch/);
+    await assert.rejects(server.query("CREATE TABLE bad" + head +
+      "(PARTITION early VALUES LESS THAN (2024) (SUBPARTITION one)," + part + ")"), /count mismatch/);
+  }, options));
+
+test("computed FROM_UNIXTIME returns DATETIME metadata for queries and prepared statements", () =>
+  withServer(async server => {
+    const c = await server.connect({timezone:"Z"});
+    try {
+      await c.query("CREATE TABLE stamps(j JSON)");
+      const sql = "SELECT FROM_UNIXTIME(MAX(JSON_EXTRACT(j,'$.time'))/1000) AS updatedAt FROM stamps";
+      assert.equal((await c.query(sql))[1][0].columnType, 12);
+      await c.query("INSERT INTO stamps VALUES (?)", ['{"time":1700000000123}']);
+      for (const method of ["query","execute"]) {
+        const [[row],fields] = await c[method](sql);
+        assert.equal(fields[0].columnType, 12);
+        assert.equal(row.updatedAt.getTime(), 1700000000123);
+      }
+    } finally { await c.end(); }
+  }, options));
+
+test("MySQL 8.0 replica discovery, delayed application and legacy thread controls", () =>
+  withCluster(async ({primary, replicas:[r]}) => {
+    const status = async () => (await r.query("SHOW SLAVE STATUS"))[0];
+    assert.deepEqual(await primary.query("SELECT VERSION() AS v, @@version AS n"), [{v:"8.0.46",n:"8.0.46"}]);
+    assert.equal((await primary.query("SHOW MASTER STATUS")).length,1);
+    assert.equal((await primary.query("SHOW SLAVE HOSTS")).length,2);
+    await r.query("STOP SLAVE");
+    assert.equal((await status()).Slave_SQL_Running,"No");
+    await r.query("CHANGE MASTER TO MASTER_DELAY=60");
+    await r.query("START SLAVE IO_THREAD, SQL_THREAD");
+    await primary.query("CREATE TABLE queued(id INT)");
+    const delayed = await status();
+    assert.equal(delayed.Slave_IO_Running,"Yes");
+    assert.equal(delayed.Slave_SQL_Running,"Yes");
+    assert.ok(delayed.Seconds_Behind_Master >= 1);
+    await r.query("STOP SLAVE");
+    await r.query("CHANGE MASTER TO MASTER_DELAY=0");
+    await r.query("START SLAVE");
+    assert.deepEqual(await r.query("SELECT * FROM queued"), []);
+    assert.equal((await status()).Seconds_Behind_Master,0);
+    await primary.query("SET GLOBAL read_only=1");
+    assert.deepEqual(await primary.query("SELECT @@global.read_only AS ro"), [{ro:1}]);
+    assert.deepEqual(await primary.query("SHOW SLAVE STATUS"), []);
+    assert.equal((await primary.query("SHOW REPLICAS")).length,2);
+  }, {...options,version:"8.0", replicas:2}));

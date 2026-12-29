@@ -26,7 +26,7 @@ impl Database {
             Ok::<(), String>(())
         };
         let inline = |col: &ColumnDef| {
-            if !matches!(self.version, Version::V84) {
+            if !self.version.is_mysql8() {
                 for opt in &col.options {
                     if let ColumnOption::ForeignKey { foreign_table, .. } = &opt.option {
                         check(foreign_table)?;

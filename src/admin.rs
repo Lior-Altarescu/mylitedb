@@ -138,7 +138,7 @@ struct User {
     roles: BTreeMap<Account, bool>,
     defaults: BTreeSet<Account>,
     native: bool,
-    // Opt-in verifier for the configured startup login only. Never persisted.
+    // Opt-in verifier for startup and implicit CREATE USER logins. Never persisted.
     bootstrap_native: Option<[u8; 20]>,
     verifier: Option<[u8; 32]>,
     metadata: Option<Value>,

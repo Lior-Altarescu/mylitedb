@@ -62,7 +62,8 @@ impl State {
                 require(!drop_users, INVALID)?;
                 tail = &tail[1..];
                 let mut native = false;
-                if kw(tail, 0) == "WITH" {
+                let explicit = kw(tail, 0) == "WITH";
+                if explicit {
                     let plugin = atom(tail.get(1).ok_or(INVALID)?)?;
                     native = plugin.eq_ignore_ascii_case("mysql_native_password");
                     if native && !self.native_password {
@@ -110,6 +111,10 @@ impl State {
                     return Err(INVALID.into());
                 } else {
                     user.password(&password);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if create && !explicit && self.native_password {
+                        user.bootstrap_native = Some(User::native_verifier(&password));
+                    }
                 }
             }
 

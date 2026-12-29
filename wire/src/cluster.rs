@@ -1480,6 +1480,24 @@ impl Cluster {
                     self.configure_channel(i, id, options, delay)?;
                     return Ok(Some(json!({"affectedRows":0})));
                 }
+                // Independently initialized servers may have identical data
+                // under different GTIDs. Track the source position separately
+                // without rewriting local history or replacing local rows.
+                let source = &self.0[id];
+                let cursor = if node.standalone
+                    && c.source.is_none()
+                    && !node.db.has_table_store()
+                    && !source.db.has_table_store()
+                    && !node.prefix(source)
+                    && source.link.source != Some(i)
+                {
+                    let base = source.published()?;
+                    (source.ids.subset(&node.ids)
+                        || node.published()?.same_replication_image(&base).unwrap_or(false))
+                        .then_some((source.position(), base))
+                } else {
+                    None
+                };
                 self.persist_links(|t| {
                     let link = &mut t.links[i].first;
                     link.source = Some(id);
@@ -1488,11 +1506,12 @@ impl Cluster {
                     link.delay = delay;
                     link.options = options.clone();
                 })?;
+                self.0[i].link.cursor = cursor;
                 self.0[i].link.options = options;
                 self.0[i].link.delay = delay;
                 self.0[i].link.read_coord = None;
                 self.0[i].link.exec_coord = None;
-                self.0[i].link.received = self.0[i].position();
+                self.0[i].link.received = self.0[i].link.applied(&self.0[i]);
                 self.0[i].link.received_set.clear();
                 self.0[i].link.source = Some(id);
                 self.0[i].link.io_error = None;

@@ -40,7 +40,7 @@ test("opt-in legacy mysql verifies startup and native accounts, including change
     await server.query("INSERT INTO `m8-k2` VALUES (17)");
     await server.query("CREATE USER 'f4-y3'@'%' IDENTIFIED WITH mysql_native_password BY ?", [password]);
     await server.query("GRANT SELECT ON `m8-k2` TO 'f4-y3'@'%'");
-    await server.query("CREATE USER 'p3-q9'@'%' IDENTIFIED BY ?", [password]);
+    await server.query("CREATE USER 'p3-q9'@'%' IDENTIFIED WITH caching_sha2_password BY ?", [password]);
     await assert.rejects(legacy(server, { user: "p3-q9", password }), { errno: 1251 });
     await assert.rejects(legacy(server, { password: generate() }), { errno: 1045 });
     await assert.rejects(legacy(server, { ...credentials, password: generate() }), { errno: 1045 });
@@ -94,3 +94,20 @@ test("8.0 allows the legacy mysql driver only with explicit opt-in", async () =>
     assert.equal((await query("SELECT VERSION() AS v"))[0].v, "8.0.46");
   }), {...profile, mysqlNativePassword:true});
 });
+
+test("legacy opt-in accepts implicit password accounts and revokes access on password change", () =>
+  withServer(async server => {
+    const password = generate();
+    const credentials = { user: "implicit_login", password };
+    await server.query("CREATE USER 'implicit_login' IDENTIFIED BY ?", [password]);
+    await server.query("GRANT ALL PRIVILEGES ON *.* TO 'implicit_login'@'%'");
+    await server.query("FLUSH PRIVILEGES");
+    await legacy(server, credentials, async query => {
+      assert.equal((await query("SELECT 1 AS ok"))[0].ok, 1);
+    });
+    await assert.rejects(legacy(server, { ...credentials, password: generate() }), { errno: 1045 });
+    const modern = await server.connect(credentials);
+    await modern.end();
+    await server.query("ALTER USER 'implicit_login'@'%' IDENTIFIED BY ?", [generate()]);
+    await assert.rejects(legacy(server, credentials), { errno: 1251 });
+  }, { ...options, mysqlNativePassword: true }));

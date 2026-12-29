@@ -730,7 +730,7 @@ impl Database {
                     let (user, host) = t.definer.as_ref().unwrap();
                     rows.push(vec![
                         Text(schema::parts(name).0.into()),
-                        Text(schema::parts(name).1.into()),
+                        Text(t.display_name.clone()),
                         Text(t.event.clone()),
                         Text(schema::parts(&t.table).1.into()),
                         Text(if t.before { "BEFORE" } else { "AFTER" }.into()),
@@ -787,7 +787,7 @@ impl Database {
                     }
                     rows.push(vec![
                         Text(schema::parts(name).0.into()),
-                        Text(schema::parts(name).1.into()),
+                        Text(security.display_name.clone()),
                         Text(kind.into()),
                         Text(
                             if security.invoker {
@@ -810,7 +810,7 @@ impl Database {
                         Text(if security.deterministic { "YES" } else { "NO" }.into()),
                         Text("SQL".into()),
                         Text("SQL".into()),
-                        Text(schema::parts(name).1.into()),
+                        Text(security.display_name.clone()),
                         Text("def".into()),
                         Text(security.database_collation.clone()),
                         Text(security.data_type.clone()),

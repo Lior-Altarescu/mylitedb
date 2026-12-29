@@ -81,6 +81,7 @@ pub(crate) enum Definition {
 }
 #[derive(Clone)]
 pub(crate) struct Security {
+    pub display_name: String,
     pub definer: Option<admin::Account>,
     pub definition: String,
     pub database_collation: String,
@@ -97,6 +98,7 @@ impl Security {
     fn parse(body: &[Token], definer: Option<admin::Account>) -> Result<(Self, &[Token])> {
         let (options, body) = Characteristics::parse(body, false)?;
         let mut security = Self {
+            display_name: String::new(),
             definer,
             definition: body
                 .iter()
@@ -286,6 +288,10 @@ pub(crate) fn parse(tokens: &[Token]) -> Result<Option<Definition>> {
     if trigger {
         return trigger_definition(n, tail, definer).map(Some);
     }
+    let local_name = match rest {
+        [_, Token::Period, local, ..] if function => local,
+        _ => n,
+    };
     let (function_name, tail) = if function {
         let (mut name, tail) = FunctionName::parse(rest)?;
         name.if_not_exists = if_not_exists;
@@ -337,6 +343,7 @@ pub(crate) fn parse(tokens: &[Token]) -> Result<Option<Definition>> {
         require(word(returns) == "RETURNS", "expected RETURNS")?;
         let (output, rest) = VariableType::parse(ty, rest)?;
         let (mut security, rest) = Security::parse(rest, definer)?;
+        security.display_name = original_name(local_name)?;
         security.data_type = match word(ty).as_str() {
             "INTEGER" => "int".into(),
             "NUMERIC" | "DEC" | "FIXED" => "decimal".into(),
@@ -363,7 +370,8 @@ pub(crate) fn parse(tokens: &[Token]) -> Result<Option<Definition>> {
             security,
         )));
     }
-    let (security, body) = Security::parse(body, definer)?;
+    let (mut security, body) = Security::parse(body, definer)?;
+    security.display_name = original_name(n)?;
     Ok(Some(Definition::Define(
         ident(n)?,
         procedure::compile(body, params, parameters, security)?,
@@ -671,6 +679,7 @@ impl Database {
 
 #[derive(Clone)]
 pub(crate) struct Trigger {
+    pub display_name: String,
     pub statement: String,
     pub table: String,
     pub event: String,
@@ -681,6 +690,12 @@ pub(crate) struct Trigger {
     #[cfg(not(target_arch = "wasm32"))]
     pub source: Option<std::rc::Rc<str>>,
     body: Vec<Token>,
+}
+fn original_name(token: &Token) -> Result<String> {
+    match token {
+        Token::Word(w) => Ok(w.value.clone()),
+        _ => Err("expected identifier".into()),
+    }
 }
 fn trigger_definition(
     name: &Token,
@@ -730,6 +745,7 @@ fn trigger_definition(
     Ok(Definition::Trigger(
         ident(name)?,
         Trigger {
+            display_name: original_name(name)?,
             statement: tail
                 .iter()
                 .map(ToString::to_string)

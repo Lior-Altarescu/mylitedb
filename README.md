@@ -10,11 +10,13 @@ Start a temporary database from Node.js, connect your application with `mysql2`,
 
 If you only need SQL, run the same Rust engine inside Node.js or a browser with WebAssembly. Load your fixtures once and call `fork()` to give each test an independent copy.
 
-> **[mylitedb 0.1.0-rc.10](https://github.com/Lior-Altarescu/mylitedb/tree/v0.1.0-rc.10)** · npm `latest`
+> **[mylitedb releases](https://github.com/Lior-Altarescu/mylitedb/releases)** · npm `latest`
 >
 > MyLiteDB implements a subset of MySQL 8.0 and newer. Keep real MySQL tests for [behaviors your application depends on](#compatibility).
 
-**[1.4.0-rc.1 on `main`](#contributing)** supports `sql_log_bin` in multi-variable `SET`, infers named subpartition counts and returns computed `FROM_UNIXTIME` values as `DATETIME`. Use `version: "8.0"` for the MySQL 8.0 compatibility profile.
+**[Development on `main`](#contributing)** supports `sql_log_bin` in multi-variable `SET`, infers named subpartition counts and returns computed `FROM_UNIXTIME` values as `DATETIME`. Use `version: "8.0"` for the MySQL 8.0 compatibility profile.
+
+[Guides](https://lior-altarescu.github.io/mylitedb/) · [Contributing](https://github.com/Lior-Altarescu/mylitedb/blob/main/CONTRIBUTING.md) · [Release policy](https://github.com/Lior-Altarescu/mylitedb/blob/main/RELEASE.md) · [Security](https://github.com/Lior-Altarescu/mylitedb/blob/main/SECURITY.md)
 
 ## See it in action
 
@@ -45,13 +47,13 @@ MyLiteDB is an embedded, MySQL-compatible database for Node.js and browsers. See
 For a local MySQL-compatible server, install MyLiteDB and its optional Node.js driver together.
 
 ```sh
-npm install --save-dev mylitedb@0.1.0-rc.10 mysql2
+npm install --save-dev mylitedb@latest mysql2
 ```
 
 For embedded tests or browser projects, install just MyLiteDB.
 
 ```sh
-npm install --save-dev --save-exact mylitedb@0.1.0-rc.10
+npm install --save-dev --save-exact mylitedb@latest
 ```
 
 Use `mylitedb@next` to follow prereleases. The examples below use ES modules and top-level `await`. Save each example in its own `.mjs` file.

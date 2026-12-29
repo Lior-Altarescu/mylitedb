@@ -1,0 +1,27 @@
+name: Nightly runtime checks
+on:
+  schedule:
+    - cron: '15 2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: |
+          rustup target add wasm32-unknown-unknown
+          sh .github/scripts/install-wasm-cli.sh
+          sh build.sh
+          npm ci --ignore-scripts
+          node .github/scripts/property.mjs
+          npm run bench

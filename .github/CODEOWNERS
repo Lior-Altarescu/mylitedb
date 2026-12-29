@@ -1,0 +1,6 @@
+* @Lior-Altarescu
+/.github/ @Lior-Altarescu
+/package*.json @Lior-Altarescu
+/Cargo.* @Lior-Altarescu
+/wire/ @Lior-Altarescu
+/build.sh @Lior-Altarescu

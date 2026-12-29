@@ -1455,7 +1455,7 @@ for (const binlogAccounts of [false,true]) {
     const {readFile}=await import("node:fs/promises");
     const {join}=await import("node:path");
     const opts={executable,binlog:true,binlogAccounts,clusterDir:await clusterDirectory(t),replicas:1};
-    const password="pending-fixture-742";
+    const password=crypto.randomUUID();
     const sql="SELECT id,label FROM relay_app.items ORDER BY id";
     await withCluster(async ({primary,replicas:[r]})=>{
       await r.query("STOP REPLICA SQL_THREAD");

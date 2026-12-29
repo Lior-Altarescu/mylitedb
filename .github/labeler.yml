@@ -1,0 +1,12 @@
+documentation:
+  - changed-files:
+      - any-glob-to-any-file: ['docs/**', '**/*.md']
+server:
+  - changed-files:
+      - any-glob-to-any-file: ['wire/**', 'tcp.mjs', 'cluster.mjs', 'binlog-*.mjs']
+wasm:
+  - changed-files:
+      - any-glob-to-any-file: ['pkg/**', 'web/**', 'build.sh', 'browser.mjs']
+rust:
+  - changed-files:
+      - any-glob-to-any-file: ['**/*.rs', '**/Cargo.toml', 'Cargo.lock']

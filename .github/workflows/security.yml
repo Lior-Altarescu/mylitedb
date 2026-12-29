@@ -13,15 +13,24 @@ permissions:
 
 jobs:
   audit:
+    if: github.event.repository.private == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
+      - name: Scan Git history
+        run: |
+          bash .github/scripts/install-gitleaks.sh
+          "$HOME/.local/bin/gitleaks" git --redact --no-banner .
+      - if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec
       - name: Test dependency review policy
         run: python3 -B .github/scripts/test_review.py
       - name: Verify and audit both npm lockfiles

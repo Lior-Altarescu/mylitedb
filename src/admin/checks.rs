@@ -16,6 +16,7 @@ pub(crate) fn target(lhs: &[Token]) -> Option<&'static str> {
         "DEFAULT_STORAGE_ENGINE" => Some("default_storage_engine"),
         "SQL_QUOTE_SHOW_CREATE" => Some("sql_quote_show_create"),
         "INFORMATION_SCHEMA_STATS_EXPIRY" => Some("information_schema_stats_expiry"),
+        "LOCK_WAIT_TIMEOUT" => Some("lock_wait_timeout"),
         "SQL_LOG_BIN" => Some("sql_log_bin"),
         "SQL_MODE" => Some("sql_mode"),
         "UNIQUE_CHECKS" => Some("unique_checks"),
@@ -57,6 +58,7 @@ impl Database {
     pub(super) fn set_checks(&mut self, t: &[Token]) -> Result<Value> {
         let mut warnings = Vec::new();
         let mut expiry = self.stats_expiry;
+        let mut timeout = self.metadata_lock_timeout;
         let mut unquoted = self.unquoted_show_create;
         let mut engine = self.default_storage_engine;
         let mut mode = None;
@@ -76,7 +78,10 @@ impl Database {
             let qualified;
             let value = match rhs {
                 [Token::Minus, Token::Number(n, _)]
-                    if target(lhs) == Some("information_schema_stats_expiry") =>
+                    if matches!(
+                        target(lhs),
+                        Some("information_schema_stats_expiry" | "lock_wait_timeout")
+                    ) =>
                 {
                     qualified = Token::Number(format!("-{n}"), false);
                     &qualified
@@ -99,32 +104,35 @@ impl Database {
                     unquoted = !self.boolean_setting(name, value, true)?;
                     continue;
                 }
-                if name == "information_schema_stats_expiry" {
+                if matches!(
+                    name,
+                    "information_schema_stats_expiry" | "lock_wait_timeout"
+                ) {
+                    let (setting, minimum, default) = if name == "lock_wait_timeout" {
+                        (&mut timeout, 1, self.default_metadata_lock_timeout())
+                    } else {
+                        (&mut expiry, 0, self.default_stats_expiry())
+                    };
                     let key = word(value);
-                    let bad = "1232 42000 Incorrect argument type to variable 'information_schema_stats_expiry'";
+                    let bad = || format!("1232 42000 Incorrect argument type to variable '{name}'");
                     let n = match value {
-                        _ if key == "DEFAULT" => i64::from(self.default_stats_expiry()),
-                        Token::Number(n, _) => n.parse::<i64>().map_err(|_| bad)?,
+                        _ if key == "DEFAULT" => i64::from(default),
+                        Token::Number(n, _) => n.parse::<i64>().map_err(|_| bad())?,
                         _ if key.starts_with('@') => {
                             let cell = if key.starts_with("@@") {
                                 self.checked_variable(&key)?
                             } else {
                                 self.cache.user_value(&key.to_ascii_lowercase())?
                             };
-                            let Num(n) = cell else { return Err(bad.into()) };
+                            let Num(n) = cell else { return Err(bad()) };
                             n
                         }
-                        _ => return Err(bad.into()),
+                        _ => return Err(bad()),
                     };
-                    if !(0..=31536000).contains(&n) {
-                        warnings.push((
-                            1292,
-                            format!(
-                                "Truncated incorrect information_schema_stats_expiry value: '{n}'"
-                            ),
-                        ));
+                    if !(minimum..=31536000).contains(&n) {
+                        warnings.push((1292, format!("Truncated incorrect {name} value: '{n}'")));
                     }
-                    expiry = n.clamp(0, 31536000) as u32;
+                    *setting = n.clamp(minimum, 31536000) as u32;
                     continue;
                 }
                 if name == "sql_mode" {
@@ -182,6 +190,7 @@ impl Database {
         }
         self.log_bin_disabled = log_bin_disabled;
         self.stats_expiry = expiry;
+        self.metadata_lock_timeout = timeout;
         self.unquoted_show_create = unquoted;
         self.default_storage_engine = engine;
         if let Some(mode) = mode {

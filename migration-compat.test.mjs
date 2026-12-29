@@ -321,3 +321,34 @@ test("MySQL 8.0 replica discovery, delayed application and legacy thread control
     assert.deepEqual(await primary.query("SHOW SLAVE STATUS"), []);
     assert.equal((await primary.query("SHOW REPLICAS")).length,2);
   }, {...options,version:"8.0", replicas:2}));
+
+test("migration session lock timeout is atomic and connection-local", () =>
+  withServer(async server => {
+    const c = await server.connect();
+    const read = async conn => (await conn.query(
+      "SELECT @@session.lock_wait_timeout AS timeout_s, @@foreign_key_checks AS fk, @@sql_log_bin AS logging"
+    ))[0][0];
+    try {
+      const initial = await read(c);
+      await c.query("SET foreign_key_checks=0, lock_wait_timeout=5");
+      assert.deepEqual(await read(c), {timeout_s:5, fk:0, logging:1});
+      await c.query("SET default_storage_engine='InnoDB', foreign_key_checks=0, lock_wait_timeout=5, sql_log_bin=0");
+      const expected = {timeout_s:5, fk:0, logging:0};
+      assert.deepEqual(await read(c), expected);
+      await assert.rejects(c.query("SET foreign_key_checks=1, lock_wait_timeout='bad'"), {errno:1232});
+      await assert.rejects(c.query("SET lock_wait_timeout=7, sql_log_bin=2"), {errno:1231});
+      assert.deepEqual(await read(c), expected);
+      const other = await server.connect();
+      try { assert.deepEqual(await read(other), initial); }
+      finally { await other.end(); }
+      await c.execute("SET @@session.lock_wait_timeout=?, foreign_key_checks=?", [8, 1]);
+      assert.deepEqual(await read(c), {timeout_s:8, fk:1, logging:0});
+      await c.query("SET @saved_timeout=@@lock_wait_timeout, lock_wait_timeout=-1");
+      assert.equal((await c.query("SHOW WARNINGS"))[0][0].Code, 1292);
+      assert.equal((await read(c)).timeout_s, 1);
+      await c.query("SET LOCAL lock_wait_timeout=@saved_timeout, sql_log_bin=1");
+      assert.equal((await read(c)).timeout_s, 8);
+      await c.query("SET SESSION lock_wait_timeout=DEFAULT, sql_log_bin=1");
+      assert.deepEqual(await read(c), initial);
+    } finally { await c.end(); }
+  }, options));

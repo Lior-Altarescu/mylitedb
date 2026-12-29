@@ -580,7 +580,7 @@ SET SESSION sql_log_bin = OFF;
 SET SESSION sql_log_bin = @saved_logging;
 ```
 
-A single statement can also set `default_storage_engine`, `foreign_key_checks` and `sql_log_bin` together. The server checks all assignments before applying them.
+A single statement can also set `default_storage_engine`, `foreign_key_checks`, `lock_wait_timeout` and `sql_log_bin` together. The server checks all assignments before applying them.
 
 Change the setting outside a transaction with `SESSION_VARIABLES_ADMIN` or `SYSTEM_VARIABLES_ADMIN`. With automatic GTID assignment, local changes made while logging is off consume no GTIDs. An explicit GTID followed by `COMMIT` can still produce an empty transaction. The in-process cluster keeps private rows separate from subsequent logged inserts. If a logged update needs a missing row or conflicts with local metadata, the simulated applier stops. Inspect `SHOW REPLICA STATUS` before continuing.
 

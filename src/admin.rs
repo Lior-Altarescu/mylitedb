@@ -650,7 +650,7 @@ pub(super) fn handles(t: &[Token]) -> bool {
                     | "@@INNODB_LOCK_WAIT_TIMEOUT"
                     | "MAX_EXECUTION_TIME"
                     | "@@MAX_EXECUTION_TIME"
-            ) || gtid_offset(t, "LOCK_WAIT_TIMEOUT").is_some()
+            )
                 || gtid_offset(t, "CHARACTER_SET_SERVER").is_some()
                 || gtid_offset(t, "GROUP_CONCAT_MAX_LEN").is_some()
                 || gtid_offset(t, "DEFAULT_WEEK_FORMAT").is_some()
@@ -1466,28 +1466,6 @@ impl Database {
             }
         }
         if op == "SET" && !matches!(kind.as_str(), "GLOBAL" | "@@GLOBAL") {
-            if let Some(i) = gtid_offset(t, "LOCK_WAIT_TIMEOUT") {
-                let bad = "1232 42000 Incorrect argument type to variable 'lock_wait_timeout'";
-                let n = match &t[i + 1..] {
-                    [Token::Eq, v] if word(v) == "DEFAULT" => {
-                        i64::from(self.default_metadata_lock_timeout())
-                    }
-                    [Token::Eq, Token::Number(n, _)] => n.parse::<i64>().map_err(|_| bad)?,
-                    [Token::Eq, Token::Minus, Token::Number(n, _)] => {
-                        -n.parse::<i64>().map_err(|_| bad)?
-                    }
-                    [Token::Eq, _] => return Err(bad.into()),
-                    _ => return Err(INVALID.into()),
-                };
-                if !(1..=31536000).contains(&n) {
-                    self.warnings.push((
-                        1292,
-                        format!("Truncated incorrect lock_wait_timeout value: '{n}'"),
-                    ));
-                }
-                self.metadata_lock_timeout = n.clamp(1, 31536000) as u32;
-                return Ok(json!({"affectedRows":0}));
-            }
             if let Some(i) = gtid_offset(t, "CHARACTER_SET_SERVER") {
                 let [Token::Eq, v] = &t[i + 1..] else {
                     return Err(INVALID.into());

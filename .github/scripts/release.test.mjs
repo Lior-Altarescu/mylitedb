@@ -1,7 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { affected, minor, plan, stamp } from "./plan.mjs";
@@ -58,7 +64,10 @@ test("publish job has no source checkout or package scripts", () => {
   const yaml = readFileSync(".github/workflows/publish.yml", "utf8");
   const job = yaml.split("\n  publish:\n")[1].split("\n  verify:\n")[0];
   for (const gate of [
-    "queue: max",
+    "workflow_dispatch:",
+    "github.repository_owner",
+    "inputs.commit == github.sha",
+    "inputs.version == needs.build.outputs.version",
     "release-audit",
     "mysql",
     "npm-production",
@@ -68,7 +77,15 @@ test("publish job has no source checkout or package scripts", () => {
     "refs/heads/main",
     "--ignore-scripts",
   ])
-    assert.ok((gate === "queue: max" ? yaml : job).includes(gate));
+    assert.ok(yaml.includes(gate), gate);
+  assert.doesNotMatch(
+    yaml,
+    /^  (push|pull_request|release|schedule|workflow_run|workflow_call):/m,
+  );
+  assert.doesNotMatch(
+    readFileSync(".github/workflows/build.yml", "utf8"),
+    /npm publish|id-token: write/,
+  );
   assert.doesNotMatch(job, /actions\/checkout|npm ci|npm run|secrets\./);
   assert.equal(yaml.match(/id-token: write/g).length, 1);
 });
@@ -123,7 +140,18 @@ test("real Git history, initial transition, retry, verification and next push", 
   push("index.mjs", "second");
   assert.equal(plan(initial).version, "1.6.0");
   writeFileSync("package-lock.json", lock);
+  for (const file of ["Cargo.toml", "wire/Cargo.toml", "Cargo.lock"]) {
+    if (file.startsWith("wire/")) mkdirSync("wire");
+    writeFileSync(file, readFileSync(join(source, file)));
+  }
   stamp("1.6.0");
+  assert.equal(
+    readFileSync("Cargo.lock", "utf8").match(/^version = "1\.6\.0"$/gm).length,
+    2,
+  );
+  assert.ok(
+    readFileSync("wire/Cargo.toml", "utf8").includes('version = "1.6.0"'),
+  );
   assert.equal(
     JSON.parse(readFileSync("package-lock.json")).packages[""].version,
     "1.6.0",

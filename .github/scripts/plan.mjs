@@ -102,6 +102,24 @@ export function stamp(version) {
   assert.equal(pkg.name, "mylitedb");
   assert.ok(!pkg.private);
   assert.equal(lock.packages[""].name, pkg.name);
+  // The TCP handshake compares CARGO_PKG_VERSION to the npm manifest.
+  for (const [file, count] of [
+    ["Cargo.toml", 1],
+    ["wire/Cargo.toml", 1],
+    ["Cargo.lock", 2],
+  ]) {
+    let seen = 0;
+    const text = readFileSync(file, "utf8").replace(
+      /^(name\s*=\s*"mylite(?:-wire)?"\r?\nversion\s*=\s*")([^"]+)"/gm,
+      (_, prefix, prior) => {
+        assert.equal(prior, pkg.version);
+        seen++;
+        return prefix + version + '"';
+      },
+    );
+    assert.equal(seen, count, file);
+    writeFileSync(file, text);
+  }
   pkg.version = lock.version = lock.packages[""].version = version;
   for (const [file, data] of [
     ["package.json", pkg],

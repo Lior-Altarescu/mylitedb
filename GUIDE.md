@@ -977,6 +977,8 @@ You can combine these three session variables and `unique_checks` in any order. 
 
 MyLiteDB materializes query results before returning them, so `SELECT SQL_BUFFER_RESULT` needs no extra buffering. Schema tools can read `information_schema.tables.CREATE_OPTIONS` for explicit row formats and partitioning, and `information_schema.routines.DATABASE_COLLATION` for the schema collation when the routine was created. Unconstrained columns report a null `SRS_ID`. Partition comments default to empty strings. The in-memory engine reports zero for `Innodb_buffer_pool_pages_dirty` because it has no InnoDB buffer pool.
 
+Use `ALTER TABLE pt DROP PARTITION p0, p1` to remove named RANGE or LIST partitions, including their subpartitions and rows. This requires ALTER and DROP privileges. At least one partition must remain. If any name is missing, the statement leaves the table unchanged.
+
 Skeema can set `information_schema_stats_expiry` to zero on each connection. This variable defaults to 86400 seconds and accepts an integer from 0 to 31536000. New sessions inherit the global value. Use `SET information_schema_stats_expiry = DEFAULT` to restore the global value. You can include it in the same statement as the migration settings above. MyLiteDB computes table statistics directly without a separate expiry cache.
 
 Schema comparison tools can read `@@global.innodb_buffer_pool_size` (134217728 bytes). This is a compatibility value. MyLiteDB does not allocate an InnoDB buffer pool.

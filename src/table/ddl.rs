@@ -531,7 +531,9 @@ impl Database {
 
 fn alter_collation(name: &str, charset: Option<&str>) -> Result<String> {
     let cs = name.split('_').next().unwrap_or_default();
-    if !collation::conversion_mode(cs, false).is_ok_and(|mode| mode == name) {
+    if !collation::single_byte_collation(name)
+        && !collation::conversion_mode(cs, false).is_ok_and(|mode| mode == name)
+    {
         collation::resolve(name)?;
     }
     if let Some(charset) = charset {
@@ -568,6 +570,16 @@ impl Table {
             !changes.drop_indexes.contains(key)
                 && !changes.rename_indexes.iter().any(|(old, _)| old == key)
         });
+        let dropping = if changes.drop_partitions.is_empty() {
+            None
+        } else {
+            let scheme = self.scheme.as_ref().ok_or(
+                "1505 HY000 Partition management on a not partitioned table is not possible",
+            )?;
+            let removed =
+                scheme.drop_partitions(&mut options.partition, &changes.drop_partitions)?;
+            Some((scheme, removed))
+        };
         if changes.remove_partition {
             options.partition.clear();
         }
@@ -897,6 +909,13 @@ impl Table {
         new.serial = self.serial;
         new.next = self.next;
         for (&id, row) in self.rows.iter() {
+            // A surviving RANGE partition can inherit a dropped interval.
+            // Decide which rows to discard using the old scheme.
+            if let Some((scheme, removed)) = &dropping {
+                if removed.contains(&scheme.route(row)?.0) {
+                    continue;
+                }
+            }
             let values = source
                 .iter()
                 .enumerate()

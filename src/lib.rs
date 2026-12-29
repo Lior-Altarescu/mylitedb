@@ -956,6 +956,13 @@ impl Database {
                 name, operations, ..
             } => {
                 let n = self.table_key(&name)?;
+                if !options.drop_partitions.is_empty() {
+                    let (db, table) = schema::parts(&n);
+                    require(
+                        self.server.permits("DROP", db, table),
+                        "1142 42000 DROP command denied for table",
+                    )?;
+                }
                 if let [AlterTableOperation::RenameTable { table_name }] = operations.as_slice() {
                     let mut target = self.table_key(table_name)?;
                     if self.temporary.contains(&n)

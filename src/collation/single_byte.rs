@@ -56,6 +56,13 @@ pub(super) fn charset(name: &str) -> Option<&'static Charset> {
     TABLES.sets.get(name)
 }
 
+pub(crate) fn single_byte_collation(name: &str) -> bool {
+    TABLES.weights.contains_key(name)
+        || name
+            .strip_suffix("_bin")
+            .is_some_and(|cs| charset(cs).is_some())
+}
+
 pub(super) fn key(text: &str, mode: &str, encoded: Option<&[u8]>, pad: bool) -> Option<String> {
     let (cs, suffix) = mode.split_once('_')?;
     if cs.starts_with("utf") || cs == "ucs2" {

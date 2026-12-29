@@ -1,6 +1,7 @@
 mod derivation;
 mod literals;
 mod single_byte;
+pub(crate) use single_byte::single_byte_collation;
 pub(crate) fn single_byte(name: &str) -> bool {
     single_byte::charset(name).is_some()
 }

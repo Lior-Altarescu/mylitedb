@@ -200,6 +200,35 @@ pub(crate) fn normalize(tokens: &mut Vec<Token>, opts: &mut Options) -> Result<O
             3
         };
         require(tokens.len() > head, "missing ALTER operation")?;
+        // DROP PARTITION has its own comma-separated list of identifiers.
+        // Only ALGORITHM and LOCK controls can accompany this operation.
+        if tokens[head..]
+            .windows(2)
+            .any(|w| word(&w[0]) == "DROP" && word(&w[1]) == "PARTITION")
+        {
+            let mut dropping = false;
+            for part in syntax::comma_parts(&tokens[head..])? {
+                let first = word(part.first().ok_or("empty ALTER operation")?);
+                let name = match part {
+                    [_, p, name] if !dropping && first == "DROP" && word(p) == "PARTITION" => {
+                        dropping = true;
+                        name
+                    }
+                    [name] if dropping => name,
+                    _ if matches!(first.as_str(), "ALGORITHM" | "LOCK") => {
+                        control(part, opts)?;
+                        continue;
+                    }
+                    _ => return Err("1064 42000 Invalid DROP PARTITION clause".into()),
+                };
+                require(
+                    opts.drop_partitions.insert(ident(name)?),
+                    "1507 HY000 Duplicate partition in DROP list",
+                )?;
+            }
+            require(dropping, "missing partition name")?;
+            return empty_alter(&tokens[2..head]).map(Some);
+        }
         let mut cleaned = tokens[..head].to_vec();
         let mut start = head;
         let mut i = start;

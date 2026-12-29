@@ -1220,20 +1220,18 @@ impl Cluster {
                         "No"
                     };
                     let sql = if c.running { "Yes" } else { "No" };
-                    let lag = (c.running && c.connected(node, source)).then(|| {
-                        // A recovered relay can predate the source's retained log.
-                        // Distinguish a subsecond backlog from a caught-up replica.
-                        c.relay
-                            .front()
-                            .map(relay::Pending::age)
-                            .or_else(|| {
-                                source
-                                    .log
-                                    .get(c.applied(node).checked_sub(source.base)?)
-                                    .map(|e| e.time.elapsed())
-                            })
-                            .map_or(0, |age| age.as_secs().max(1))
+                    // A recovered relay can predate the retained source log.
+                    // Delay describes the oldest pending event, not a permanent
+                    // lag floor once that event has been applied.
+                    let age = c.relay.front().map(relay::Pending::age).or_else(|| {
+                        source.log.get(c.applied(node).checked_sub(source.base)?)
+                            .map(|e| e.time.elapsed())
                     });
+                    let lag = (c.running && c.connected(node, source))
+                        .then(|| age.map_or(0, |elapsed| elapsed.as_secs().max(1)));
+                    let remaining = age
+                        .filter(|elapsed| c.running && *elapsed < c.delay)
+                        .map(|elapsed| c.delay.as_secs().saturating_sub(elapsed.as_secs()));
                     let read = c
                         .read_coord
                         .unwrap_or_else(|| source.binlog.borrow().coordinate(c.received));
@@ -1283,7 +1281,8 @@ impl Cluster {
                         c.filters.list("REPLICATE_WILD_IGNORE_TABLE"),
                         c.filters.list("REPLICATE_DO_DB"),
                         c.filters.list("REPLICATE_IGNORE_DB"),
-                        c.filters.list("REPLICATE_REWRITE_DB")
+                        c.filters.list("REPLICATE_REWRITE_DB"),
+                        remaining
                     ]));
                 }
                 let columns = [
@@ -1323,6 +1322,7 @@ impl Cluster {
                     "Replicate_Do_DB",
                     "Replicate_Ignore_DB",
                     "Replicate_Rewrite_DB",
+                    "SQL_Remaining_Delay",
                 ];
                 let columns = if legacy_status {
                     json!(columns.map(|name| name

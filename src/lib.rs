@@ -888,6 +888,7 @@ impl Database {
                 require(table_names.len() == 1, "expected single truncate target")?;
                 let name = &table_names[0].name;
                 let n = self.table_key(name)?;
+                self.check_insert_target(&n)?;
                 self.check_truncate_references(&n)?;
                 let copy = self.table(&n)?.empty_copy(name.clone(), false, false)?;
                 self.tables.insert_mut(n, copy);
@@ -956,6 +957,7 @@ impl Database {
                 name, operations, ..
             } => {
                 let n = self.table_key(&name)?;
+                self.check_insert_target(&n)?;
                 if !options.drop_partitions.is_empty() {
                     let (db, table) = schema::parts(&n);
                     require(
@@ -1082,6 +1084,7 @@ impl Database {
                             .push((1051, format!("Unknown table '{schema}.{table}'")));
                         continue;
                     }
+                    self.check_insert_target(n)?;
                     if temporary {
                         if let Some(tx) = &mut self.transaction {
                             tx.temporary_ddl(n, None);

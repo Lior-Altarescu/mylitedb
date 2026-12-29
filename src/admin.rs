@@ -226,6 +226,8 @@ struct Activity {
     read_only: bool,
     waiting: Vec<u32>,
     global_wait: Option<u32>,
+    metadata_wait: Option<u32>,
+    pending_insert: Option<String>,
     query_wait: Option<QueryWait>,
     #[cfg(not(target_arch = "wasm32"))]
     state_since: Option<std::time::Instant>,
@@ -750,11 +752,38 @@ impl Database {
     }
 
     pub(crate) fn global_blocker(&self) -> Option<u32> {
-        self.server.activity.borrow().global_wait
+        let activity = self.server.activity.borrow();
+        activity.global_wait.or(activity.metadata_wait)
     }
 
     pub(super) fn clear_global_wait(&self) {
-        self.server.activity.borrow_mut().global_wait = None;
+        let mut activity = self.server.activity.borrow_mut();
+        activity.global_wait = None;
+        activity.metadata_wait = None;
+    }
+
+    // Wire SLEEP yields and replays the statement. Retain the target across
+    // retries so DDL cannot remove it or redirect the write to a new table.
+    pub(super) fn hold_insert_target(&self, name: String) {
+        if !self.temporary.contains(&name) {
+            self.server.activity.borrow_mut().pending_insert = Some(name);
+        }
+    }
+
+    pub(super) fn check_insert_target(&self, name: &str) -> Result<()> {
+        if !self.temporary.contains(name) {
+            for owner in self.server.state.borrow().sessions.iter().filter_map(Weak::upgrade) {
+                if Rc::ptr_eq(&owner, &self.server.activity) {
+                    continue;
+                }
+                let owner = owner.borrow();
+                if owner.pending_insert.as_deref() == Some(name) {
+                    self.server.activity.borrow_mut().metadata_wait = Some(owner.id);
+                    return Err("1205 HY000 Lock wait timeout exceeded; try restarting transaction".into());
+                }
+            }
+        }
+        Ok(())
     }
 
     fn wait_on_global_lock<T>(&self, owner: &Rc<RefCell<Activity>>) -> Result<T> {
@@ -969,6 +998,7 @@ impl Database {
     pub fn end_wait(&mut self) {
         self.clear_global_wait();
         self.server.activity.borrow_mut().query_wait = None;
+        self.server.activity.borrow_mut().pending_insert = None;
         self.blockers.clear();
         self.server.observe(self);
     }
@@ -986,7 +1016,7 @@ impl Database {
                         || u.grants.iter().any(|((d, _), p)| {
                             (d == "*" || d == n)
                                 && p.iter()
-                                    .any(|p| !matches!(p.as_str(), "USAGE" | "SHOW DATABASES"))
+                                    .any(|p| !matches!(p.as_str(), "USAGE" | "SHOW DATABASES" | "SHOW_ROUTINE"))
                         })
                 }),
                 "1044 42000 Access denied for database",
@@ -1684,6 +1714,7 @@ impl Database {
                             | "ALTER ROUTINE"
                             | "PROCESS"
                             | "SHOW DATABASES"
+                            | "SHOW_ROUTINE"
                             | "REPLICATION SLAVE"
                             | "REPLICATION CLIENT"
                             | "BINLOG_ADMIN"
@@ -1736,6 +1767,7 @@ impl Database {
                         | "RELOAD"
                         | "REPLICATION CLIENT"
                         | "SHOW DATABASES"
+                        | "SHOW_ROUTINE"
                         | "REPLICATION SLAVE"
                 ) {
                     require(
@@ -2431,7 +2463,7 @@ impl Database {
                     Text("localhost".into()),
                     Text(a.db.clone()),
                     Text(
-                        if me || !a.waiting.is_empty() || a.query_wait.is_some() || a.global_wait.is_some() {
+                        if me || !a.waiting.is_empty() || a.query_wait.is_some() || a.global_wait.is_some() || a.metadata_wait.is_some() {
                             "Query"
                         } else {
                             "Sleep"
@@ -2444,6 +2476,8 @@ impl Database {
                             "User sleep"
                         } else if a.query_wait.is_some() {
                             "Waiting for GTID to be committed"
+                        } else if a.metadata_wait.is_some() {
+                            "Waiting for table metadata lock"
                         } else if a.global_wait.is_some() {
                             "Waiting for global read lock"
                         } else if !a.waiting.is_empty() {

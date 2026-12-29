@@ -229,6 +229,14 @@ pub(crate) fn normalize(tokens: &mut Vec<Token>, opts: &mut Options) -> Result<O
             require(dropping, "missing partition name")?;
             return empty_alter(&tokens[2..head]).map(Some);
         }
+        // MySQL accepts REMOVE PARTITIONING as a trailing clause without
+        // a comma. Keep it in the same atomic rebuild as the column changes.
+        let end = tokens.len();
+        if end > head + 2 && word(&tokens[end - 2]) == "REMOVE"
+            && word(&tokens[end - 1]) == "PARTITIONING" && tokens[end - 3] != Token::Comma
+        {
+            tokens.insert(end - 2, Token::Comma);
+        }
         let mut cleaned = tokens[..head].to_vec();
         let mut start = head;
         let mut i = start;

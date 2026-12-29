@@ -780,9 +780,10 @@ impl Database {
                     .map(|(name, p)| (name, "PROCEDURE", &p.security));
                 for (name, kind, security) in functions.chain(procedures) {
                     let account = security.definer.as_ref().unwrap();
-                    if !self.server.can_view_routine(kind, name)
-                        && self.server.principal() != *account
-                    {
+                    let show_definition = self.server.principal() == *account
+                        || self.server.permits("SELECT", "*", "*")
+                        || self.server.permits("SHOW_ROUTINE", "*", "*");
+                    if !show_definition && !self.server.can_view_routine(kind, name) {
                         continue;
                     }
                     rows.push(vec![
@@ -814,9 +815,7 @@ impl Database {
                         Text("def".into()),
                         Text(security.database_collation.clone()),
                         Text(security.data_type.clone()),
-                        if self.server.principal() == *account
-                            || self.server.permits("SELECT", "*", "*")
-                        {
+                        if show_definition {
                             Text(security.definition.clone())
                         } else {
                             Null
@@ -1505,29 +1504,37 @@ impl Database {
 
 // MySQL stores the normalized formula in COLUMNS, including identifier
 // quotes, escaped string literals and expanded JSON extraction operators.
-fn generation_sql(expr: &Expr) -> String {
+fn generation_sql(expr: &Expr, display_quote: Option<bool>) -> String {
+    let render = |e: &Expr| generation_sql(e, display_quote);
     use BinaryOperator::{Arrow, LongArrow};
     match expr {
-        Expr::Nested(e) => generation_sql(e),
-        Expr::Identifier(id) => Ident::with_quote('`', &id.value).to_string(),
+        Expr::Nested(e) => render(e),
+        Expr::Identifier(id) => syntax::show_ident(&id.value, display_quote.unwrap_or(true)).to_string(),
         Expr::Value(Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s)) => {
-            let literal = Literal::SingleQuotedString(s.clone()).to_string();
-            format!(
-                "_utf8mb4{}",
-                literal.replace('\\', "\\\\").replace('\'', "\\'")
-            )
+            let literal = Literal::SingleQuotedString(s.clone()).to_string().replace('\\', "\\\\");
+            if display_quote.is_some() {
+                format!("_utf8mb4{literal}")
+            } else {
+                format!("_utf8mb4{}", literal.replace('\'', "\\'"))
+            }
+        }
+        Expr::IntroducedString { introducer, value }
+            if introducer.eq_ignore_ascii_case("_utf8mb4")
+                && matches!(value, Literal::SingleQuotedString(_) | Literal::DoubleQuotedString(_)) =>
+        {
+            render(&Expr::Value(value.clone()))
         }
         Expr::BinaryOp { left, op, right } => {
-            let l = generation_sql(left);
-            let r = generation_sql(right);
+            let l = render(left);
+            let r = render(right);
             match op {
                 Arrow => format!("json_extract({l},{r})"),
                 LongArrow => format!("json_unquote(json_extract({l},{r}))"),
                 _ => format!("({l} {op} {r})"),
             }
         }
-        Expr::Floor { expr, .. } => format!("floor({})", generation_sql(expr)),
-        Expr::Ceil { expr, .. } => format!("ceiling({})", generation_sql(expr)),
+        Expr::Floor { expr, .. } => format!("floor({})", render(expr)),
+        Expr::Ceil { expr, .. } => format!("ceiling({})", render(expr)),
         Expr::Function(f) => {
             let name = f.name.to_string().to_ascii_lowercase();
             if let FunctionArguments::List(list) = &f.args {
@@ -1535,7 +1542,7 @@ fn generation_sql(expr: &Expr) -> String {
                     .args
                     .iter()
                     .map(|a| match a {
-                        FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => generation_sql(e),
+                        FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => render(e),
                         _ => a.to_string(),
                     })
                     .collect::<Vec<_>>();
@@ -1550,7 +1557,7 @@ fn generation_sql(expr: &Expr) -> String {
             let mut copy = expr.clone();
             let _ = visit_expressions_mut(&mut copy, |e| {
                 if let Expr::Identifier(id) = e {
-                    id.quote_style = Some('`');
+                    id.quote_style = syntax::show_quote(&id.value, display_quote.unwrap_or(true));
                 }
                 std::ops::ControlFlow::<()>::Continue(())
             });
@@ -1805,7 +1812,7 @@ impl Table {
                     ..
                 } = &o.option
                 {
-                    Some(generation_sql(expr))
+                    Some(generation_sql(expr, None))
                 } else {
                     None
                 }

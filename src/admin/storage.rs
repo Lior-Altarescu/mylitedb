@@ -149,7 +149,6 @@ const CLUSTER_LIMIT: usize = 64 * 1024 * 1024;
 const TOPOLOGY: &str = "mylitedb-cluster-v1.json";
 impl ClusterStore {
     pub fn open(path: &str) -> io::Result<(Self, Option<Value>)> {
-        use sha2::{Digest, Sha256};
         let store = Store::open(path, "cluster")?;
         let saved = store
             .read(TOPOLOGY, CLUSTER_LIMIT)?
@@ -159,7 +158,7 @@ impl ClusterStore {
                     .map_err(|_| invalid())?
                     .split_once('\n')
                     .ok_or_else(invalid)?;
-                if sum != format!("{:x}", Sha256::digest(body.as_bytes())) {
+                if sum != crate::binary::checksum(body) {
                     return Err(invalid());
                 }
                 serde_json::from_str(body).map_err(|_| invalid())
@@ -186,9 +185,8 @@ impl ClusterStore {
             .map_err(|_| io::Error::other("Invalid cluster path"))
     }
     pub fn save(&self, topology: &Value) -> io::Result<()> {
-        use sha2::{Digest, Sha256};
         let body = topology.to_string();
-        let bytes = format!("{:x}\n{body}", Sha256::digest(body.as_bytes()));
+        let bytes = format!("{}\n{body}", crate::binary::checksum(&body));
         if bytes.len() > CLUSTER_LIMIT {
             return Err(io::Error::other("Cluster topology too large"));
         }

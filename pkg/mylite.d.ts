@@ -1,16 +1,18 @@
 /* tslint:disable */
 /* eslint-disable */
+
 export class Database {
-  free(): void;
-  static for_version(version: string): Database;
-  constructor();
-  run(sql: string, args: string, arrays: boolean): string;
-  fork(): Database;
-  batch(sql: string, arrays: boolean): string;
-  reset(): void;
-  session(): Database;
-  parameter_count(id: number): number;
-  bound(id: number, params: string, arrays: boolean): string;
-  prepare(sql: string): number;
-  release(id: number): void;
+    free(): void;
+    [Symbol.dispose](): void;
+    batch(sql: string, arrays: boolean): string;
+    bound(id: number, params: string, arrays: boolean): string;
+    static for_version(version: string): Database;
+    fork(): Database;
+    constructor();
+    parameter_count(id: number): number;
+    prepare(sql: string): number;
+    release(id: number): void;
+    reset(): void;
+    run(sql: string, args: string, arrays: boolean): string;
+    session(): Database;
 }

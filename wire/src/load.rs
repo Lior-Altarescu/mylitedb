@@ -1,10 +1,5 @@
 use super::*;
-use sqlparser::{
-    ast::{Assignment, AssignmentTarget},
-    dialect::MySqlDialect,
-    parser::Parser,
-    tokenizer::{Token, Tokenizer},
-};
+use mylite::load_syntax::{Assignment, AssignmentTarget, MySqlDialect, Parser, Token, Tokenizer};
 
 pub const CLIENT_LOCAL_FILES: u32 = 128;
 pub const DISABLED:&str="3948 42000 Loading local data is disabled; this must be enabled on both the client and server sides";

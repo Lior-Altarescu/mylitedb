@@ -124,8 +124,8 @@ fn peer_identity(leaf: &CertificateDer<'_>) -> mylite::PeerCertificate {
         return mylite::PeerCertificate::default();
     };
     mylite::PeerCertificate {
-        subject: mysql_name(&cert.tbs_certificate.subject),
-        issuer: mysql_name(&cert.tbs_certificate.issuer),
+        subject: mysql_name(cert.tbs_certificate().subject()),
+        issuer: mysql_name(cert.tbs_certificate().issuer()),
     }
 }
 
@@ -134,11 +134,11 @@ fn peer_identity(leaf: &CertificateDer<'_>) -> mylite::PeerCertificate {
 fn mysql_name(name: &x509_cert::name::Name) -> Option<String> {
     use x509_cert::der::{Tag, Tagged};
     let mut result = String::new();
-    for rdn in &name.0 {
-        if rdn.0.len() != 1 {
+    for rdn in name.iter_rdn() {
+        if rdn.len() != 1 {
             return None;
         }
-        let attr = rdn.0.iter().next()?;
+        let attr = rdn.iter().next()?;
         let key = match attr.oid.to_string().as_str() {
             "2.5.4.3" => "CN",
             "2.5.4.4" => "SN",

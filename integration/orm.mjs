@@ -14,6 +14,7 @@ const { drizzle } = load("drizzle-orm/mysql2");
 const { mysqlTable, int, varchar } = load("drizzle-orm/mysql-core");
 const { eq } = load("drizzle-orm");
 const { PrismaClient } = load("@prisma/client");
+const { PrismaMariaDb } = load("@prisma/adapter-mariadb");
 const prismaDDL = execFileSync(
   process.execPath,
   [
@@ -21,7 +22,7 @@ const prismaDDL = execFileSync(
     "migrate",
     "diff",
     "--from-empty",
-    "--to-schema-datamodel",
+    "--to-schema",
     fileURLToPath(new URL("./schema.prisma", import.meta.url)),
     "--script",
   ],
@@ -126,7 +127,7 @@ async function run(socketPath, password = "") {
   await check("prisma", async () => {
     const p = new PrismaClient({
       log: process.env.TRACE_SQL ? ["query"] : [],
-      datasourceUrl: url,
+      adapter: new PrismaMariaDb({ ...opts, connectionLimit: 1 }),
     });
     try {
       assert.deepEqual(await p.person.create({ data }), data);
@@ -343,7 +344,7 @@ async function run(socketPath, password = "") {
     await c.query("DROP TABLE IF EXISTS widgets");
   }
   const prisma = new PrismaClient({
-    datasourceUrl: url,
+    adapter: new PrismaMariaDb({ ...opts, connectionLimit: 1 }),
   });
   try {
     await prisma.$executeRawUnsafe(prismaDDL);
@@ -364,6 +365,8 @@ async function run(socketPath, password = "") {
           resolve(process.argv[3], "node_modules/prisma/build/index.js"),
           "migrate",
           "deploy",
+          "--config",
+          fileURLToPath(new URL("./prisma.config.ts", import.meta.url)),
           "--schema",
           fileURLToPath(new URL("./deploy/schema.prisma", import.meta.url)),
         ],

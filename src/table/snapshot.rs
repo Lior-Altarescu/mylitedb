@@ -5,7 +5,6 @@ mod programs;
 mod relay;
 use crate::admin::storage::Store;
 use crate::admin::views::{CheckOption, View};
-use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
 
 const GROUP_PLUGIN: &str = "mylitedb-group-plugin-v1";
@@ -271,7 +270,7 @@ impl Database {
         drop(pending);
         drop(committed);
         let body = image.to_string();
-        let data = format!("{:x}\n{body}", Sha256::digest(body.as_bytes()));
+        let data = format!("{}\n{body}", crate::binary::checksum(&body));
         require(
             data.len() <= LIMIT,
             "1114 HY000 Table snapshot exceeds 64 MiB",
@@ -380,7 +379,7 @@ impl Database {
             .split_once('\n')
             .ok_or(INVALID)?;
         require(
-            sum == format!("{:x}", Sha256::digest(body.as_bytes())),
+            sum == crate::binary::checksum(body),
             INVALID,
         )?;
         let image: Value = serde_json::from_str(body).map_err(|_| INVALID)?;

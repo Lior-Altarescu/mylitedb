@@ -35,7 +35,7 @@ fn objects(image: &Value, field: &str) -> Result<BTreeMap<String, Value>> {
 
 fn fingerprint(item: Option<&Value>) -> Value {
     item.map_or(Value::Null, |v| {
-        json!(format!("{:x}", Sha256::digest(v.to_string().as_bytes())))
+        json!(crate::binary::checksum(&v.to_string()))
     })
 }
 
@@ -44,10 +44,7 @@ impl Database {
     pub fn group_data_fingerprint(&self) -> Result<String> {
         let mut image = self.data_image()?;
         image["accounts"] = Value::Null;
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(image.to_string().as_bytes())
-        ))
+        Ok(crate::binary::checksum(&image.to_string()))
     }
 
     pub fn relay_metadata(&self, base: &Self) -> Result<Value> {

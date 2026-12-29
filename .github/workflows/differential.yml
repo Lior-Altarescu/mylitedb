@@ -1,15 +1,6 @@
 name: MySQL differential tests
 on:
   pull_request:
-    paths:
-      - 'src/**'
-      - 'wire/**'
-      - 'differential/**'
-      - '*.mjs'
-      - 'Cargo.*'
-      - 'package.json'
-      - 'package-lock.json'
-      - '.github/workflows/differential.yml'
   workflow_dispatch:
   schedule:
     - cron: '17 5 * * 1'
@@ -53,3 +44,26 @@ jobs:
         run: |
           cargo test --locked --release --manifest-path wire/Cargo.toml --target-dir target
           MYLITEDB_TEST_BINARY="$PWD/target/release/mylite-wire" npm run test:server
+          cd integration
+          npm ci --ignore-scripts
+          ./node_modules/.bin/prisma generate
+          ./node_modules/.bin/prisma migrate diff --from-empty --to-schema schema.prisma --script
+          MYLITEDB_TEST_BINARY="$GITHUB_WORKSPACE/target/release/mylite-wire" node prisma-smoke.mjs
+
+  bindings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: |
+          cargo test --locked
+          rustup target add wasm32-unknown-unknown
+          sh .github/scripts/install-wasm-cli.sh
+          sh build.sh
+          npm ci --ignore-scripts
+          npm test

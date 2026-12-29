@@ -38,6 +38,19 @@ mod syntax;
 mod mysql_dialect;
 use mysql_dialect::MySqlDialect;
 pub use syntax::split_batch;
+
+// LOAD DATA SET expressions cross the engine boundary as AST nodes.
+// Parse them with the engine's dialect even when wire command tokens change.
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub mod load_syntax {
+    pub use sqlparser::{
+        ast::{Assignment, AssignmentTarget},
+        dialect::MySqlDialect,
+        parser::Parser,
+        tokenizer::{Token, Tokenizer},
+    };
+}
 mod table;
 mod temporal;
 mod transaction;

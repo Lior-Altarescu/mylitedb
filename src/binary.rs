@@ -164,3 +164,9 @@ pub(super) fn introduced(value: &Literal) -> Result<Vec<u8>> {
         _ => Err("1064 42000 Invalid binary literal".into()),
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn checksum(body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(body.as_bytes())).to_ascii_lowercase()
+}

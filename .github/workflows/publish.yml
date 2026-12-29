@@ -140,7 +140,7 @@ jobs:
       - run: cargo test --release --locked
       - run: |
           rustup target add wasm32-unknown-unknown
-          cargo install wasm-bindgen-cli --version 0.2.100 --locked
+          sh .github/scripts/install-wasm-cli.sh
           RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME=/build" sh build.sh
           npm test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

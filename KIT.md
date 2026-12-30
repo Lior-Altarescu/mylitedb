@@ -4,7 +4,7 @@ I tested the public [sql-ddl-kit revision 4006ff6](https://github.com/Lior-Altar
 
 ## Current native comparison
 
-Use [the standalone test instructions](COMPATIBILITY.md#reproduce-without-docker) to replay the kit constraint generator, strict expressions, commerce batches, partition errors and table changes against four local reference installations. The embedded Rust engine handles the stock view, audit trigger, replenishment procedure and two-session NOWAIT scenario directly. The mysql-wasm notes below describe the earlier integration investigation.
+The embedded Rust engine handles the stock view, audit trigger, replenishment procedure and two-session NOWAIT scenario directly. The mysql-wasm notes below describe the earlier integration investigation.
 
 ## What failed
 
@@ -55,7 +55,7 @@ try {
 }
 ```
 
-The JavaScript adapter translates the kit's schema inventory query into a read from the embedded information_schema.TABLES subset. SHOW CREATE TABLE reads the current native definition. The adapter supports ddl_test base tables only. See [compatibility measurements](COMPATIBILITY.md).
+The JavaScript adapter translates the kit's schema inventory query into a read from the embedded information_schema.TABLES subset. SHOW CREATE TABLE reads the current native definition. The adapter supports ddl_test base tables only.
 
 ## Optional MySQL WASM backend
 
@@ -83,4 +83,4 @@ npm install --no-save --package-lock=false mysql-wasm@0.4.0
 node mysql-wasm-kit.test.mjs /path/to/sql-ddl-kit
 ```
 
-The optional adapter keeps one session open until close(). Use separate instances for isolated test runs. The test verifies the six-statement fixture, then separately creates and alters a table and checks its catalog snapshot. This covers MySQL 9.7 only. Keep the real multi-version server matrix for compatibility testing.
+The optional adapter keeps one session open until close(). Use separate instances for isolated test runs. The test verifies the six-statement fixture, then separately creates and alters a table and checks its catalog snapshot. This covers MySQL 9.7 only. Run integration tests against the MySQL versions you deploy.

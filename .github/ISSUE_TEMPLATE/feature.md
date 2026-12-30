@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Propose a compatibility or developer experience improvement
+about: Suggest a new feature or improvement
 labels: enhancement
 ---
 

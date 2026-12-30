@@ -2,11 +2,10 @@
 
 [![npm latest](https://img.shields.io/npm/v/mylitedb/latest?label=npm%20latest)](https://www.npmjs.com/package/mylitedb?activeTab=versions)
 [![npm downloads](https://img.shields.io/npm/dm/mylitedb)](https://www.npmjs.com/package/mylitedb)
-[![MySQL comparisons](https://github.com/Lior-Altarescu/mylitedb/actions/workflows/differential.yml/badge.svg)](https://github.com/Lior-Altarescu/mylitedb/actions/workflows/differential.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-types_included-3178c6)](https://github.com/Lior-Altarescu/mylitedb/blob/main/index.d.mts)
 [![License](https://img.shields.io/badge/license-MIT-168565)](https://github.com/Lior-Altarescu/mylitedb/blob/main/LICENSE)
 
-**[Documentation →](https://lior-altarescu.github.io/mylitedb/)** · [Quick start](https://lior-altarescu.github.io/mylitedb/GUIDE.html#quick-start) · [Compatibility](https://lior-altarescu.github.io/mylitedb/COMPATIBILITY.html) · [Contributing](https://lior-altarescu.github.io/mylitedb/CONTRIBUTING.html) · [Release policy](https://lior-altarescu.github.io/mylitedb/RELEASE.html) · [Security](https://lior-altarescu.github.io/mylitedb/SECURITY.html)
+**[Documentation →](https://lior-altarescu.github.io/mylitedb/)** · [Quick start](https://lior-altarescu.github.io/mylitedb/GUIDE.html#quick-start) · [Contributing](https://lior-altarescu.github.io/mylitedb/CONTRIBUTING.html) · [Release policy](https://lior-altarescu.github.io/mylitedb/RELEASE.html) · [Security](https://lior-altarescu.github.io/mylitedb/SECURITY.html)
 
 Start a temporary database from Node.js, connect your application with `mysql2`, and stop the server when the test ends. MyLiteDB picks a free local port and includes the server binary in the npm package. You don't need Docker or a MySQL installation.
 
@@ -33,7 +32,7 @@ MyLiteDB is an embedded, MySQL-compatible database for Node.js and browsers. See
   - [Test with a reusable fixture](#test-with-a-reusable-fixture)
   - [Run a SQL file](#run-a-sql-file)
   - [Load SQL in a browser](#load-sql-in-a-browser)
-- [Compatibility](#compatibility) · [Performance](#performance)
+- [Security](#security) · [Performance](#performance)
 - [Documentation](#documentation) · [Contributing](#contributing) · [License](#license)
 
 ## Installation
@@ -221,23 +220,7 @@ try {
 
 For a local file selected through an `<input type="file">`, skip the fetch and use `db.exec(await file.text())` with the selected `File` object. The embedded API accepts SQL text, so your application controls file and network access.
 
-## Compatibility
-
-The following checks ran against disposable MySQL servers. Each count covers the tested cases on that release.
-
-| Local comparison | MySQL 8.4.10 | MySQL 9.7.4 | MySQL 26.7.0 | MySQL 26.10.0 |
-| --- | ---: | ---: | ---: | ---: |
-| SQL and protocol scenarios | 1,449/1,449 | 1,449/1,449 | 1,449/1,449 | 1,449/1,449 |
-| Account, global and catalog checks | 79/79 | 79/79 | 79/79 | 79/79 |
-| [Prepared GTID and application checks](https://github.com/Lior-Altarescu/mylitedb/blob/main/workload-live.mjs) | 952/952 | 952/952 | 952/952 | 952/952 |
-| Concurrent reads, writes and lock waits | 85/85 | 85/85 | 85/85 | 85/85 |
-| Replica state, topology and rows | 58/58 | 58/58 | 58/58 | 58/58 |
-| mysql2 protocol and session checks | 51/51 | 51/51 | 51/51 | 51/51 |
-| Scalar values | 10,894/10,894 | 10,894/10,894 | 10,894/10,894 | 10,894/10,894 |
-
-For production migrations, complex locking, collation rules and replication recovery, verify your workload against the MySQL release you deploy. See the [compatibility roadmap](https://lior-altarescu.github.io/mylitedb/docs/mysql-roadmap.html) and [comparison results](https://lior-altarescu.github.io/mylitedb/COMPATIBILITY.html).
-
-### Security
+## Security
 
 Use trusted SQL and disposable credentials. The TCP server binds to loopback with a generated password by default. [TLS](https://lior-altarescu.github.io/mylitedb/GUIDE.html#tls-for-local-tests) is optional. A private Unix socket relies on directory permissions. Enabling `binlogAccounts` exports password verifiers, so protect those logs as credentials.
 
@@ -269,7 +252,7 @@ npm run test:server
 cargo test --release --locked
 ```
 
-See [build instructions](https://lior-altarescu.github.io/mylitedb/GUIDE.html#verification-and-builds) and [live MySQL comparisons](https://lior-altarescu.github.io/mylitedb/COMPATIBILITY.html#reproduce-the-release-checks).
+See [build instructions](https://lior-altarescu.github.io/mylitedb/GUIDE.html#verification-and-builds).
 
 ## License
 

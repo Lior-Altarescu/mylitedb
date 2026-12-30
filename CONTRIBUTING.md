@@ -16,4 +16,4 @@ npm run build:server
 MYLITEDB_TEST_BINARY="$PWD/target/release/mylite-wire" npm run test:server
 ```
 
-See [compatibility checks](COMPATIBILITY.md) for live comparisons. Explain dependency changes and include tests for both valid and invalid input where relevant. Publishing requires an explicit owner decision in the [release workflow](RELEASE.md).
+Explain dependency changes and include tests for both valid and invalid input where relevant. Publishing requires an explicit owner decision in the [release workflow](RELEASE.md).

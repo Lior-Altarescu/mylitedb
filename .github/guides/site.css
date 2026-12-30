@@ -12,7 +12,7 @@ header { background:white; border-bottom:1px solid var(--line) }
 .bar, nav, .brand, .actions, footer, .switch, .output { display:flex; align-items:center; gap:26px }
 .bar { min-height:80px; justify-content:space-between }
 .brand { gap:11px; font-size:23px; font-weight:760; letter-spacing:-1px; color:var(--ink) }
-nav a, .actions a, footer a, .roadmap { font-weight:600; font-size:15px }
+nav a, .actions a, footer a { font-weight:600; font-size:15px }
 nav a { color:var(--ink) }
 .hero { display:grid; grid-template-columns:1fr 1.14fr; align-items:center; gap:5%; padding:76px 0 }
 .eyebrow, .cards span, .output span { font:700 12px/1.5 ui-monospace,monospace; color:var(--green); letter-spacing:1.4px; text-transform:uppercase }
@@ -48,7 +48,6 @@ nav a { color:var(--ink) }
 .cards a:hover { background:#effbf5; border-color:var(--green); text-decoration:none }
 .cards h3 { margin:19px 0 7px; font-size:21px; letter-spacing:-.6px }
 .cards p { font-size:15px }
-.roadmap { display:inline-block; margin:25px 24px 0 0 }
 footer { border-top:1px solid var(--line); padding:24px 0; flex-wrap:wrap }
 footer a:first-child { margin-right:auto }
 .article.markdown-body { max-width:920px; padding:48px 0; color:var(--ink); line-height:1.7; overflow-wrap:anywhere }

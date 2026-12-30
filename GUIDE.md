@@ -1,6 +1,6 @@
 # mylitedb user guide
 
-[Overview and installation](https://github.com/Lior-Altarescu/mylitedb#installation) · [Compatibility and test results](COMPATIBILITY.md)
+[Overview and installation](https://github.com/Lior-Altarescu/mylitedb#installation)
 
 ## Quick start
 
@@ -106,11 +106,11 @@ rm "$secret_dir/password"
 rmdir "$secret_dir"
 ```
 
-Use only with trusted local tests. The Unix directory permissions control access. Socket connections use the same account authentication as TCP. The initial user is `root`. The server refuses startup without a password. Keep the Unix socket private. Each connection has its own prepared statements and transaction. The current source build accepts classic protocol requests up to 64 MiB, including continued packets. It supports zlib compression, read-only prepared cursors and streamed UTF-8 parameters. Cursor results are materialized in memory. Complete type metadata, arbitrary binary parameters and general ORM compatibility remain open.
+Use only with trusted local tests. The Unix directory permissions control access. Socket connections use the same account authentication as TCP. The initial user is `root`. The server refuses startup without a password. Keep the Unix socket private. Each connection has its own prepared statements and transaction. The current source build accepts classic protocol requests up to 64 MiB, including continued packets. It supports zlib compression, read-only prepared cursors and streamed UTF-8 parameters. Cursor results are materialized in memory. Complete type metadata, arbitrary binary parameters and support for all ORMs remain open.
 
 ## TCP test servers
 
-Run `npm install -D mylitedb@0.1.0-rc.10 mysql2` for this release. Use `mylitedb@latest` or `mylitedb@next` to follow an npm channel. These entry points run in Node. Native builds are included for Linux and macOS on x64 and arm64, plus Windows x64. The integration suite ran on Linux x64, native Windows x64, and Linux ARM64 under QEMU. Both macOS binaries were cross-compiled and still need a macOS runtime check. In a Git checkout, run `npm run build:server`. Both launchers find the local release build automatically. You can also pass an explicit `executable` path. The server and cluster launchers reject binaries that omit the package version or report a different version.
+Run `npm install -D mylitedb mysql2` in your Node.js project. Native builds are included for Linux and macOS on x64 and arm64, plus Windows x64. The integration suite ran on Linux x64, native Windows x64, and Linux ARM64 under QEMU. Both macOS binaries were cross-compiled and still need a macOS runtime check. In a Git checkout, run `npm run build:server`. Both launchers find the local release build automatically. You can also pass an explicit `executable` path. The server and cluster launchers reject binaries that omit the package version or report a different version.
 
 ```js
 import { MyLiteDBServer } from "mylitedb/server";
@@ -206,7 +206,7 @@ Per-query `attributes` in mysql2 have a separate purpose. The transport accepts 
 
 ### TLS for local tests
 
-Pass paths to a PEM certificate chain and matching private key. Without certificates the server listens on loopback in plaintext. Set `MYLITEDB_REQUIRE_TLS=1` in your test environment to reject launches without mandatory TLS. Supplying `tls` requires encryption by default and rejects plaintext with error 3159. Explicit `required: false` permits both transports for compatibility tests and leaves the helper connections plaintext unless you pass `ssl`. Use a test certificate with a subject alternative name for 127.0.0.1 and keep the key private.
+Pass paths to a PEM certificate chain and matching private key. Without certificates the server listens on loopback in plaintext. Set `MYLITEDB_REQUIRE_TLS=1` in your test environment to reject launches without mandatory TLS. Supplying `tls` requires encryption by default and rejects plaintext with error 3159. Explicit `required: false` permits both transports for tests and leaves the helper connections plaintext unless you pass `ssl`. Use a test certificate with a subject alternative name for 127.0.0.1 and keep the key private.
 
 ```js
 import { readFile } from "node:fs/promises";
@@ -882,11 +882,9 @@ Use `SQL_AFTER_GTIDS` to wait for the entire specified set to be applied before 
 
 Run `STOP REPLICA` before changing sources. A new independent source requires both replication credentials. The server checks them when configuring the channel. Replication applies committed snapshots, so start with an empty replica. Stop replication on both sides of a link before using `RESET MASTER` or `RESET BINARY LOGS AND GTIDS`. These commands clear the local log and GTID history while retaining tables and accounts. Reset both members of a fresh pair before setting up bidirectional replication.
 
-## Compatibility profiles
+## MySQL version setting
 
-Select `8.0`, `8.4`, `9.7`, `26.7` or `26.10`. The 8.0 compatibility profile reports 8.0.46 and shares the 8.4 execution rules. Use a real MySQL 8.0 server to verify release-specific differences. Embedded databases default to 26.10 and retain their selection across forks. TCP helpers default to 8.4. The 8.x profiles ignore inline column REFERENCES. Use a table-level FOREIGN KEY for enforcement across all profiles. VERSION_WITH_UPDATE() is unavailable on 8.0, 8.4 and 26.7.
-
-See [the compatibility report](COMPATIBILITY.md) for measurements, commands and gaps.
+Select `8.0`, `8.4`, `9.7`, `26.7` or `26.10`. The 8.0 profile reports 8.0.46 and shares the 8.4 execution rules. Use a real MySQL 8.0 server to verify release-specific differences. Embedded databases default to 26.10 and retain their selection across forks. TCP helpers default to 8.4. The 8.x profiles ignore inline column REFERENCES. Use a table-level FOREIGN KEY for enforcement across all profiles. VERSION_WITH_UPDATE() is unavailable on 8.0, 8.4 and 26.7.
 
 ## Supported SQL
 
@@ -1011,7 +1009,7 @@ Use `ALTER TABLE pt DROP PARTITION p0, p1` to remove named RANGE or LIST partiti
 
 Skeema can set `information_schema_stats_expiry` to zero on each connection. This variable defaults to 86400 seconds and accepts an integer from 0 to 31536000. New sessions inherit the global value. Use `SET information_schema_stats_expiry = DEFAULT` to restore the global value. You can include it in the same statement as the migration settings above. MyLiteDB computes table statistics directly without a separate expiry cache.
 
-Schema comparison tools can read `@@global.innodb_buffer_pool_size` (134217728 bytes). This is a compatibility value. MyLiteDB does not allocate an InnoDB buffer pool.
+Schema comparison tools can read `@@global.innodb_buffer_pool_size` (134217728 bytes). MyLiteDB does not allocate an InnoDB buffer pool.
 
 `SET sql_quote_show_create = 1` enables the default backticks in `SHOW CREATE TABLE` and `SHOW CREATE DATABASE`. Set it to `0` to omit optional backticks on simple names. Ambiguous names can remain quoted. The setting is local to the connection and can be combined with the migration settings above.
 
@@ -1646,7 +1644,7 @@ With `logQueryText: true`, text queries retain hints and literal values. Binary-
 - Query `information_schema.PARTITIONS` for partition and subpartition expressions and boundary descriptions. An unpartitioned table has one row with NULL partition fields. KEY subpartitions support stored generated strings. MyLiteDB hashes normalized string values, so the exact subpartition chosen for a string may differ from MySQL.
 - Use `NOW() - INTERVAL 5 SECOND` in a transaction age filter. The arithmetic operators support the same units as `DATE_ADD` and `DATE_SUB`.
 
-- `SET SESSION max_execution_time = 20000` stores a per-session value in milliseconds. The engine accepts the setting for compatibility and does not enforce a deadline.
+- `SET SESSION max_execution_time = 20000` sets a session value in milliseconds. The engine does not enforce the deadline.
 - `SET PERSIST max_connections = 500` updates the global value and records it in `performance_schema.persisted_variables`. `SET PERSIST_ONLY` records a value without applying it. `RESET PERSIST [IF EXISTS] name` removes one record and `RESET PERSIST` clears them all. Neither reset changes the running value. The native server reapplies supported records at `restart()` and discards ordinary `SET GLOBAL` overrides. By default each node keeps its own records in memory until process exit. Standalone servers can [save settings to disk](#persisted-settings-across-processes). The legacy `innodb_log_file_size` record has no runtime effect.
 - Query `VARIABLE_NAME` and `VARIABLE_SOURCE` in `performance_schema.variables_info` to distinguish compiled defaults, dynamic changes and settings loaded on restart. Other columns are unavailable.
 - On TCP servers an account can use `KILL id` or `KILL CONNECTION id` to disconnect its own sessions on the same node. Killing another account's session requires `CONNECTION_ADMIN`. A protected target also requires `SYSTEM_USER`. Unknown IDs return error 1094 and insufficient privileges return error 1095. `KILL QUERY id` interrupts pending lock and GTID waits with error 1317 while leaving the session open. A CPU-bound statement already executing on the single engine thread cannot be interrupted.
@@ -1654,7 +1652,7 @@ With `logQueryText: true`, text queries retain hints and literal values. Binary-
 
 ## Verification and builds
 
-Run the [standalone four-version comparisons](COMPATIBILITY.md#reproduce-without-docker) to test the Rust engine against real MySQL. See [phases 37–42](COMPATIBILITY.md#phases-3742) for tested behavior and remaining differences. Use strings for unsigned BIGINT parameters outside the JavaScript safe range and for JSON document input. JSON values are decoded on output. Temporal values use strings. The default clock uses UTC. SET time_zone supports fixed offsets.
+Use strings for unsigned BIGINT parameters outside the JavaScript safe range and for JSON document input. JSON values are decoded on output. Temporal values use strings. The default clock uses UTC. SET time_zone supports fixed offsets.
 
 For an optional differential test against MySQL 9.7 via mysql-wasm, use Node 24+ in this directory.
 

@@ -49,7 +49,6 @@
     "web/mylite.d.ts",
     "THIRD-PARTY-NOTICES.txt",
     "SQL-DDL-KIT-LICENSE.txt",
-    "COMPATIBILITY.md",
     "GUIDE.md",
     "docs",
     "!docs/assets/mylitedb.gif",

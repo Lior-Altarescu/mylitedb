@@ -187,16 +187,22 @@ impl Database {
             .any(|p| self.server.permits(p, db, name))
     }
 
-    // A relation grant permits index discovery. Column-only grants must
-    // not reveal other key parts or the SQL of functional indexes.
-    pub(crate) fn index_columns(&self, key: &str) -> Result<Option<BTreeSet<String>>> {
+    // Any column grant allows discovery of ordinary index parts, independent
+    // of data access. Only relation grants also expose functional expressions.
+    pub(crate) fn index_expression_access(&self, key: &str) -> Result<bool> {
         if self.temporary.contains(key) || self.has_table_privilege(key) {
-            return Ok(None);
+            return Ok(true);
         }
         let (db, name) = schema::parts(key);
-        let columns = self.visible_columns(db, name);
-        require(!columns.as_ref().is_some_and(BTreeSet::is_empty), TABLE_DENIED)?;
-        Ok(columns)
+        if self.server.column_grants(db, name).values().any(|cols| !cols.is_empty()) {
+            return Ok(false);
+        }
+        // Both the loopback listener and local socket report localhost in PROCESSLIST.
+        let user = self.server.activity.borrow().user.replace('\'', "''");
+        let table = name.replace('\'', "''");
+        Err(format!(
+            "1142 42000 SELECT command denied to user '{user}'@'localhost' for table '{table}'"
+        ))
     }
 
     // A table-level DELETE or SHOW VIEW grant allows the report but exposes

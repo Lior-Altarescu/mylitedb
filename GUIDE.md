@@ -1569,7 +1569,7 @@ CREATE TABLE inventory (
 );
 ```
 
-Use `SHOW INDEX`, `SHOW KEYS` or `information_schema.STATISTICS` to inspect each key part. A schema-level `SELECT` grant is sufficient. Accounts with only column grants see only the granted columns and no functional expressions. The engine maintains these entries on writes. It does not use them to accelerate JSON membership predicates.
+Use `SHOW INDEX`, `SHOW INDEXES`, `SHOW KEYS` or `information_schema.STATISTICS` to inspect key parts. A qualified table name works even without a default database. A table or schema `SELECT` grant exposes functional expressions, including explicit precision and scale for decimal array casts. A column grant exposes all ordinary index parts but keeps functional expressions hidden. It grants no additional access to column values. The engine maintains these entries on writes. It does not use them to accelerate JSON membership predicates.
 
 ### General query log
 

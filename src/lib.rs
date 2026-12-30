@@ -498,15 +498,17 @@ impl Database {
             }
             Statement::Analyze { table_name, .. } => self.analyze_table(&table_name, arrays),
             Statement::ShowVariable { variable } => {
-                let name = syntax::index_target(&variable).ok_or("unsupported SHOW")?;
-                let key = self.table_key(&ObjectName(vec![name.clone()]))?;
-                let visible = self.index_columns(&key)?;
+                let target = syntax::index_target(&variable).ok_or("unsupported SHOW")?;
+                let target = ObjectName(target.to_vec());
+                let name = table_name(&target)?;
+                let key = self.table_key(&target)?;
+                let expressions = self.index_expression_access(&key)?;
                 self.table(&key)?.show_indexes(
                     &name.value,
                     arrays,
                     options.index_filter.as_deref(),
                     args,
-                    visible.as_ref(),
+                    expressions,
                 )
             }
             Statement::Explain {

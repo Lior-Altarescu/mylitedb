@@ -31,25 +31,21 @@ impl Part {
             None
         };
         let expression = if let Expr::Nested(inner) = &part.expr {
-            let mut expr = (**inner).clone();
-            let _ = visit_expressions_mut(&mut expr, |e| {
-                if let Expr::Identifier(id) = e {
-                    id.quote_style = Some('`');
-                }
-                std::ops::ControlFlow::<()>::Continue(())
-            });
-            Some(if array.is_some() {
-                let Expr::Cast {
-                    expr, data_type, ..
-                } = expr
-                else {
+            Some(if let Some(target) = &array {
+                let Expr::Cast { expr, .. } = inner.as_ref() else {
                     return Err("expected ARRAY cast".into());
                 };
-                format!("CAST({expr} AS {data_type} ARRAY)")
-            } else if matches!(expr, Expr::BinaryOp { .. }) {
-                format!("({expr})")
+                let source = catalog::generation_sql(expr, Some(true));
+                let ty = match target {
+                    DataType::Decimal(spec) => {
+                        let (precision, scale) = ddl::precision(*spec)?;
+                        format!("decimal({precision}, {scale})")
+                    }
+                    _ => target.to_string().to_ascii_lowercase(),
+                };
+                format!("cast({source} as {ty} array)")
             } else {
-                expr.to_string()
+                catalog::generation_sql(inner, Some(true))
             })
         } else {
             let Term::Field(i) = term else {

@@ -217,6 +217,11 @@ for (const [
     `<h2>Set up the test</h2><p>${intro}</p>${block(install(kind))}<p>${["browser", "jest", "vitest"].includes(kind) || yaml ? "" : "Save as example.mjs. "}${kind === "browser" ? "Use a browser project with module support." : "Use Node.js 24 or 26."}</p>${block(code)}${cmd ? block(cmd) : ""}<h2>Expected result</h2>${block(out)}<p>${review}</p>${yaml ? "<h2>Save as .github/workflows/inventory.yml</h2>" + block(yaml) : ""}<p>${tool(t)} · ${t === 3 ? kit : a("docs/testing-patterns.html", "Testing patterns")} · ${a("GUIDE.html", "API guide")}</p>`,
   );
 }
+const benchmark = `<h2>Warm startup with two rows</h2>
+<p>On Windows x64 with Node 26.13.1, three runs gave median times of 0.267, 0.276 and 0.267 ms for MyLiteDB 1.9.0 and 0.141, 0.145 and 0.138 ms for Node’s built-in SQLite 3.54.1. SQLite was faster on this fixture.</p>
+<p>Each sample opened a database, loaded two rows, selected stock and closed the database. Each run alternated engine order, discarded 20 warmups per engine and measured 200 samples per engine. Imports, network setup and persistence are outside the timer. These numbers say little about a larger application workload.</p>
+<p>From the <a href="https://github.com/Lior-Altarescu/mylitedb/blob/main/.github/guides/measure.mjs">MyLiteDB checkout</a>, reproduce the measurement with Node 26.</p>
+${block("npm ci --prefix .github/guides --ignore-scripts\nnode .github/guides/measure.mjs")}`;
 for (const [slug, name, url, desc, ours, theirs, check, l] of comparisons) {
   page(
     "compare/" + slug,
@@ -224,10 +229,26 @@ for (const [slug, name, url, desc, ours, theirs, check, l] of comparisons) {
     desc,
     "Comparisons",
     "compare",
-    `<h2>Which fits this test?</h2><p>${ours}</p><p>${theirs}</p><h2>A reproducible check</h2><p>${check}</p><p>Start with the same two-row fixture in each environment.</p>${block(seed)}${block("SELECT stock FROM books WHERE id = 1;")}<p>Expect 100 units. Record any setup required, the driver and engine versions, and how each database resets between tests.</p><p>${lesson(l)} · <a href="${url}">${name} documentation</a> · ${tool(0)}</p>`,
+    `<h2>Which fits this test?</h2><p>${ours}</p><p>${theirs}</p><h2>A reproducible check</h2><p>${check}</p><p>Start with the same two-row fixture in each environment.</p>${block(seed)}${block("SELECT stock FROM books WHERE id = 1;")}<p>Expect 100 units. Record any setup required, the driver and engine versions, and how each database resets between tests.</p>${slug === "sqlite" ? benchmark : ""}<p>${lesson(l)} · <a href="${url}">${name} documentation</a> · ${tool(0)}</p>`,
   );
 }
 const fixed = {
+  "RELEASE.html": [
+    "MyLiteDB npm release policy",
+    "Review release checks, version planning and recovery for verified MyLiteDB npm packages.",
+  ],
+  "CONTRIBUTING.html": [
+    "Contributing to MyLiteDB",
+    "Set up a development environment and run MyLiteDB tests before submitting changes.",
+  ],
+  "CODE_OF_CONDUCT.html": [
+    "Community code of conduct",
+    "Read the MyLiteDB community expectations and reporting process.",
+  ],
+  "SECURITY.html": [
+    "MyLiteDB security policy",
+    "Find the MyLiteDB vulnerability reporting process and guidance for local test deployments.",
+  ],
   "index.html": [
     "In-memory MySQL-compatible database for Node.js and browser tests",
     "Test MySQL applications without Docker. Try MyLiteDB in your browser, run mysql2 against a temporary server and isolate fixtures with fork().",

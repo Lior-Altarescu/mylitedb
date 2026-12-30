@@ -119,3 +119,8 @@ nav{gap:10px 15px}
 .discovery pre{font-size:13px;padding:48px 14px 16px}
 #lab textarea{font-size:16px}
 }
+@media(max-width:620px){
+  .sample .copy{float:none;display:block;margin:10px 12px 0 auto}
+  .sample pre{padding-top:8px}
+  .bar nav{display:grid;grid-template-columns:repeat(3,auto)}
+}

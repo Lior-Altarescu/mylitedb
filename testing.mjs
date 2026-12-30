@@ -1,10 +1,11 @@
 import { MyLiteDBServer } from "./tcp.mjs";
 import { MyLiteDBCluster } from "./cluster.mjs";
 // Compare schema rules with MySQL 8 metadata without changing wire values.
-export function normalizeCharset(name) {
+export function normalizeCharset(name, { utf8Alias = "utf8mb3" } = {}) {
   if (name == null) return name;
   const lower = name.toLowerCase();
-  return lower === "utf8" ? "utf8mb3" : lower;
+  if (utf8Alias !== "utf8" && utf8Alias !== "utf8mb3") throw TypeError("Invalid utf8Alias");
+  return lower === "utf8" || lower === "utf8mb3" ? utf8Alias : lower;
 }
 
 async function using(type, fn, options) {

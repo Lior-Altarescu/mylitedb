@@ -3,7 +3,7 @@ use mylite::Database;
 #[test]
 fn accounts_and_processes() {
     let mut root = Database::for_version("8.4").unwrap();
-    assert_eq!(Database::for_version("8.0").unwrap().release_name(), "8.0.46");
+    assert!(Database::for_version("8.0").is_err());
     assert!(Database::for_version("8.1").is_err());
     root.configure_server("root", &support::server_password(), 3306, 1);
     root.exec("CREATE USER 'reader'@'%' IDENTIFIED BY ''; GRANT SELECT, INSERT ON ddl_test.* TO 'reader'@'%'; CREATE TABLE t(id INT PRIMARY KEY)",false).unwrap();

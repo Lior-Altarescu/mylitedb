@@ -101,7 +101,7 @@ Unix socket launches now require [a password on standard input](https://lior-alt
 
 | Option | What it controls |
 | --- | --- |
-| `version` | MySQL profile. Choose `8.0`, `8.4`, `9.7`, `26.7` or `26.10`. Servers default to `8.4` and embedded databases to `26.10`. |
+| `version` | MySQL profile. Choose `8.4`, `9.7`, `26.7` or `26.10`. Servers default to `8.4` and embedded databases to `26.10`. |
 | `database` | Database available when the first client connects. |
 | `port` | TCP port. Omit it to let the OS choose an available port. |
 | `initSql` or `initFile` | SQL text or a fixture file to load before the server is ready. |

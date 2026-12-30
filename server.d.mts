@@ -31,7 +31,7 @@ export interface ServerOptions extends NodeIdentity {
   logQueryText?: boolean;
   /** Reject expired logins from clients without password reset support. Defaults to true. */
   disconnectOnExpiredPassword?: boolean;
-  /** Allow legacy mysql clients on the startup account and explicit mysql_native_password accounts in 8.0 and 8.4 tests. Defaults to false. */
+  /** Allow legacy mysql clients on the startup account and explicit mysql_native_password accounts in 8.4 tests. Defaults to false. */
   mysqlNativePassword?: boolean;
   /** Existing private directory for SET PERSIST records only. Standalone servers only. */
   persistedGlobalsDir?: string;

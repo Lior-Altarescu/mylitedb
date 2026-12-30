@@ -1,7 +1,11 @@
 import type { ServerOptions, MyLiteDBServer } from "mylitedb/server";
 import type { ClusterOptions, MyLiteDBCluster } from "mylitedb/cluster";
-export function normalizeCharset(name: string): string;
-export function normalizeCharset(name: string | null): string | null;
+export interface CharsetOptions {
+  /** Spelling used for the three-byte UTF-8 charset in validation keys. Defaults to utf8mb3. */
+  utf8Alias?: "utf8" | "utf8mb3";
+}
+export function normalizeCharset(name: string, options?: CharsetOptions): string;
+export function normalizeCharset(name: string | null, options?: CharsetOptions): string | null;
 export function withServer<T>(
   fn: (server: MyLiteDBServer) => T | Promise<T>,
   options?: ServerOptions,

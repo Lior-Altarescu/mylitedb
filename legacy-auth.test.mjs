@@ -87,11 +87,11 @@ test("legacy mysql authenticates imported native verifiers without exposing them
     assert.ok(!shown.includes(verifier) && !log.includes(verifier));
   }, { ...options, mysqlNativePassword: true, generalLog: true, logQueryText: true }));
 
-test("8.0 allows the legacy mysql driver only with explicit opt-in", async () => {
-  const profile = {...options, version:"8.0"};
+test("8.4 allows the legacy mysql driver only with explicit opt-in", async () => {
+  const profile = {...options, version:"8.4"};
   await withServer(server => assert.rejects(legacy(server, {}), {errno:1251}), profile);
   await withServer(server => legacy(server, {}, async query => {
-    assert.equal((await query("SELECT VERSION() AS v"))[0].v, "8.0.46");
+    assert.equal((await query("SELECT VERSION() AS v"))[0].v, "8.4.10");
   }), {...profile, mysqlNativePassword:true});
 });
 

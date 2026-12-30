@@ -1497,15 +1497,19 @@ impl Cluster {
                 // under different GTIDs. Track the source position separately
                 // without rewriting local history or replacing local rows.
                 let source = &self.0[id];
+                let reciprocal = source.link.source == Some(i);
                 let cursor = if node.standalone
                     && c.source.is_none()
                     && !node.db.has_table_store()
                     && !source.db.has_table_store()
                     && !node.prefix(source)
-                    && source.link.source != Some(i)
+                    // A reciprocal peer with its own source cursor can also
+                    // have independent setup GTIDs. Keep both cursors so
+                    // returning transactions are skipped by GTID.
+                    && (!reciprocal || source.link.cursor.is_some())
                 {
                     let base = source.published()?;
-                    (source.ids.subset(&node.ids)
+                    ((!reciprocal && source.ids.subset(&node.ids))
                         || node.published()?.same_replication_image(&base).unwrap_or(false))
                         .then_some((source.position(), base))
                 } else {

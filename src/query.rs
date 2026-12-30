@@ -76,7 +76,7 @@ impl Output {
                 "PI" => return Ok(Self::Constant(Real(rust_decimal::Decimal::new(3141593, 6)))),
                 "VERSION" => return Ok(Self::Constant(Text(db.version.release().into()))),
                 "VERSION_WITH_UPDATE"
-                    if !matches!(db.version, Version::V267 | Version::V80 | Version::V84) =>
+                    if !matches!(db.version, Version::V267 | Version::V84) =>
                 {
                     return Ok(Self::Constant(Text(format!("{}.0", db.version.release()))))
                 }

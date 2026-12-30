@@ -2364,3 +2364,32 @@ test("read-only co-primary pair survives clusterDir recovery and rejects mode ch
 test("co-primary rejects unrecognized startup modes", async () => {
   await assert.rejects(withCluster(async () => {}, {executable, coPrimary:"invalid"}), /Expected coPrimary/);
 });
+
+test("independent setup histories allow a read-only reciprocal peer with identical data", async t => {
+  const a = await start(undefined, {serverId:91, version:"8.4"});
+  t.after(() => a.stop());
+  const b = await start(undefined, {serverId:92, version:"8.4"});
+  t.after(() => b.stop());
+  for (const node of [a,b]) {
+    await node.query("CREATE TABLE t921(c921 INT PRIMARY KEY)");
+    await node.query("INSERT INTO t921 VALUES (1)");
+  }
+  for (const [node, upstream] of [[b,a],[a,b]]) {
+    await node.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST=?, SOURCE_PORT=?, SOURCE_USER=?, SOURCE_PASSWORD=?, SOURCE_AUTO_POSITION=1",
+      [upstream.getHost(), upstream.port, upstream.connectionOptions.user, upstream.getPassword()]);
+    await node.startReplication();
+  }
+  await b.query("SET GLOBAL super_read_only=ON");
+  await a.query("INSERT INTO t921 VALUES (2)");
+  await assert.rejects(b.query("INSERT INTO t921 VALUES (3)"), {errno:1290});
+  for (const [node, peer, ro] of [[a,92,0],[b,91,1]]) {
+    const [status] = await node.query("SHOW REPLICA STATUS");
+    assert.equal(status.Source_Server_Id, peer);
+    assert.equal(status.Last_Errno, 0);
+    assert.equal(status.Replica_IO_Running, "Yes");
+    assert.equal(status.Replica_SQL_Running, "Yes");
+    assert.deepEqual((await node.query("SHOW REPLICAS")).map(r => r.Server_Id), [peer]);
+    assert.deepEqual(await node.query("SELECT @@global.read_only AS ro"), [{ro}]);
+    assert.deepEqual(await node.query("SELECT c921 FROM t921 ORDER BY c921"), [{c921:1},{c921:2}]);
+  }
+});

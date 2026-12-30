@@ -57,7 +57,13 @@ impl Table {
             let mut not_null = false;
             col.options.retain_mut(|o| {
                 match &mut o.option {
-                    ColumnOption::Generated { generation_expr: Some(expr), generated_keyword, .. } => {
+                    ColumnOption::Generated {
+                        generation_expr: Some(expr),
+                        generated_keyword,
+                        generation_expr_mode,
+                        ..
+                    } => {
+                        generation_expr_mode.get_or_insert(GeneratedExpressionMode::Virtual);
                         *generated_keyword = true;
                         // Display-only SQL, never used to evaluate or persist the expression.
                         *expr = Expr::Identifier(Ident::new(generation_sql(expr, Some(quote))));

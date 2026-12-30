@@ -49,6 +49,8 @@ impl Dialect for MySqlDialect {
         Some(Ok(match p.peek_token().token {
             Token::ShiftLeft | Token::ShiftRight => 25,
             Token::Caret => 42,
+            // Extract the JSON value before applying unary or binary arithmetic.
+            Token::Arrow | Token::LongArrow => 50,
             _ => return None,
         }))
     }

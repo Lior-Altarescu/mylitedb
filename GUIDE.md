@@ -818,6 +818,8 @@ To set the replication ID, pass `serverId` to `MyLiteDBServer.start` or supply i
 
 For a cluster, pass `nodes: [{ alias: "primary" }, { alias: "replica", advertisedPort: 3307 }]` in primary-first order. Aliases must be unique within the process. The default advertised port for an alias is 3306. Use `getHost()` and `advertisedPort` for replication identity, and `connectionOptions` for the actual loopback socket. Without an alias, use `127.0.0.1` and the mapped port. Only registered nodes can be sources. Inspect `SHOW REPLICAS` and `SHOW REPLICA STATUS` for the resulting topology.
 
+Use `SELECT @@report_host, @@report_port, @@server_id` to match a node to the replication records on its peer. With an alias, `@@hostname` reports that alias and `@@port` reports the local TCP listener. A pair configured with SQL can use the same advertised port on two different aliases. To match the write restrictions of `coPrimary: "readOnly"`, run `SET GLOBAL super_read_only=ON` on the standby. Setting only `read_only=ON` still permits privileged writes.
+
 To name a replication channel, append `FOR CHANNEL 'east'` to `CHANGE REPLICATION SOURCE TO`. Use the same suffix on `START REPLICA`, `STOP REPLICA`, `SHOW REPLICA STATUS` and `RESET REPLICA`. Names are case insensitive for ASCII. The empty name selects the default channel. To replace the default channel on a preconfigured cluster replica, first run `STOP REPLICA` and `RESET REPLICA ALL`. Plain `RESET REPLICA` keeps the source and clears the delay. Neither reset removes replicated tables.
 
 For a fresh in-memory or `clusterDir` cluster with aliases `east`, `west` and `target`, run `STOP REPLICA` and `RESET REPLICA ALL` on both replicas. Run `SET GLOBAL read_only=0` on `west` so it can accept its own writes. Before creating tables on either source, run the following on `target`.
@@ -1169,7 +1171,7 @@ Locking reads and writes use current committed rows. Disjoint updates can merge 
 
 Inspect `information_schema.innodb_trx` for `trx_tables_locked`, `trx_started`, `trx_wait_started`, `trx_weight`, `trx_rows_modified`, `trx_rows_locked`, `trx_lock_structs`, `trx_isolation_level` and `trx_is_read_only`. Lock IDs are local to MyLiteDB. Memory use and lock counts approximate small tables and can differ from InnoDB on multi-page scans and secondary indexes.
 
-Commit, full rollback, reset and close release locks. A new BEGIN and ordinary non-temporary table DDL commit pending shared writes. Locking reads support LIMIT with simple column ordering.
+Another connection can create a database while a transaction holds row or range locks. Creating the database leaves those locks in place. Commit, full rollback, reset and close release locks. A new BEGIN and ordinary non-temporary table DDL commit pending shared writes. Locking reads support LIMIT with simple column ordering.
 
 A joined locking read locks matching rows in each source by default. Use `OF` with one or more aliases to lock only those sources. For example, two workers can claim separate jobs that have the same owner.
 

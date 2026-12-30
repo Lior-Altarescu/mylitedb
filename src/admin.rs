@@ -3310,6 +3310,13 @@ impl Database {
         s.vars.insert("port".into(), Num(port.into()));
         s.vars.insert("server_id".into(), Num(id as i64));
     }
+    /// Publish the replication endpoint separately from the TCP listener.
+    pub fn set_replication_endpoint(&self, host: &str, port: u16) {
+        let mut s = self.server.state.borrow_mut();
+        s.vars.insert("hostname".into(), Text(host.into()));
+        s.vars.insert("report_host".into(), Text(host.into()));
+        s.vars.insert("report_port".into(), Num(port.into()));
+    }
     pub fn encrypted_transport(&self) -> bool {
         !self.server.activity.borrow().tls_cipher.is_empty()
     }

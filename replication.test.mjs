@@ -2427,3 +2427,40 @@ test("manual read-only peer advertises its upstream as a downstream only after r
     assert.equal(down.Replica_UUID, up.Source_UUID);
   }
 });
+
+test("aliased manual peers and native co-primaries report the same replication endpoints", async () => {
+  const options = {executable, version:"8.4"};
+  const nodes = [{alias:"n971",serverId:971}, {alias:"n972",serverId:972,advertisedPort:3312}];
+  const inspect = async (a, b) => {
+    const endpoints = [];
+    for (const [node, peer] of [[a,b], [b,a]]) {
+      const [identity] = await node.query(
+        "SELECT @@hostname AS h, @@global.report_host AS rh, @@report_port AS rp, @@port AS p, @@server_id AS sid");
+      assert.equal(identity.p, node.port);
+      assert.equal(identity.h, node.getHost());
+      const [status] = await peer.query("SHOW REPLICA STATUS");
+      const [child] = await peer.query("SHOW REPLICAS");
+      const endpoint = [identity.rh, identity.rp, identity.sid];
+      assert.deepEqual(endpoint, [status.Source_Host,status.Source_Port,status.Source_Server_Id]);
+      assert.deepEqual(endpoint, [child.Host,child.Port,child.Server_Id]);
+      endpoints.push(endpoint);
+    }
+    assert.equal(await isReadOnlyCoPrimary(a), false);
+    assert.equal(await isReadOnlyCoPrimary(b), true);
+    return endpoints;
+  };
+  const native = await withCluster(({nodes:[a,b]}) => inspect(a,b),
+    {...options, nodes, replicas:1, coPrimary:"readOnly"});
+  await withServer(a => withServer(async b => {
+    for (const [node,peer] of [[a,b], [b,a]]) {
+      await node.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST=?, SOURCE_PORT=?, SOURCE_USER=?, SOURCE_PASSWORD=?",
+        [peer.getHost(),peer.advertisedPort,peer.getUsername(),peer.getPassword()]);
+      await node.query("START REPLICA");
+    }
+    await a.query("SET GLOBAL read_only=OFF");
+    await b.query("SET GLOBAL read_only=ON");
+    assert.deepEqual(await inspect(a,b), native);
+    await b.query("SET GLOBAL super_read_only=ON");
+    assert.deepEqual(await inspect(a,b), native);
+  }, {...options,...nodes[1]}), {...options,...nodes[0]});
+});

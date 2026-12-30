@@ -776,3 +776,38 @@ test("zero-match scans retain locks only at stronger isolation levels", () =>
       assert.deepEqual(await s.query("SELECT c962 FROM t961 ORDER BY c962"), [{c962:6},{c962:9}]);
     } finally { await writer.end(); }
   }, { ...options, version: "8.4" }));
+
+test("creating a schema preserves idle scan locks and survives a concurrent commit", () =>
+  withServer(async s => {
+    const writer = await s.connect();
+    const creator = await s.connect();
+    try {
+      await writer.query("CREATE TABLE t971(c971 INT, c972 INT)");
+      await writer.query("INSERT INTO t971(c972) VALUES (7)");
+      await writer.beginTransaction();
+      const [miss] = await writer.query("UPDATE t971 SET c972=8 WHERE c971=3");
+      assert.equal(miss.affectedRows, 0);
+      const locks = () => s.query(
+        "SELECT trx_rows_locked, trx_tables_locked FROM information_schema.innodb_trx WHERE trx_mysql_thread_id=?",
+        [writer.threadId]);
+      const expected = [{trx_rows_locked:1, trx_tables_locked:1}];
+      assert.deepEqual(await locks(), expected);
+      const [created] = await creator.query("CREATE DATABASE IF NOT EXISTS d971 DEFAULT CHARACTER SET latin1");
+      assert.equal(created.affectedRows, 1);
+      assert.deepEqual(await locks(), expected);
+      await assert.rejects(s.query("SELECT * FROM t971 FOR UPDATE NOWAIT"), {errno:3572});
+      await writer.query("UPDATE t971 SET c972=9 WHERE c972=7");
+      await creator.query("CREATE DATABASE d972");
+      await writer.commit();
+      assert.deepEqual(await locks(), []);
+      assert.deepEqual(await s.query("SELECT c972 FROM t971"), [{c972:9}]);
+      await s.query("USE d972");
+      await s.query("USE d971");
+      assert.deepEqual(await s.query(
+        "SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.schemata WHERE schema_name='d971'"),
+        [{DEFAULT_CHARACTER_SET_NAME:"latin1"}]);
+    } finally {
+      await writer.end();
+      await creator.end();
+    }
+  }, { ...options, version:"8.4" }));

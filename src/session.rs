@@ -1049,6 +1049,10 @@ impl Database {
                         }
                         return Err(error);
                     }
+                    // A concurrent CREATE DATABASE can publish a new catalog
+                    // while this writer retains its record locks.
+                    draft.schemas = hub.committed.schemas.clone();
+                    draft.schema_defaults = hub.committed.schema_defaults.clone();
                     draft.views = hub.committed.views.clone();
                     draft.triggers = hub.committed.triggers.clone();
                     draft.events = hub.committed.events.clone();
@@ -1268,6 +1272,9 @@ impl Database {
             .table_store
             .as_ref()
             .map(|_| self.routine_grant_change(&c));
+        // Creating a namespace touches no existing table. ALTER DATABASE
+        // shares this parser variant but can change existing defaults.
+        let creates_schema = matches!(&c, Command::Sql(CreateDatabase { .. }, opts) if !opts.schema_alter);
         let result = draft.local_command(c, args, arrays);
         #[cfg(not(target_arch = "wasm32"))]
         if active && result.as_ref().is_err_and(|e| e == table::changes::WRITE_SET_LIMIT) {
@@ -1348,7 +1355,8 @@ impl Database {
                 }
             }
             require(
-                !ddl || (hub.locks.is_empty() && hub.readers.is_empty() && hub.ranges.is_empty()),
+                !ddl || creates_schema
+                    || (hub.locks.is_empty() && hub.readers.is_empty() && hub.ranges.is_empty()),
                 "1205 HY000 Lock wait timeout exceeded",
             )?;
             if allocating && active {

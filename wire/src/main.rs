@@ -1084,6 +1084,7 @@ fn add_nodes(
                     .filter(|p| *p > 0)
                     .ok_or_else(|| io::Error::other("Invalid advertised port"))?;
         }
+        node.db.set_replication_endpoint(&node.host, node.advertised_port);
         if standalone {
             node.standalone = true;
             node.db.keep_local_admin(user);

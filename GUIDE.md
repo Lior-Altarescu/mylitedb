@@ -1569,7 +1569,7 @@ CREATE TABLE inventory (
 );
 ```
 
-Use `SHOW INDEX` or `information_schema.STATISTICS` to inspect each key part. The engine maintains these entries on writes. It does not use them to accelerate JSON membership predicates.
+Use `SHOW INDEX`, `SHOW KEYS` or `information_schema.STATISTICS` to inspect each key part. A schema-level `SELECT` grant is sufficient. Accounts with only column grants see only the granted columns and no functional expressions. The engine maintains these entries on writes. It does not use them to accelerate JSON membership predicates.
 
 ### General query log
 

@@ -604,3 +604,54 @@ test("reciprocal replication reports both links on the read-only node", () =>
     }
     assert.deepEqual(await secondary.query("SELECT @@server_id AS id, @@read_only AS ro"), [{id:32,ro:1}]);
   }, {...options, nodes:[{serverId:31},{serverId:32}]}));
+
+test("schema grants allow index discovery and filtered key lookups", () =>
+  withServer(async s => {
+    const { randomBytes } = await import("node:crypto");
+    await s.query("CREATE TABLE sample_items(id INT PRIMARY KEY, payload JSON NOT NULL)");
+    await s.query("INSERT INTO sample_items VALUES(1, '{}')");
+    for (const [user, grant] of [["sample_reader", "SELECT"], ["sample_writer", "ALL PRIVILEGES"]]) {
+      const password = randomBytes(24).toString("hex");
+      await s.query("CREATE USER ?@'%' IDENTIFIED BY ?", [user, password]);
+      await s.query("GRANT " + grant + " ON ddl_test.* TO ?@'%'", [user]);
+      const c = await s.connect({user, password});
+      try {
+        await c.query("USE ddl_test");
+        for (const sql of ["SHOW KEYS FROM sample_items", "SHOW INDEX FROM sample_items",
+          "SHOW INDEXES IN sample_items WHERE Key_name='PRIMARY'"]) {
+          const [rows] = await c.query(sql);
+          assert.equal(rows.length, 1);
+          const r = rows[0];
+          assert.deepEqual([r.Table, r.Non_unique, r.Key_name, r.Seq_in_index, r.Column_name, r.Index_type, r.Expression],
+            ["sample_items", 0, "PRIMARY", 1, "id", "BTREE", null]);
+        }
+        const sql = "SHOW KEYS FROM sample_items WHERE Key_name=? AND Column_name IS NULL";
+        assert.deepEqual((await c.execute(sql, ["PRIMARY"]))[0], []);
+      } finally { await c.end(); }
+    }
+  }, options));
+
+test("index discovery checks the target and keeps restricted columns and expressions private", () =>
+  withServer(async s => {
+    const { randomBytes } = await import("node:crypto");
+    const password = randomBytes(24).toString("hex");
+    await s.query("CREATE TABLE partial_items(id INT PRIMARY KEY, v INT, KEY by_v(v), INDEX by_expr ((v+1)))");
+    await s.query("CREATE TABLE other_items(id INT PRIMARY KEY)");
+    await s.query("CREATE USER 'limited_reader'@'%' IDENTIFIED BY ?", [password]);
+    await s.query("GRANT SELECT(id) ON ddl_test.partial_items TO 'limited_reader'@'%'");
+    const c = await s.connect({user:"limited_reader", password});
+    try {
+      for (const target of ["other_items", "missing_items"]) {
+        await assert.rejects(c.query("SHOW INDEX FROM " + target + " WHERE Key_name='PRIMARY'"), {errno:1142});
+      }
+      const [rows] = await c.query("SHOW KEYS FROM partial_items");
+      assert.deepEqual(rows.map(r => r.Key_name), ["PRIMARY"]);
+      const [stats] = await c.query("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='ddl_test'");
+      assert.deepEqual(stats.map(r => r.INDEX_NAME), ["PRIMARY"]);
+      await s.query("GRANT SELECT ON ddl_test.partial_items TO 'limited_reader'@'%'");
+      const [expressions] = await c.query("SHOW INDEX FROM partial_items WHERE Column_name IS NULL");
+      assert.deepEqual(expressions.map(r => r.Key_name), ["by_expr"]);
+      await s.query("REVOKE SELECT ON ddl_test.partial_items FROM 'limited_reader'@'%'");
+      await assert.rejects(c.query("SHOW INDEX FROM partial_items WHERE Column_name IS NULL"), {errno:1142});
+    } finally { await c.end(); }
+  }, options));

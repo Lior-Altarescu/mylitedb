@@ -1201,6 +1201,7 @@ impl Database {
             }
             // These reports check the relation and filter each field at execution.
             ExplainTable { .. } | ShowColumns { .. } => return Ok(()),
+            ShowVariable { variable } if syntax::index_target(variable).is_some() => return Ok(()),
             ShowCreate { .. } | ShowTables { .. } | ShowVariable { .. } => {
                 return require(admin, DENIED)
             }
@@ -1257,6 +1258,7 @@ impl Database {
                     t.to_ascii_lowercase().as_str(),
                     "views"
                         | "columns"
+                        | "statistics"
                         | "innodb_trx"
                         | "processlist"
                         | "character_sets"

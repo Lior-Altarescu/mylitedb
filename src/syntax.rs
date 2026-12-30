@@ -59,6 +59,17 @@ pub(crate) struct Options {
     pub schema_charset: Option<String>,
     pub schema_collation: Option<String>,
 }
+// sqlparser represents MySQL index reports as SHOW variables. Only
+// admit these specific forms to the table-scoped authorization path.
+pub(crate) fn index_target(variable: &[Ident]) -> Option<&Ident> {
+    let [kind, from, table] = variable else {
+        return None;
+    };
+    (matches!(kind.value.to_ascii_uppercase().as_str(), "KEYS" | "INDEX" | "INDEXES")
+        && matches!(from.value.to_ascii_uppercase().as_str(), "FROM" | "IN"))
+        .then_some(table)
+}
+
 // Even with SQL_QUOTE_SHOW_CREATE off, keep ambiguous identifiers safe to replay.
 pub(crate) fn show_ident(name: &str, quote: bool) -> Ident {
     let mut id = Ident::new(name);

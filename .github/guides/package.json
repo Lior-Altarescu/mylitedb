@@ -1,0 +1,7 @@
+{
+  "name": "mylitedb-guides",
+  "private": true,
+  "dependencies": {
+    "mylitedb": "1.9.0"
+  }
+}

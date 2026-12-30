@@ -73,3 +73,49 @@ footer a:first-child { margin-right:auto }
   .actions a { font-size:14px }
   .primary { padding:12px 14px }
 }
+nav{flex-wrap:wrap}
+.home h1{font-size:clamp(38px,4.4vw,59px);text-wrap:balance}
+.library{padding:38px 0;border-top:1px solid var(--line)}
+.library>div{display:grid;grid-template-columns:1fr 1fr;gap:0 36px}
+.library a{display:flex;justify-content:space-between;gap:12px;padding:15px 0;border-bottom:1px solid var(--line);font-weight:600}
+.library a:after{content:"↗"}
+.trail{font-size:14px;color:var(--soft);margin-bottom:20px}
+.discovery{max-width:880px;padding:36px 0 64px;overflow-wrap:anywhere}
+.discovery h1{font-size:clamp(32px,4.6vw,54px);letter-spacing:-.055em;line-height:1.08;margin:18px 0;text-wrap:balance}
+.discovery h2{letter-spacing:-.04em;margin:32px 0 12px}
+.discovery p,.discovery details{font-size:17px;line-height:1.7;max-width:75ch;color:var(--soft)}
+.discovery .summary{font-size:20px;margin:0 0 26px}
+.discovery a{text-decoration:underline;text-underline-offset:4px;font-weight:600}
+.discovery pre{background:#102c28;color:#effff9;padding:22px 78px 22px 22px;border-radius:12px;overflow:auto;line-height:1.7;font-size:14px}
+.discovery pre code{font:inherit;font-family:ui-monospace,monospace}
+.discovery summary{cursor:pointer;font-weight:600}
+#lab{padding:22px;border:1px solid var(--line);border-radius:18px;box-shadow:6px 7px #b4eed6;background:white;margin-bottom:30px}
+.labtop,.labcontrols,#commands,.meters{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.labtop,.labcontrols{justify-content:space-between;margin-bottom:16px}
+.labtop strong,#lab small,.case small{font:600 13px/1.6 ui-monospace,monospace;color:var(--green)}
+#lab button,.case button,#target,#filter{border-radius:8px;padding:9px 14px;font:600 14px system-ui;background:#e8f5ed;color:var(--green);border:1px solid transparent}
+#lab button:hover,.case button:hover,#filter,#target{border-color:var(--green)}
+#lab button:disabled{opacity:.55;cursor:wait}
+#lab #run{background:var(--green);color:white;margin-left:auto}
+#lab #run:hover{background:#124438}
+#lab textarea{width:100%;background:#102c28;color:#cdffe4;border:0;border-radius:12px;padding:18px;font:15px/1.65 ui-monospace,monospace;min-height:148px;margin:6px 0 12px;resize:vertical}
+#lab label{font-weight:600;font-size:14px}
+#commands{margin:16px 0}
+.meters>div{background:#eff9f3;border-left:3px solid #008262;padding:12px 16px;flex:1}
+.meters strong{display:block;font-size:clamp(20px,4vw,32px);letter-spacing:-.045em;font-variant-numeric:tabular-nums}
+#result{overflow:auto;max-height:430px;font-variant-numeric:tabular-nums}
+#result table{border-collapse:collapse;width:100%;text-align:left}
+#result th,#result td{border-bottom:1px solid var(--line);padding:8px 12px}
+#result th{background:#eff9f3}
+#result caption{text-align:left;font-size:14px;color:var(--soft);margin-bottom:6px}
+.case{padding:18px 0;border-bottom:1px solid var(--line)}
+.case code,.case small{display:block;margin-top:10px;white-space:pre-wrap}
+@media(max-width:680px){
+.library>div{grid-template-columns:1fr}
+#lab{padding:12px}
+.meters>div{padding:6px}
+nav{gap:10px 15px}
+.discovery .summary{font-size:17px}
+.discovery pre{font-size:13px;padding:48px 14px 16px}
+#lab textarea{font-size:16px}
+}

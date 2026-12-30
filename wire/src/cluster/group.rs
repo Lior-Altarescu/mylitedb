@@ -507,7 +507,7 @@ mod tests {
             let port = 33061 + index;
             let mut db = Database::for_version("8.4").unwrap();
             db.configure_server("root", password, port, index as usize + 1);
-            let mut node = Node::new(db, port, 0, false).unwrap();
+            let mut node = Node::new(db, port, 0, CoPrimary::Off).unwrap();
             node.standalone = true;
             for sql in [
                 "SET GLOBAL event_scheduler=OFF",

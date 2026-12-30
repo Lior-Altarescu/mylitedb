@@ -154,6 +154,8 @@ await withCluster(async (cluster) => {
 }, { version: "8.4", replicas: 2 });
 ```
 
+For one writer, a read-only co-primary and a separate reader, pass `{ replicas: 2, coPrimary: "readOnly" }` to `withCluster` or `MyLiteDBCluster.start`. The primary and first replica follow each other. The second replica follows only the primary. Set `coPrimary: true` for two writers, or omit it for ordinary one-way replication. See **Cluster topologies** in the guide for examples.
+
 The local cluster runs in one process. You can [configure independent servers with SQL](https://lior-altarescu.github.io/mylitedb/GUIDE.html#replication-between-test-servers), [follow a running MySQL source](https://lior-altarescu.github.io/mylitedb/GUIDE.html#following-a-running-mysql-source) or [replay additive migrations](https://lior-altarescu.github.io/mylitedb/GUIDE.html#replaying-additive-migrations).
 
 ### Test with a reusable fixture

@@ -235,6 +235,8 @@ export async function launch(options, replicas) {
     password = randomBytes(24).toString("hex"),
     coPrimary = false,
   } = options;
+  if (![false, true, "readOnly"].includes(coPrimary))
+    throw TypeError('Expected coPrimary to be false, true or "readOnly"');
   if (!["8.0", "8.4", "9.7", "26.7", "26.10"].includes(version))
     throw Error("Unsupported MySQL version");
   if (

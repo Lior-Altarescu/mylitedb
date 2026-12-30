@@ -15,7 +15,7 @@ Run `npm run test:server` against the rebuilt native server and `npm test` again
 | A1 | Opt-in mysql2 text batches return ordered results and stop on error. Prepared statements remain single-statement. |
 | E1–E5, E8–E9 | Composite and filtered joins, left-side preservation, USING, comma joins, schema aliases, automatic timestamps, TRIGGER grants and catalog metadata. COMPRESSED is a reported row format without physical compression. |
 | E6–E7 | An explicitly empty password works on loopback. The requested 8.0 profile is outside the supported range. |
-| B1–B4, A5 | [Local replication](GUIDE.md#replication-between-test-servers) with aliases, chains, failover, co-primary pairs and log resets. The co-primary consumes one replica slot. |
+| B1–B4, A5 | [Local replication](GUIDE.md#replication-between-test-servers) with aliases, chains, failover, co-primary pairs and log resets. A [read-only or writable co-primary](GUIDE.md#cluster-topologies) consumes one replica slot. |
 | A2–A4, A6 | Persisted settings live in memory. KILL QUERY interrupts pending waits. Session max_execution_time is stored without enforcement. Conflicting table locks fail immediately. ANALYZE returns status without collecting statistics. |
 | C1–C2 | [Reference probes](docs/compatibility-probes.md) cover read-only error precedence and legacy client authentication. MySQL 8.4.10 returned 1142 when writable and 1290 when read-only. Both servers returned 1251 (08004) to mysql@2.18.1. Use mysql2 for SHA-2 authentication. |
 

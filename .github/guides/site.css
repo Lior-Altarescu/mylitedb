@@ -48,7 +48,7 @@ nav a { color:var(--ink) }
 .cards a:hover { background:#effbf5; border-color:var(--green); text-decoration:none }
 .cards h3 { margin:19px 0 7px; font-size:21px; letter-spacing:-.6px }
 .cards p { font-size:15px }
-.roadmap { display:inline-block; margin-top:25px }
+.roadmap { display:inline-block; margin:25px 24px 0 0 }
 footer { border-top:1px solid var(--line); padding:24px 0; flex-wrap:wrap }
 footer a:first-child { margin-right:auto }
 .article.markdown-body { max-width:920px; padding:48px 0; color:var(--ink); line-height:1.7; overflow-wrap:anywhere }

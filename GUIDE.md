@@ -126,7 +126,7 @@ afterAll(async () => { await server?.stop(); });
 - Pass `server.connectionOptions` to the application under test. The default administrative user is `root`. Omitting `password` generates a random password. An explicit `password: ""` allows passwordless access for local test fixtures. Keep options out of logs. The child reads configuration on standard input.
 - `server.query(sql, params)` reuses one connection and returns rows or a result header. Use `await server.connect(options)` to open an independent mysql2 connection and call `end()` when finished.
 - For trusted SQL scripts, use `const c = await server.connect({ multipleStatements: true })` and `await c.query(sql)`. Results follow statement order. Execution stops at the first error and earlier commits remain. Keep this option disabled for untrusted input.
-- `MyLiteDBCluster.start({ replicas: 2 })` from `mylitedb/cluster` starts one primary and two replicas. Pass `coPrimary: true` for a writable first replica. This uses one replica slot, so `replicas: 1` makes a pair and `replicas: 2` adds one read-only replica. The maximum replica count is 32. Stopping any node ends the shared process.
+- `MyLiteDBCluster.start({ replicas: 2 })` from `mylitedb/cluster` starts one primary and two replicas. Use [cluster topologies](#cluster-topologies) to configure the first replica as a read-only or writable co-primary. The maximum replica count is 32. Stopping any node ends the shared process.
 - `cluster.waitForReplication({ timeout: 5000 })` waits for every replica. `cluster.promote(i)` selects the current zero-based replica index, rejects stale histories and switches the old primary to read-only. Read `cluster.primary` again after promotion.
 - For a single Jest or Vitest test, return the promise from `withServer` or `withCluster` in `mylitedb/testing`. See the [examples](https://github.com/Lior-Altarescu/mylitedb#tcp-and-replication).
 
@@ -374,6 +374,34 @@ The encoded logs share the 64 MiB snapshot budget with the tables. Rotate and pu
 Writing with capture disabled can invalidate a saved log. Reopening with capture enabled then advances the filename and treats the recovered set as purged. Unsupported binary log events still make their file unavailable for replay.
 
 The in-process SQL replication simulator still relies on its own in-memory transaction images. A replica missing transactions from before the source process restarted gets error 13114 unless its saved relay queue covers the gap. Seed it with matching data and history, or use the wire log reader for retained events.
+
+### Cluster topologies
+
+By default, a local cluster starts one writer and one read-only replica. The `replicas` count excludes the primary. Both co-primary modes use the first replica slot. Any additional replicas follow the primary directly.
+
+| Options | Writable nodes | Read-only nodes | Replication |
+| --- | --- | --- | --- |
+| `{}` | 1 | 1 | One-way |
+| `{ replicas: 2 }` | 1 | 2 | One-way |
+| `{ coPrimary: "readOnly" }` | 1 | 1 | Reciprocal pair |
+| `{ replicas: 2, coPrimary: "readOnly" }` | 1 | 2 | Reciprocal pair and one ordinary reader |
+| `{ replicas: 2, coPrimary: true }` | 2 | 1 | Reciprocal pair and one ordinary reader |
+
+Use the read-only pair to test software that discovers replication links separately from write permissions. Both members report each other in `SHOW REPLICA STATUS`. Only the primary accepts application writes. The co-primary starts with `read_only` and `super_read_only` enabled.
+
+```js
+import { withCluster } from "mylitedb/testing";
+
+await withCluster(async ({ primary, replicas: [peer, reader] }) => {
+  for (const node of [primary, peer, reader]) {
+    const [status] = await node.query("SHOW REPLICA STATUS");
+    const [role] = await node.query("SELECT @@read_only AS ro");
+    console.log(status.Source_Server_Id, role.ro);
+  }
+}, { replicas: 2, coPrimary: "readOnly" });
+```
+
+The same options work with `MyLiteDBCluster.start`. To switch writers explicitly, wait for replication and call `cluster.promote(0)`. Promotion makes the first replica writable and reconfigures the other nodes as ordinary replicas of the new primary. A saved cluster retains this promoted topology when reopened with the original startup options.
 
 ### Reopening a native cluster
 

@@ -414,7 +414,7 @@ test("ALTER preserves multi-valued JSON keys and data across restart", () =>
     await server.restart();
     assert.deepEqual(await server.query("SELECT id, extra FROM sample"), [{id:1, extra:3}]);
     const [key] = await server.query("SHOW KEYS FROM sample WHERE Key_name='items2'");
-    assert.equal(key.Expression, "CAST(`doc` AS UNSIGNED ARRAY)");
+    assert.equal(key.Expression, "cast(`doc` as unsigned array)");
     assert.equal(key.Cardinality, 3);
   }, options));
 
@@ -631,7 +631,7 @@ test("schema grants allow index discovery and filtered key lookups", () =>
     }
   }, options));
 
-test("index discovery checks the target and keeps restricted columns and expressions private", () =>
+test("column grants expose ordinary index parts without exposing values or expressions", () =>
   withServer(async s => {
     const { randomBytes } = await import("node:crypto");
     const password = randomBytes(24).toString("hex");
@@ -645,13 +645,68 @@ test("index discovery checks the target and keeps restricted columns and express
         await assert.rejects(c.query("SHOW INDEX FROM " + target + " WHERE Key_name='PRIMARY'"), {errno:1142});
       }
       const [rows] = await c.query("SHOW KEYS FROM partial_items");
-      assert.deepEqual(rows.map(r => r.Key_name), ["PRIMARY"]);
+      assert.deepEqual(rows.map(r => r.Key_name).sort(), ["PRIMARY", "by_v"]);
+      await assert.rejects(c.query("SELECT v FROM partial_items"), {errno:1143});
+      await assert.rejects(c.query("UPDATE partial_items SET v=1"), {errno:1142});
       const [stats] = await c.query("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='ddl_test'");
-      assert.deepEqual(stats.map(r => r.INDEX_NAME), ["PRIMARY"]);
+      assert.deepEqual(stats.map(r => r.INDEX_NAME).sort(), ["PRIMARY", "by_v"]);
       await s.query("GRANT SELECT ON ddl_test.partial_items TO 'limited_reader'@'%'");
       const [expressions] = await c.query("SHOW INDEX FROM partial_items WHERE Column_name IS NULL");
       assert.deepEqual(expressions.map(r => r.Key_name), ["by_expr"]);
       await s.query("REVOKE SELECT ON ddl_test.partial_items FROM 'limited_reader'@'%'");
       await assert.rejects(c.query("SHOW INDEX FROM partial_items WHERE Column_name IS NULL"), {errno:1142});
     } finally { await c.end(); }
+  }, options));
+
+test("qualified index discovery checks the requested schema even without a default", () =>
+  withServer(async s => {
+    const { randomBytes } = await import("node:crypto");
+    const password = randomBytes(24).toString("hex");
+    await s.query("CREATE DATABASE db731");
+    for (const db of ["db731", "ddl_test"]) {
+      await s.query("CREATE TABLE " + db + ".t731(c731 INT PRIMARY KEY, c732 INT, KEY k731(c732))");
+    }
+    await s.query("CREATE USER 'u731'@'%' IDENTIFIED BY ?", [password]);
+    const connect = () => s.connect({user:"u731", password, database:undefined});
+    const denial = {errno:1142, sqlState:"42000", code:"ER_TABLEACCESS_DENIED_ERROR",
+      sqlMessage:"SELECT command denied to user 'u731'@'localhost' for table 't731'"};
+    const denied = await connect();
+    try {
+      await assert.rejects(denied.query("SHOW KEYS FROM db731.t731"), denial);
+    } finally { await denied.end(); }
+    await s.query("GRANT SELECT ON db731.t731 TO 'u731'@'%'");
+    const c = await connect();
+    try {
+      for (const kind of ["KEYS", "INDEX", "INDEXES"]) {
+        const sql = "SHOW " + kind + " FROM ";
+        const [rows] = await c.query(sql + "db731.t731");
+        assert.deepEqual(rows.map(r => r.Key_name).sort(), ["PRIMARY", "k731"]);
+        assert.deepEqual((await c.query(sql + "t731 IN db731"))[0], rows);
+        const [filtered] = await c.execute(sql + "`db731`.`t731` WHERE Key_name=?", ["k731"]);
+        assert.deepEqual(filtered.map(r => r.Column_name), ["c732"]);
+        await assert.rejects(c.query(sql + "ddl_test.t731"), denial);
+      }
+      await c.query("USE db731");
+      assert.deepEqual((await c.query("SHOW KEYS FROM t731"))[0],
+        (await c.query("SHOW KEYS FROM db731.t731"))[0]);
+      await assert.rejects(c.query("SHOW KEYS FROM t731 FROM ddl_test"), denial);
+      await assert.rejects(c.query("INSERT INTO t731 VALUES(1,2)"), {errno:1142});
+    } finally { await c.end(); }
+  }, options));
+
+test("functional array metadata preserves JSON path case and canonicalizes casts", () =>
+  withServer(async s => {
+    for (const [i, [input, output]] of [
+      ["SIGNED","signed"], ["CHAR(36)","char(36)"], ["DECIMAL(32)","decimal(32, 0)"],
+      ["DECIMAL","decimal(10, 0)"], ["DECIMAL(12,3)","decimal(12, 3)"]
+    ].entries()) {
+      const t = "t740_" + i;
+      await s.query("CREATE TABLE " + t + " (c740 JSON, KEY k740 ((CAST(" +
+        "JSON_EXTRACT(JSON_EXTRACT(c740,'$.A740'),'$.B740[*]') AS " + input + " ARRAY))))");
+      const expected = "cast(json_extract(json_extract(`c740`,_utf8mb4'$.A740'),_utf8mb4'$.B740[*]') as " + output + " array)";
+      const [part] = await s.query("SHOW KEYS FROM ddl_test." + t + " WHERE Key_name='k740' AND Column_name IS NULL");
+      assert.equal(part.Expression, expected);
+      const [stat] = await s.query("SELECT EXPRESSION FROM information_schema.STATISTICS WHERE TABLE_NAME=?", [t]);
+      assert.equal(stat.EXPRESSION, expected);
+    }
   }, options));

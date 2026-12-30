@@ -1377,12 +1377,12 @@ impl Database {
             "STATISTICS" => {
                 for (key_name, t) in self.permanent() {
                     let (db, name) = schema::parts(key_name);
-                    let Ok(visible) = self.index_columns(key_name) else {
+                    let Ok(expressions) = self.index_expression_access(key_name) else {
                         continue;
                     };
                     for (index, idx) in &t.indexes {
                         for (i, part) in t.index_parts(index, idx).into_iter().enumerate() {
-                            if !part.visible_to(visible.as_ref()) {
+                            if !expressions && part.expression.is_some() {
                                 continue;
                             }
                             rows.push(vec![
@@ -1510,7 +1510,7 @@ impl Database {
 
 // MySQL stores the normalized formula in COLUMNS, including identifier
 // quotes, escaped string literals and expanded JSON extraction operators.
-fn generation_sql(expr: &Expr, display_quote: Option<bool>) -> String {
+pub(super) fn generation_sql(expr: &Expr, display_quote: Option<bool>) -> String {
     let render = |e: &Expr| generation_sql(e, display_quote);
     use BinaryOperator::{Arrow, LongArrow};
     match expr {
@@ -1611,14 +1611,6 @@ struct IndexPart {
     collation: &'static str,
 }
 
-impl IndexPart {
-    fn visible_to(&self, columns: Option<&std::collections::BTreeSet<String>>) -> bool {
-        columns.is_none_or(|names| {
-            self.column.as_ref().is_some_and(|name| names.contains(&name.to_ascii_lowercase()))
-        })
-    }
-}
-
 impl Table {
     // SHOW INDEX and STATISTICS must expose identical key parts.
     fn index_parts(&self, name: &str, idx: &Index) -> Vec<IndexPart> {
@@ -1673,7 +1665,7 @@ impl Table {
         arrays: bool,
         filter: Option<&Expr>,
         args: &mut Args,
-        visible: Option<&std::collections::BTreeSet<String>>,
+        expressions: bool,
     ) -> Result<Value> {
         let columns = [
             "Table",
@@ -1708,7 +1700,7 @@ impl Table {
             let label = idx.label.as_str();
             let spatial = self.spatial_keys.contains(name);
             for (i, part) in self.index_parts(name, idx).into_iter().enumerate() {
-                if !part.visible_to(visible) {
+                if !expressions && part.expression.is_some() {
                     continue;
                 }
                 let row = vec![

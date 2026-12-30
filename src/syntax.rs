@@ -61,11 +61,12 @@ pub(crate) struct Options {
 }
 // sqlparser represents MySQL index reports as SHOW variables. Only
 // admit these specific forms to the table-scoped authorization path.
-pub(crate) fn index_target(variable: &[Ident]) -> Option<&Ident> {
-    let [kind, from, table] = variable else {
+pub(crate) fn index_target(variable: &[Ident]) -> Option<&[Ident]> {
+    let [kind, from, table @ ..] = variable else {
         return None;
     };
-    (matches!(kind.value.to_ascii_uppercase().as_str(), "KEYS" | "INDEX" | "INDEXES")
+    ((1..=2).contains(&table.len())
+        && matches!(kind.value.to_ascii_uppercase().as_str(), "KEYS" | "INDEX" | "INDEXES")
         && matches!(from.value.to_ascii_uppercase().as_str(), "FROM" | "IN"))
         .then_some(table)
 }
@@ -1175,20 +1176,31 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
                 return Ok(program::Command::Admin(t.to_vec()));
             }
             if word(&t[0]) == "SHOW" {
-                if let [kind, from, _, condition, tail @ ..] = &t[1..] {
+                if let [kind, from, tail @ ..] = &t[1..] {
                     if matches!(word(kind).as_str(), "KEYS" | "INDEX" | "INDEXES")
                         && matches!(word(from).as_str(), "FROM" | "IN")
-                        && word(condition) == "WHERE"
                     {
-                        let (stmt, mut opts) = extended(&t[..4])?;
+                        // sqlparser's generic SHOW parser discards punctuation.
+                        // Validate the target here and keep both identifiers for authorization.
                         let mut parser = Parser::new(&MySqlDialect {}).with_tokens(tail.to_vec());
-                        let filter = parser.parse_expr().map_err(|e| e.to_string())?;
-                        require(
-                            parser.peek_token().token == Token::EOF,
-                            "trailing SHOW filter tokens",
-                        )?;
-                        opts.index_filter = Some(Box::new(filter));
-                        return Ok(program::Command::Sql(stmt, opts));
+                        let mut target = parser.parse_object_name(true).map_err(|e| e.to_string())?;
+                        table_name(&target)?;
+                        if matches!(word(&parser.peek_token().token).as_str(), "FROM" | "IN") {
+                            require(target.0.len() == 1, "duplicate SHOW schema")?;
+                            parser.next_token();
+                            let schema = parser.parse_identifier(false).map_err(|e| e.to_string())?;
+                            target.0.insert(0, schema);
+                        }
+                        let mut opts = Options::default();
+                        if word(&parser.peek_token().token) == "WHERE" {
+                            parser.next_token();
+                            let filter = parser.parse_expr().map_err(|e| e.to_string())?;
+                            opts.index_filter = Some(Box::new(filter));
+                        }
+                        require(parser.peek_token().token == Token::EOF, "trailing SHOW tokens")?;
+                        let mut variable = vec![Ident::new(word(kind)), Ident::new(word(from))];
+                        variable.extend(target.0);
+                        return Ok(program::Command::Sql(Statement::ShowVariable { variable }, opts));
                     }
                 }
                 let catalog = match &t[1..] {

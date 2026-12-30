@@ -4,12 +4,12 @@ use serde_json::json;
 #[test]
 fn composite_array_index() {
     let mut db = Database::new();
-    db.execute("CREATE TABLE t (tenant_id int NOT NULL,entity JSON,KEY k (tenant_id,(CAST(JSON_EXTRACT(entity,'$.arr[*].x') AS CHAR(5) ARRAY))),KEY y (tenant_id,(tenant_id+1) DESC))",&[]).unwrap();
+    db.execute("CREATE TABLE t (c701 int NOT NULL,c702 JSON,KEY k (c701,(CAST(JSON_EXTRACT(c702,'$.arr[*].x') AS CHAR(5) ARRAY))),KEY y (c701,(c701+1) DESC))",&[]).unwrap();
     let ddl = db.execute("SHOW CREATE TABLE t", &[]).unwrap();
     let sql = ddl["rows"][0]["Create Table"].as_str().unwrap();
     assert!(
         sql.contains(
-            "KEY `k` (`tenant_id`,(CAST(JSON_EXTRACT(`entity`, '$.arr[*].x') AS CHAR(5) ARRAY)))"
+            "KEY `k` (`c701`,(cast(json_extract(`c702`,_utf8mb4'$.arr[*].x') as char(5) array)))"
         ),
         "{sql}"
     );
@@ -20,8 +20,8 @@ fn composite_array_index() {
     assert_eq!(
         rows["rows"],
         json!([
-            {"COLUMN_NAME":"tenant_id","EXPRESSION":null,"NULLABLE":"","CARDINALITY":1},
-            {"COLUMN_NAME":null,"EXPRESSION":"CAST(JSON_EXTRACT(`entity`, '$.arr[*].x') AS CHAR(5) ARRAY)","NULLABLE":"YES","CARDINALITY":3}
+            {"COLUMN_NAME":"c701","EXPRESSION":null,"NULLABLE":"","CARDINALITY":1},
+            {"COLUMN_NAME":null,"EXPRESSION":"cast(json_extract(`c702`,_utf8mb4'$.arr[*].x') as char(5) array)","NULLABLE":"YES","CARDINALITY":3}
         ])
     );
     assert!(db
@@ -35,7 +35,7 @@ fn composite_array_index() {
         .execute(r#"INSERT INTO t VALUES (2,'{"arr":[{"x":null}]}')"#, &[])
         .unwrap_err()
         .starts_with("3903"));
-    db.execute("UPDATE t SET entity=NULL", &[]).unwrap();
+    db.execute("UPDATE t SET c702=NULL", &[]).unwrap();
     let indexes = db.execute("SHOW INDEX FROM t", &[]).unwrap();
     assert_eq!(indexes["rows"][1]["Cardinality"], 1);
     assert_eq!(indexes["rows"][3]["Collation"], "D");

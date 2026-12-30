@@ -11,6 +11,7 @@ export interface NodeIdentity {
   /** Positive 32-bit replication ID. Defaults to the node's position in the host, starting at one. */
   serverId?: number;
   alias?: string;
+  /** Logical SQL and replication port for an alias. Defaults to 3306. Use connectionOptions.port for TCP. */
   advertisedPort?: number;
 }
 export interface ServerOptions extends NodeIdentity {

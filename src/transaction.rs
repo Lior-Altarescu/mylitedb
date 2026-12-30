@@ -353,12 +353,15 @@ impl Transaction {
         let merge = |local: &Snapshot| -> Result<Snapshot> {
             let mut result = latest.clone();
             for (name, base) in self.start.iter() {
-                let now = latest
-                    .get(name)
-                    .ok_or("1412 HY000 table definition changed")?;
                 let written = local
                     .get(name)
                     .ok_or("1412 HY000 table definition changed")?;
+                let Some(now) = latest.get(name) else {
+                    // A concurrent database drop may remove an untouched table.
+                    // Never restore it or silently discard a local write.
+                    require(written.rows.ptr_eq(&base.rows), "1412 HY000 table definition changed")?;
+                    continue;
+                };
                 result.insert_mut(name.clone(), written.merge_rows(base, now)?);
             }
             Ok(result)

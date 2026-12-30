@@ -3310,10 +3310,11 @@ impl Database {
         s.vars.insert("port".into(), Num(port.into()));
         s.vars.insert("server_id".into(), Num(id as i64));
     }
-    /// Publish the replication endpoint separately from the TCP listener.
+    /// SQL clients see the logical endpoint, even behind a mapped TCP port.
     pub fn set_replication_endpoint(&self, host: &str, port: u16) {
         let mut s = self.server.state.borrow_mut();
         s.vars.insert("hostname".into(), Text(host.into()));
+        s.vars.insert("port".into(), Num(port.into()));
         s.vars.insert("report_host".into(), Text(host.into()));
         s.vars.insert("report_port".into(), Num(port.into()));
     }

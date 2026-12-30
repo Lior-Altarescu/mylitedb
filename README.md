@@ -155,9 +155,9 @@ await withCluster(async (cluster) => {
 
 For one writer, a read-only co-primary and a separate reader, pass `{ replicas: 2, coPrimary: "readOnly" }` to `withCluster` or `MyLiteDBCluster.start`. The primary and first replica follow each other. The second replica follows only the primary. Set `coPrimary: true` for two writers, or omit it for ordinary one-way replication. See **Cluster topologies** in the guide for examples.
 
-For a cluster or a pair configured with SQL, import `isReadOnlyCoPrimary` from `mylitedb/testing` and call `await isReadOnlyCoPrimary(server)`. It checks whether a read-only node receives events from a peer that also replicates from it. An ordinary reader returns `false`. To match a server to its replication records, use `@@report_host`, `@@report_port` and `@@server_id`. The local listener port can differ from the advertised port.
+For a cluster or a pair configured with SQL, import `isReadOnlyCoPrimary` from `mylitedb/testing` and call `await isReadOnlyCoPrimary(server)`. It checks whether a read-only node receives events from a peer that also replicates from it. An ordinary reader returns `false`. To match a server to its replication records, use `@@report_host`, `@@report_port` and `@@server_id`. For aliased nodes, `@@hostname` and `@@port` match the advertised endpoint. Connect locally with `server.connectionOptions`.
 
-When testing delayed replication, check `Seconds_Behind_Source` while the write is pending. Once the replica catches up, lag returns to zero even if `SQL_Delay` is still configured.
+If a monitor samples after one second, configure a longer delay such as `SOURCE_DELAY=3` and check `Seconds_Behind_Source` while the write is pending. Once the replica catches up, lag returns to zero even if `SQL_Delay` is still configured.
 
 The local cluster runs in one process. You can [configure independent servers with SQL](https://lior-altarescu.github.io/mylitedb/GUIDE.html#replication-between-test-servers), [follow a running MySQL source](https://lior-altarescu.github.io/mylitedb/GUIDE.html#following-a-running-mysql-source) or [replay additive migrations](https://lior-altarescu.github.io/mylitedb/GUIDE.html#replaying-additive-migrations).
 

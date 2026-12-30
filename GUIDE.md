@@ -456,7 +456,7 @@ With `clusterDir`, let downstream replicas apply their pending relay transaction
 
 Legacy `STOP SLAVE` and `START SLAVE` commands accept thread and channel selectors. `SHOW SLAVE STATUS` uses the legacy field names. For a running, connected replica, lag reports zero when caught up and at least one second while an event is pending. Check `SQL_Delay` for the configured delay and `SQL_Remaining_Delay` for the remaining wait in seconds. The latter returns `NULL` when the applier is not waiting on a delay.
 
-Check lag while the event is still pending. At the delay boundary the replica may already have applied the event. Use `await cluster.waitForReplication()` before checking for zero lag.
+Check lag while the event is still pending. At the delay boundary the replica may already have applied the event. For a monitor that samples one second after a write, set `SOURCE_DELAY=3` on the stopped replica, restart replication, then issue the write. Check that `SQL_Remaining_Delay` is positive when sampling. Use `await cluster.waitForReplication()` before checking for zero lag.
 
 A zero-row update can hold locks. On InnoDB under `REPEATABLE READ` or `SERIALIZABLE`, a simple equality search without a supporting index locks the records it scans and the gaps between them, even when nothing matches. Check `trx_rows_locked` separately from `trx_rows_modified`. Under `READ COMMITTED`, nonmatching records are released.
 
@@ -818,7 +818,7 @@ To set the replication ID, pass `serverId` to `MyLiteDBServer.start` or supply i
 
 For a cluster, pass `nodes: [{ alias: "primary" }, { alias: "replica", advertisedPort: 3307 }]` in primary-first order. Aliases must be unique within the process. The default advertised port for an alias is 3306. Use `getHost()` and `advertisedPort` for replication identity, and `connectionOptions` for the actual loopback socket. Without an alias, use `127.0.0.1` and the mapped port. Only registered nodes can be sources. Inspect `SHOW REPLICAS` and `SHOW REPLICA STATUS` for the resulting topology.
 
-Use `SELECT @@report_host, @@report_port, @@server_id` to match a node to the replication records on its peer. With an alias, `@@hostname` reports that alias and `@@port` reports the local TCP listener. A pair configured with SQL can use the same advertised port on two different aliases. To match the write restrictions of `coPrimary: "readOnly"`, run `SET GLOBAL super_read_only=ON` on the standby. Setting only `read_only=ON` still permits privileged writes.
+Use `SELECT @@report_host, @@report_port, @@server_id` to match a node to the replication records on its peer. With an alias, `@@hostname` and `@@port` report the advertised host and port. Use `server.connectionOptions` or `server.getMappedPort(3306)` for the local TCP listener. A pair configured with SQL can use the same advertised port on two different aliases. To match the write restrictions of `coPrimary: "readOnly"`, run `SET GLOBAL super_read_only=ON` on the standby. Setting only `read_only=ON` still permits privileged writes.
 
 To name a replication channel, append `FOR CHANNEL 'east'` to `CHANGE REPLICATION SOURCE TO`. Use the same suffix on `START REPLICA`, `STOP REPLICA`, `SHOW REPLICA STATUS` and `RESET REPLICA`. Names are case insensitive for ASCII. The empty name selects the default channel. To replace the default channel on a preconfigured cluster replica, first run `STOP REPLICA` and `RESET REPLICA ALL`. Plain `RESET REPLICA` keeps the source and clears the delay. Neither reset removes replicated tables.
 
@@ -1171,7 +1171,7 @@ Locking reads and writes use current committed rows. Disjoint updates can merge 
 
 Inspect `information_schema.innodb_trx` for `trx_tables_locked`, `trx_started`, `trx_wait_started`, `trx_weight`, `trx_rows_modified`, `trx_rows_locked`, `trx_lock_structs`, `trx_isolation_level` and `trx_is_read_only`. Lock IDs are local to MyLiteDB. Memory use and lock counts approximate small tables and can differ from InnoDB on multi-page scans and secondary indexes.
 
-Another connection can create a database while a transaction holds row or range locks. Creating the database leaves those locks in place. Commit, full rollback, reset and close release locks. A new BEGIN and ordinary non-temporary table DDL commit pending shared writes. Locking reads support LIMIT with simple column ordering.
+Another connection can create and drop an unrelated database while a transaction holds row or range locks. Those locks remain in place and block a drop of the database containing the locked table. Commit, full rollback, reset and close release locks. A new BEGIN and ordinary non-temporary table DDL commit pending shared writes. Locking reads support LIMIT with simple column ordering.
 
 A joined locking read locks matching rows in each source by default. Use `OF` with one or more aliases to lock only those sources. For example, two workers can claim separate jobs that have the same owner.
 
@@ -1550,6 +1550,13 @@ Native and embedded builds include 598 names from IANA tzdata 2026c. For example
 The embedded data follows the 32-bit transition block used by MySQL's zone import tool. Beyond the last recorded change, the last offset continues. MyLiteDB does not read host zone files at runtime. MySQL installations with empty zone tables, a different release of tzdata or custom transition tables can return different results.
 
 Schema validators should compare canonical character set names. MySQL treats `utf8` as an alias for `utf8mb3`. A table declared with `DEFAULT CHARSET=utf8` can therefore report `utf8mb3` in `information_schema.columns`. Import `normalizeCharset` from `mylitedb/testing` and compare `normalizeCharset(rule) === normalizeCharset(column.character_set_name)`. Keep `utf8mb4` distinct. Apply the same normalization before computing validation IDs from `COLLATION_CHARACTER_SET_APPLICABILITY`. If existing IDs use the spelling `utf8`, call `normalizeCharset(charset, { utf8Alias: "utf8" })` before hashing. This maps both spellings to `utf8` and leaves `utf8mb4` distinct.
+
+If the validator builds keys directly from a metadata query, use this expression in its select list with `c` as the alias of `information_schema.COLLATION_CHARACTER_SET_APPLICABILITY`.
+
+```sql
+CASE WHEN c.CHARACTER_SET_NAME = 'utf8mb3' THEN 'utf8'
+     ELSE c.CHARACTER_SET_NAME END AS cs
+```
 
 For character set discovery, use `SHOW CHARACTER SET` (or `SHOW CHARSET`) and `SHOW COLLATION` with optional `LIKE` or `WHERE` filters. The `information_schema` tables `CHARACTER_SETS`, `COLLATIONS` and `COLLATION_CHARACTER_SET_APPLICABILITY` expose the same inventory for joins. The 41 character sets and 286 collations describe MySQL metadata. MyLiteDB still requires utf8mb4 for `SET NAMES` and implements a subset of its comparison rules.
 

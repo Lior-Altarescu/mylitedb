@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MyLiteDBServer } from "mylitedb/server";
-import { withCluster, withServer } from "mylitedb/testing";
+import { isReadOnlyCoPrimary, withCluster, withServer } from "mylitedb/testing";
 const executable = process.env.MYLITEDB_TEST_BINARY;
 const start = (alias, extra) => MyLiteDBServer.start({executable, alias, ...extra});
 
@@ -2313,6 +2313,9 @@ test("standalone replicas with independent setup use source offsets without losi
 test("read-only co-primary receives writes and reports reciprocal links alongside a reader", () =>
   withCluster(async cluster => {
     const {primary, replicas:[peer, reader]} = cluster;
+    assert.equal(await isReadOnlyCoPrimary(primary), false);
+    assert.equal(await isReadOnlyCoPrimary(peer), true);
+    assert.equal(await isReadOnlyCoPrimary(reader), false);
     const status = async node => (await node.query("SHOW REPLICA STATUS"))[0];
     const children = async node => (await node.query("SHOW REPLICAS")).map(r => r.Server_Id).sort();
     for (const [node, source] of [[primary, 82], [peer, 81], [reader, 81]]) {
@@ -2391,5 +2394,36 @@ test("independent setup histories allow a read-only reciprocal peer with identic
     assert.deepEqual((await node.query("SHOW REPLICAS")).map(r => r.Server_Id), [peer]);
     assert.deepEqual(await node.query("SELECT @@global.read_only AS ro"), [{ro}]);
     assert.deepEqual(await node.query("SELECT c921 FROM t921 ORDER BY c921"), [{c921:1},{c921:2}]);
+  }
+});
+
+test("manual read-only peer advertises its upstream as a downstream only after reciprocal setup", async t => {
+  const a = await start(undefined, {version:"8.4", serverId:961});
+  t.after(() => a.stop());
+  const b = await start(undefined, {version:"8.4", serverId:962});
+  t.after(() => b.stop());
+  const link = async (node, peer) => {
+    await node.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST=?, SOURCE_PORT=?, SOURCE_USER=?, SOURCE_PASSWORD=?",
+      [peer.getHost(), peer.port, peer.getUsername(), peer.getPassword()]);
+    await node.query("START REPLICA");
+  };
+  await link(a,b);
+  assert.deepEqual(await a.query("SHOW REPLICAS"), []);
+  await a.query("SET GLOBAL read_only=ON");
+  assert.equal(await isReadOnlyCoPrimary(a), false);
+  await a.query("SET GLOBAL read_only=OFF");
+  await link(b,a);
+  await b.query("SET GLOBAL read_only=ON");
+  for (const [node, peer, local, remote, readOnly] of [[a,b,961,962,0],[b,a,962,961,1]]) {
+    assert.equal(await isReadOnlyCoPrimary(node), Boolean(readOnly));
+    const [up] = await node.query("SHOW REPLICA STATUS");
+    const peers = await node.query("SHOW REPLICAS");
+    assert.equal(peers.length, 1);
+    const [down] = peers;
+    assert.deepEqual(await node.query("SELECT @@server_id AS sid, @@global.read_only AS ro"),
+      [{sid:local,ro:readOnly}]);
+    assert.deepEqual([up.Source_Host,up.Source_Port,up.Source_Server_Id], [peer.getHost(),peer.port,remote]);
+    assert.deepEqual([down.Host,down.Port,down.Server_Id,down.Source_Id], [peer.getHost(),peer.port,remote,local]);
+    assert.equal(down.Replica_UUID, up.Source_UUID);
   }
 });

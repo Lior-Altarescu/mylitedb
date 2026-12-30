@@ -1288,6 +1288,20 @@ impl Database {
                 .touched
                 .retain(|((name, _), _)| !draft.temporary.contains(name));
             range = range.filter(|(name, _)| !draft.temporary.contains(name));
+            let has_writes = !locking && !draft.touched.is_empty();
+            let mut scans = std::mem::take(&mut draft.scan_locks);
+            scans.retain(|name| !draft.temporary.contains(name));
+            for name in &scans {
+                if let Some(table) = draft.tables.get(name) {
+                    let matched: std::collections::HashSet<_> = draft.touched.iter()
+                        .filter(|((n, _), _)| n == name)
+                        .map(|((_, id), _)| *id)
+                        .collect();
+                    draft.touched.extend(table.rows.iter()
+                        .filter(|(id, _)| !matched.contains(*id))
+                        .map(|(id, _)| ((name.clone(), *id), LockMode::default())));
+                }
+            }
             let mut hub = s.hub.borrow_mut();
             hub.readers.retain(|_, readers| {
                 readers.retain(|o| o.strong_count() > 0);
@@ -1346,7 +1360,7 @@ impl Database {
                     }
                 }
             }
-            if !locking && !draft.touched.is_empty() || ddl {
+            if has_writes || ddl {
                 s.dirty = true
             }
             if !rollback && (locking || (s.dirty && boundary)) {
@@ -1419,6 +1433,10 @@ impl Database {
                         hub.pending.push(Rc::downgrade(&image));
                         s.pending = Some(image);
                     }
+                }
+                // Protect the gaps as well as the scanned records until transaction end.
+                for name in scans {
+                    hub.ranges.push((name, Term::Const(Cell::Num(1)), owner.clone()));
                 }
                 if let Some((name, filter)) = range {
                     hub.ranges.push((name, filter, owner.clone()));

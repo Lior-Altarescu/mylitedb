@@ -6,6 +6,8 @@ export interface CharsetOptions {
 }
 export function normalizeCharset(name: string, options?: CharsetOptions): string;
 export function normalizeCharset(name: string | null, options?: CharsetOptions): string | null;
+/** Check for a live reciprocal replication link on a read-only server. */
+export function isReadOnlyCoPrimary(server: MyLiteDBServer): Promise<boolean>;
 export function withServer<T>(
   fn: (server: MyLiteDBServer) => T | Promise<T>,
   options?: ServerOptions,

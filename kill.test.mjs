@@ -200,3 +200,30 @@ test("monitored pool reads and writes finish before graceful shutdown", async ()
     assert.equal(result.affectedRows, 1);
   }, { executable:process.env.MYLITEDB_TEST_BINARY, version:"8.4" });
 });
+
+test("graceful shutdown flushes application-owned pool responses", async () => {
+  const { default: mysql } = await import("mysql");
+  const { promisify } = await import("node:util");
+  await helpers.withServer(async s => {
+    await s.query("CREATE TABLE t962(c963 INT)");
+    const pool = mysql.createPool({...s.connectionOptions, connectionLimit:2});
+    const query = promisify(pool.query.bind(pool));
+    try {
+      const stopWhileBusy = async () => {
+        for (let i = 0; i < 60; i++) {
+          const active = (await s.query("SHOW FULL PROCESSLIST")).filter(r => r.Info?.includes("SLEEP("));
+          if (active.length === 2) return s.stop();
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        assert.fail("both external queries should be visible");
+      };
+      const [rows, result] = await Promise.all([
+        query("SELECT SLEEP(0.6) AS n"),
+        query("INSERT INTO t962 VALUES(SLEEP(0.6))"),
+        stopWhileBusy(),
+      ]);
+      assert.equal(rows[0].n, 0);
+      assert.equal(result.affectedRows, 1);
+    } finally { await promisify(pool.end.bind(pool))(); }
+  }, { executable:process.env.MYLITEDB_TEST_BINARY, version:"8.4", mysqlNativePassword:true });
+});

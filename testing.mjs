@@ -8,6 +8,20 @@ export function normalizeCharset(name, { utf8Alias = "utf8mb3" } = {}) {
   return lower === "utf8" || lower === "utf8mb3" ? utf8Alias : lower;
 }
 
+// Compare identities across both directions, even when endpoints use aliases.
+export async function isReadOnlyCoPrimary(server) {
+  const [local] = await server.query("SELECT @@global.server_id AS sid, @@global.read_only AS ro");
+  if (Number(local.ro) !== 1) return false;
+  const sources = await server.query("SHOW REPLICA STATUS");
+  const replicas = await server.query("SHOW REPLICAS");
+  return sources.some(source =>
+    source.Replica_IO_Running === "Yes" && source.Source_UUID &&
+    replicas.some(peer =>
+      peer.Replica_UUID === source.Source_UUID &&
+      Number(peer.Source_Id) === Number(local.sid) &&
+      Number(peer.Server_Id) === Number(source.Source_Server_Id)));
+}
+
 async function using(type, fn, options) {
   const instance = await type.start(options);
   try {

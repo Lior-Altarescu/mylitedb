@@ -191,6 +191,7 @@ function attach(host, index, port, config) {
           await host.stop();
         } else if (!host.closed) {
           await host.closePools(index);
+          await host.drain(index);
           await host.control(index, "remove");
         }
       });
@@ -377,6 +378,7 @@ async function startHost(path, config) {
         this.closed = true;
         // Let in-flight pool commands finish while the listeners are still alive.
         await this.closePools();
+        await this.drain();
         child.stdin.end();
       }
       await exit;
@@ -396,9 +398,19 @@ async function startHost(path, config) {
     return JSON.parse(result.value);
   };
   let queue = Promise.resolve();
+  // External pools are invisible to the JS owner. Wait for the wire worker
+  // to finish writing admitted replies, with a bound for blocked clients.
+  owner.drain = async id => {
+    const deadline = performance.now() + 12000;
+    while (performance.now() < deadline) {
+      const response = await owner.control(id, "activeQueries").catch(() => null);
+      if (!response?.busy) break;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+  };
   owner.control = (id, action, value) => {
     const task = queue.then(async () => {
-      if (owner.closed) throw Error("Server stopped");
+      if (owner.closed && action !== "activeQueries") throw Error("Server stopped");
       child.stdin.write(JSON.stringify({ id, action, value }) + "\n");
       const response = await next();
       if (response.error) throw Error(response.error);

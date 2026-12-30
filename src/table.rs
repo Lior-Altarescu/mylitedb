@@ -7,6 +7,7 @@ pub(crate) struct Writes {
     #[cfg(not(target_arch = "wasm32"))]
     pub load_warnings: Vec<(usize, bool)>,
     pub ids: Vec<u64>,
+    pub full_scan: bool,
     pub view: Option<admin::views::ViewWrite>,
     #[cfg(not(target_arch = "wasm32"))]
     pub images: Option<Vec<(Option<Row>, Option<Row>)>>,
@@ -1493,6 +1494,14 @@ impl Table {
             edits.push((field, Term::bind(&a.value, scope, args)?));
         }
         let p = predicate(filter.as_ref(), scope, args)?;
+        // An equality search without an index visits every clustered record.
+        // Keep this separate from matched IDs used for triggers and row images.
+        writes.full_scan = p.equality().is_some_and(|(field, v)| {
+            *v != Null && !self.indexes.iter().any(|(name, index)| {
+                !index.fulltext && index.fields.first() == Some(&field)
+                    && !self.options.hidden_indexes.contains(name)
+            })
+        }) && self.engine() == "INNODB";
         let mut ids = self.matching(&p)?;
         if let Some(view) = &writes.view {
             let mut visible = Vec::new();

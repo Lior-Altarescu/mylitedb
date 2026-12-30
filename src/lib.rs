@@ -123,6 +123,7 @@ pub struct Database {
     cache: prepared::Cache,
     shared: Option<session::Session>,
     touched: Vec<((String, u64), session::LockMode)>,
+    scan_locks: Vec<String>,
     // Persistent transaction journal, shared by statement drafts and savepoints.
     #[cfg(not(target_arch = "wasm32"))]
     row_log: table::changes::RowLog,

@@ -916,6 +916,12 @@ impl Database {
             self.row_log.append(&n, table, flags, images);
         }
         let ids = writes.ids;
+        if writes.full_scan && self.shared.is_some() && self.transaction.is_some()
+            && matches!(self.effective_isolation(),
+                TransactionIsolationLevel::RepeatableRead | TransactionIsolationLevel::Serializable)
+        {
+            self.scan_locks.push(n.clone());
+        }
         if self.shared.is_some() {
             self.touched.extend(ids.iter().map(|id| ((n.clone(), *id), session::LockMode::default())));
         }

@@ -51,6 +51,7 @@ struct ImportCheckpoint {
     sql: String,
 }
 struct Client {
+    responding: bool,
     checkpoint: Option<ImportCheckpoint>,
     reply: mpsc::SyncSender<Packets>,
     node: usize,
@@ -647,6 +648,7 @@ enum Request {
     Stop,
     Packet(u32, Vec<u8>, bool),
     Upload(u32, Vec<u8>, bool),
+    Flushed(u32),
     Follow(u32),
     Close(u32),
 }
@@ -729,6 +731,7 @@ fn worker(
         let count = batch.len();
         for (index, packet) in batch.into_iter().enumerate() {
             let dump = !handshake && matches!(packet.first(), Some(18 | 30));
+            let executing = !handshake && matches!(packet.first(), Some(3 | 23));
             let query = !handshake && packet.first() == Some(&3);
             let authenticating = handshake || packet.first() == Some(&17);
             if tx
@@ -773,6 +776,9 @@ fn worker(
                 };
             }
             stream.write_all(&output)?;
+            if executing && (failed || index + 1 == count) {
+                let _ = tx.send(Request::Flushed(id));
+            }
             if dump && packets.last().is_some_and(|p| p.first() == Some(&0)) {
                 let Some(peer) = &peer else {
                     return Ok(());
@@ -1234,6 +1240,13 @@ fn main() -> io::Result<()> {
             Request::Control(control) => {
                 let id = control["id"].as_u64().unwrap_or(u64::MAX) as usize;
                 let action = control["action"].as_str().unwrap_or("");
+                if action == "activeQueries" {
+                    let busy = sessions.values().any(|c| {
+                        c.responding && (id == usize::MAX || c.node == id)
+                    });
+                    println!("{}", json!({"busy":busy}));
+                    continue;
+                }
                 if action == "add" {
                     let response = add_nodes(&control["value"], &mut cluster, &tx)
                         .unwrap_or_else(|e| json!({"error":e.to_string()}));
@@ -1287,6 +1300,7 @@ fn main() -> io::Result<()> {
                         upload: None,
                         follower: None,
                         registration: None,
+                        responding: false,
                         ready: false,
                         found_rows: false,
                         multi_results: false,
@@ -1318,10 +1332,21 @@ fn main() -> io::Result<()> {
                     let _ = c.reply.send(batch.unwrap_or_else(|e| vec![error(&e)]));
                 }
             }
+            Request::Flushed(id) => {
+                if let Some(client) = sessions.get_mut(&id) {
+                    client.responding = false;
+                }
+                continue;
+            }
             Request::Close(id) => {
                 sessions.remove(&id);
             }
             Request::Packet(id, p, more) | Request::Upload(id, p, more) => {
+                if !upload && matches!(p.first(), Some(3 | 23)) {
+                    if let Some(client) = sessions.get_mut(&id).filter(|c| c.ready) {
+                        client.responding = true;
+                    }
+                }
                 // Log once at admission, never on a scheduler retry or during authentication.
                 if let Some(client) = sessions.get(&id).filter(|c| {
                     !upload && c.ready && c.switched.is_none() && !c.db.password_restricted()

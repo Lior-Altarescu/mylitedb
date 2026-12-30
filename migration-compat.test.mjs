@@ -745,3 +745,34 @@ test("JSON extraction binds before arithmetic in stored partition keys and queri
     assert.equal(Number(r.c813), 172800003);
     assert.equal(Number(r.c814), 43200000);
   }, options));
+
+test("zero-match scans retain locks only at stronger isolation levels", () =>
+  withServer(async s => {
+    await s.query("CREATE TABLE t961(c961 INT, c962 INT)");
+    await s.query("INSERT INTO t961(c962) VALUES (6)");
+    const writer = await s.connect();
+    try {
+      await s.query("SET SESSION innodb_lock_wait_timeout=1");
+      for (const [isolation, count] of [["REPEATABLE READ", 1], ["READ COMMITTED", 0]]) {
+        await writer.query("SET SESSION TRANSACTION ISOLATION LEVEL " + isolation);
+        await writer.beginTransaction();
+        const [result] = await writer.query("UPDATE t961 SET c962=8 WHERE c961=7");
+        assert.equal(result.affectedRows, 0);
+        const rows = await s.query(
+          "SELECT trx_rows_locked, trx_tables_locked, trx_rows_modified FROM information_schema.innodb_trx " +
+          "JOIN information_schema.processlist ON id=trx_mysql_thread_id WHERE command='Sleep' AND id=?",
+          [writer.threadId]);
+        assert.deepEqual(rows, [{trx_rows_locked:count, trx_tables_locked:count, trx_rows_modified:0}]);
+        if (count) {
+          await assert.rejects(s.query("SELECT * FROM t961 FOR UPDATE NOWAIT"), {errno:3572});
+          await assert.rejects(s.query("INSERT INTO t961 VALUES (7,9)"), {errno:1205});
+        } else {
+          assert.equal((await s.query("SELECT * FROM t961 FOR UPDATE NOWAIT")).length, 1);
+        }
+        await writer.rollback();
+        assert.equal((await s.query("SELECT * FROM t961 FOR UPDATE NOWAIT")).length, 1);
+      }
+      await s.query("INSERT INTO t961 VALUES (7,9)");
+      assert.deepEqual(await s.query("SELECT c962 FROM t961 ORDER BY c962"), [{c962:6},{c962:9}]);
+    } finally { await writer.end(); }
+  }, { ...options, version: "8.4" }));

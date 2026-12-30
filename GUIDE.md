@@ -125,7 +125,7 @@ afterAll(async () => { await server?.stop(); });
 
 - Pass `server.connectionOptions` to the application under test. The default administrative user is `root`. Omitting `password` generates a random password. An explicit `password: ""` allows passwordless access for local test fixtures. Keep options out of logs. The child reads configuration on standard input.
 - `server.query(sql, params)` reuses one connection and returns rows or a result header. Use `await server.connect(options)` to open an independent mysql2 connection and call `end()` when finished.
-- Await background queries before dropping tables or stopping the server. Shutdown drains active queries on pools created with `server.createPool()`. End application-owned pools yourself before shutdown.
+- Await background queries before dropping tables or stopping the server. Shutdown drains active queries on pools created with `server.createPool()`. End application-owned pools yourself before shutdown. As a safeguard, graceful shutdown allows up to 12 seconds for the server to send outstanding query responses to external clients. This excludes work still queued inside a client pool.
 - For trusted SQL scripts, use `const c = await server.connect({ multipleStatements: true })` and `await c.query(sql)`. Results follow statement order. Execution stops at the first error and earlier commits remain. Keep this option disabled for untrusted input.
 - `MyLiteDBCluster.start({ replicas: 2 })` from `mylitedb/cluster` starts one primary and two replicas. Use [cluster topologies](#cluster-topologies) to configure the first replica as a read-only or writable co-primary. The maximum replica count is 32. Stopping any node ends the shared process.
 - `cluster.waitForReplication({ timeout: 5000 })` waits for every replica. `cluster.promote(i)` selects the current zero-based replica index, rejects stale histories and switches the old primary to read-only. Read `cluster.primary` again after promotion.
@@ -457,6 +457,8 @@ With `clusterDir`, let downstream replicas apply their pending relay transaction
 Legacy `STOP SLAVE` and `START SLAVE` commands accept thread and channel selectors. `SHOW SLAVE STATUS` uses the legacy field names. For a running, connected replica, lag reports zero when caught up and at least one second while an event is pending. Check `SQL_Delay` for the configured delay and `SQL_Remaining_Delay` for the remaining wait in seconds. The latter returns `NULL` when the applier is not waiting on a delay.
 
 Check lag while the event is still pending. At the delay boundary the replica may already have applied the event. Use `await cluster.waitForReplication()` before checking for zero lag.
+
+A zero-row update can hold locks. On InnoDB under `REPEATABLE READ` or `SERIALIZABLE`, a simple equality search without a supporting index locks the records it scans and the gaps between them, even when nothing matches. Check `trx_rows_locked` separately from `trx_rows_modified`. Under `READ COMMITTED`, nonmatching records are released.
 
 To test idle locks, update an existing row in an explicit transaction and check that `affectedRows` is one. Leave the transaction open and inspect it from another connection. Allow more time for polling than the minimum transaction age in the query. Roll back in a finally block.
 
@@ -884,6 +886,8 @@ SHOW REPLICA STATUS;
 ```
 
 Use `SQL_AFTER_GTIDS` to wait for the entire specified set to be applied before stopping. To stop at a source file position, use the `File` and `Position` from the source’s `SHOW BINARY LOG STATUS`. For example, run `START REPLICA SQL_THREAD UNTIL SOURCE_LOG_FILE='binlog.000001', SOURCE_LOG_POS=1204 FOR CHANNEL 'east'` on the replica. The applier stops at a transaction boundary. Check `Relay_Source_Log_File` and `Exec_Source_Log_Pos` for the applied position. The IO thread can continue receiving transactions. Resume with `START REPLICA SQL_THREAD`. Use retained transaction history for bounded replay. A compacted snapshot cannot restore an intermediate position.
+
+To identify a read-only co-primary, call `await isReadOnlyCoPrimary(server)` from `mylitedb/testing` on either independently started servers or cluster nodes. The helper requires access to `SHOW REPLICA STATUS` and `SHOW REPLICAS`. It checks that the local node is read-only and a connected source appears as a downstream replica with matching server ID and UUID. A stopped receiver can make this check return `false`. Check lag and applier health separately before failover.
 
 Run `STOP REPLICA` before changing sources. A new independent source requires both replication credentials. The server checks them when configuring the channel. Replication applies committed snapshots, so start with an empty replica. Stop replication on both sides of a link before using `RESET MASTER` or `RESET BINARY LOGS AND GTIDS`. These commands clear the local log and GTID history while retaining tables and accounts. Reset both members of a fresh pair before setting up bidirectional replication.
 

@@ -710,3 +710,30 @@ test("functional array metadata preserves JSON path case and canonicalizes casts
       assert.equal(stat.EXPRESSION, expected);
     }
   }, options));
+
+test("SHOW CREATE makes implicit virtual storage explicit and replayable", () =>
+  withServer(async s => {
+    await s.query("CREATE TABLE t801(c801 JSON, c802 VARCHAR(100) GENERATED ALWAYS AS (c801 ->> '$.F801'), c803 INT AS (1) VIRTUAL)");
+    const ddl = (await s.query("SHOW CREATE TABLE t801"))[0]["Create Table"];
+    assert.ok(ddl.includes("`c802` varchar(100) GENERATED ALWAYS AS (json_unquote(json_extract(`c801`,_utf8mb4'$.F801'))) VIRTUAL"), ddl);
+    assert.equal(ddl.match(/\bVIRTUAL\b/g)?.length, 2);
+    await s.query("DROP TABLE t801");
+    await s.query(ddl);
+    assert.equal((await s.query("SHOW CREATE TABLE t801"))[0]["Create Table"], ddl);
+  }, options));
+
+test("JSON extraction binds before arithmetic in stored partition keys and queries", () =>
+  withServer(async s => {
+    await s.query(`CREATE TABLE t811(c811 JSON, c812 TINYINT UNSIGNED
+      GENERATED ALWAYS AS (MOD(FLOOR(c811 -> '$.F811' / 86400000),5)) STORED NOT NULL)
+      PARTITION BY LIST(c812) (PARTITION p810 VALUES IN (0), PARTITION p811 VALUES IN (1))`);
+    await s.query(`INSERT INTO t811(c811) VALUES ('{"F811":86400000}')`);
+    assert.deepEqual(await s.query("SELECT c812 FROM t811"), [{c812:1}]);
+    const ddl = (await s.query("SHOW CREATE TABLE t811"))[0]["Create Table"];
+    assert.ok(ddl.includes("json_extract(`c811`,_utf8mb4'$.F811') / 86400000"), ddl);
+    assert.ok(ddl.includes("STORED NOT NULL"), ddl);
+    const [r] = await s.query(`SELECT 2 * c811 -> '$.F811' + 3 AS c813,
+      c811 ->> '$.F811' / 2 AS c814 FROM t811`);
+    assert.equal(Number(r.c813), 172800003);
+    assert.equal(Number(r.c814), 43200000);
+  }, options));

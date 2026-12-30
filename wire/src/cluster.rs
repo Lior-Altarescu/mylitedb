@@ -84,16 +84,29 @@ pub struct Node {
     pub online: bool,
     isolated: bool,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoPrimary {
+    Off,
+    Writable,
+    ReadOnly,
+}
+
+impl CoPrimary {
+    fn read_only(self, index: usize) -> bool {
+        index > 0 && !(self == Self::Writable && index == 1)
+    }
+}
+
 impl Node {
-    pub fn new(mut db: Database, port: u16, id: usize, dual: bool) -> Result<Self> {
+    pub fn new(mut db: Database, port: u16, id: usize, mode: CoPrimary) -> Result<Self> {
         let source = if id > 0 {
             Some(0)
-        } else if dual {
+        } else if mode != CoPrimary::Off {
             Some(1)
         } else {
             None
         };
-        if id > 0 && !(dual && id == 1) {
+        if mode.read_only(id) {
             db.set_replica_role(true);
         }
         let (uuid, ids) = db.node_identity()?;

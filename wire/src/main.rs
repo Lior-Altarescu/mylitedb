@@ -21,7 +21,7 @@ mod codec;
 mod compression;
 mod load;
 mod tls;
-use cluster::{Cluster, Node};
+use cluster::{Cluster, CoPrimary, Node};
 use codec::*;
 type Result<T> = std::result::Result<T, String>;
 type Packets = Vec<Vec<u8>>;
@@ -912,13 +912,18 @@ fn add_nodes(
     let user = get("user")?;
     let password = get("password")?;
     let database = get("database")?;
-    let dual = config["coPrimary"] == true;
+    let mode = match config.get("coPrimary") {
+        None | Some(Value::Bool(false)) => CoPrimary::Off,
+        Some(Value::Bool(true)) => CoPrimary::Writable,
+        Some(Value::String(s)) if s == "readOnly" => CoPrimary::ReadOnly,
+        _ => return Err(io::Error::other("Invalid coPrimary mode")),
+    };
     let replicas = config["replicas"].as_u64().unwrap_or(0);
     if user.is_empty()
         || replicas > 32
         || (standalone && replicas != 0)
         || (start > 0 && !standalone)
-        || dual && replicas == 0
+        || mode != CoPrimary::Off && replicas == 0
         || database.is_empty()
         || database.contains(['\0', '`'])
     {
@@ -1059,7 +1064,7 @@ fn add_nodes(
         }
         db.set_endpoint(port, server_id as usize);
         let release = db.release_name();
-        let mut node = Node::new(db, port, local, dual).map_err(io::Error::other)?;
+        let mut node = Node::new(db, port, local, mode).map_err(io::Error::other)?;
         node.recovery_group = recovery_group;
         if config["binlog"] == true {
             node.open_binlog(server_id, config["binlogAccounts"] == true)
@@ -1115,7 +1120,7 @@ fn add_nodes(
             cluster.start_group_on_boot(i);
         }
     }
-    let primary = storage.map(|s| s.install(cluster, dual)).transpose()?;
+    let primary = storage.map(|s| s.install(cluster, mode)).transpose()?;
     Ok(
         json!({"privateLogs":true,"wireVersion":env!("CARGO_PKG_VERSION"),"primary":primary,"ports":ports, "index":start, "standalone":standalone, "tls":tls_config.is_some(),"persistedGlobals":persisted,"tableStorage":durable}),
     )
@@ -1184,7 +1189,7 @@ fn main() -> io::Result<()> {
             let listener = UnixListener::bind(&socket)?;
             cluster
                 .0
-                .push(Node::new(root, 0, 0, false).map_err(io::Error::other)?);
+                .push(Node::new(root, 0, 0, CoPrimary::Off).map_err(io::Error::other)?);
             println!("{}", socket.display());
             let tx = tx.clone();
             thread::spawn(move || {

@@ -131,7 +131,9 @@ impl Storage {
             return Ok(None);
         };
         let (store, saved) = ClusterStore::open(path)?;
-        let shape = json!({"nodes":config["nodes"],"dual":config["coPrimary"]==true,
+        // Keep the boolean shape of existing snapshots and distinguish read-only pairs.
+        let mode = config.get("coPrimary").cloned().unwrap_or(Value::Bool(false));
+        let shape = json!({"nodes":config["nodes"],"dual":mode,
             "version":config["version"],"database":config["database"],"user":config["user"]});
         let count = config["replicas"].as_u64().unwrap_or(0) as usize + 1;
         if count < 2 || config["nodes"].as_array().map(Vec::len) != Some(count) {
@@ -229,7 +231,7 @@ impl Storage {
         }
         Ok(nodes)
     }
-    pub(crate) fn install(mut self, cluster: &mut Cluster, dual: bool) -> io::Result<usize> {
+    pub(crate) fn install(mut self, cluster: &mut Cluster, mode: CoPrimary) -> io::Result<usize> {
         if self.topology.initializing.take().is_none() {
             for (i, link) in self.topology.links.iter_mut().enumerate() {
                 // Recovered queues use source cursors even after replay. The
@@ -256,7 +258,7 @@ impl Storage {
                     alternate: false,
                     first: SavedChannel::capture(&n.link),
                     extra: vec![],
-                    read_only: i != 0 && !(dual && i == 1),
+                    read_only: mode.read_only(i),
                 })
                 .collect();
             self.store.save(&json!(self.topology))?;

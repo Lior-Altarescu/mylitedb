@@ -2309,3 +2309,58 @@ test("standalone replicas with independent setup use source offsets without losi
   await source.query("UPDATE items SET amount=7 WHERE id=2");
   assert.deepEqual(await first.query("SELECT amount FROM items WHERE id=2"), [{ amount: 7 }]);
 });
+
+test("read-only co-primary receives writes and reports reciprocal links alongside a reader", () =>
+  withCluster(async cluster => {
+    const {primary, replicas:[peer, reader]} = cluster;
+    const status = async node => (await node.query("SHOW REPLICA STATUS"))[0];
+    const children = async node => (await node.query("SHOW REPLICAS")).map(r => r.Server_Id).sort();
+    for (const [node, source] of [[primary, 82], [peer, 81], [reader, 81]]) {
+      const row = await status(node);
+      assert.equal(row.Source_Server_Id, source);
+      assert.equal(row.Replica_IO_Running, "Yes");
+      assert.equal(row.Replica_SQL_Running, "Yes");
+    }
+    assert.deepEqual(await children(primary), [82, 83]);
+    assert.deepEqual(await children(peer), [81]);
+    assert.deepEqual(await children(reader), []);
+    await primary.query("CREATE TABLE t821(c821 INT PRIMARY KEY)");
+    await primary.query("INSERT INTO t821 VALUES (1)");
+    await cluster.waitForReplication();
+    for (const node of [peer, reader]) {
+      assert.deepEqual(await node.query("SELECT c821 FROM t821"), [{c821:1}]);
+      assert.deepEqual(await node.query("SELECT @@read_only AS ro, @@super_read_only AS sro"), [{ro:1,sro:1}]);
+      await assert.rejects(node.query("INSERT INTO t821 VALUES (2)"), {errno:1290});
+    }
+    await peer.restart();
+    await assert.rejects(peer.query("INSERT INTO t821 VALUES (2)"), {errno:1290});
+    await cluster.promote(0);
+    assert.equal(cluster.primary, peer);
+    await peer.query("INSERT INTO t821 VALUES (2)");
+    await cluster.waitForReplication();
+    await assert.rejects(primary.query("INSERT INTO t821 VALUES (3)"), {errno:1290});
+  }, {executable, coPrimary:"readOnly", nodes:[{serverId:81},{serverId:82},{serverId:83}]}));
+
+test("read-only co-primary pair survives clusterDir recovery and rejects mode changes", async t => {
+  const opts = {executable, clusterDir:await clusterDirectory(t), coPrimary:"readOnly"};
+  await withCluster(async cluster => {
+    await cluster.primary.query("CREATE TABLE t831(c831 INT)");
+    await cluster.waitForReplication();
+  }, opts);
+  for (const coPrimary of [true,false]) {
+    await assert.rejects(withCluster(async () => {}, {...opts, coPrimary}), /Incompatible cluster topology/);
+  }
+  await withCluster(async cluster => {
+    const {primary, replicas:[peer]} = cluster;
+    assert.equal(cluster.nodes.length, 2);
+    assert.equal((await primary.query("SHOW REPLICA STATUS"))[0].Source_Server_Id, 2);
+    await primary.query("INSERT INTO t831 VALUES (7)");
+    await cluster.waitForReplication();
+    assert.deepEqual(await peer.query("SELECT c831 FROM t831"), [{c831:7}]);
+    await assert.rejects(peer.query("INSERT INTO t831 VALUES (8)"), {errno:1290});
+  }, opts);
+});
+
+test("co-primary rejects unrecognized startup modes", async () => {
+  await assert.rejects(withCluster(async () => {}, {executable, coPrimary:"invalid"}), /Expected coPrimary/);
+});

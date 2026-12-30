@@ -4,7 +4,8 @@ export interface ClusterOptions extends ServerOptions {
   clusterDir?: string;
   nodes?: readonly NodeIdentity[];
   replicas?: number;
-  coPrimary?: boolean;
+  /** First replica replicates both ways. true allows writes, "readOnly" protects it. Defaults to false. */
+  coPrimary?: boolean | "readOnly";
 }
 export class MyLiteDBCluster {
   private constructor();

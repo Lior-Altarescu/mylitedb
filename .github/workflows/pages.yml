@@ -2,7 +2,7 @@ name: Publish MyLiteDB guides
 on:
   push:
     branches: [main]
-    paths: ['docs/**', 'README.md', 'package.json', 'KIT.md', 'CONTRIBUTING.md', 'RELEASE.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', '.github/scripts/pages-links.py', 'GUIDE.md', 'COMPATIBILITY.md', '.github/guides/**', '.github/workflows/pages.yml']
+    paths: ['docs/**', 'README.md', 'package.json', 'KIT.md', 'CONTRIBUTING.md', 'RELEASE.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', '.github/scripts/pages-links.py', 'GUIDE.md', '.github/guides/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions: {}
 concurrency:
@@ -22,7 +22,7 @@ jobs:
       - name: Stage public guides only
         run: |
           mkdir guides
-          cp -R docs GUIDE.md COMPATIBILITY.md KIT.md CONTRIBUTING.md RELEASE.md SECURITY.md CODE_OF_CONDUCT.md .github/guides/{index.html,_layouts,site.css,site.js} guides/
+          cp -R docs GUIDE.md KIT.md CONTRIBUTING.md RELEASE.md SECURITY.md CODE_OF_CONDUCT.md .github/guides/{index.html,_layouts,site.css,site.js} guides/
           printf 'title: MyLiteDB\ntheme: jekyll-theme-primer\nbaseurl: /mylitedb\nplugins: [jekyll-relative-links]\ninclude: [CONTRIBUTING.md, CODE_OF_CONDUCT.md]\n' > guides/_config.yml
       - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697
         with:

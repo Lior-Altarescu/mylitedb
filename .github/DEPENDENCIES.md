@@ -32,7 +32,7 @@ security audit, MySQL comparisons and CodeQL. It checks the branch and commit
 again before merging. Merges trigger normal main CI and never publish npm.
 
 Only stable minor and patch updates and compatible pre-1.0 patches qualify.
-Workflow edits, major versions, 0.x minor upgrades, failed tests, missing checks,
+Workflow edits, major versions, 0.x minor updates, failed tests, missing checks,
 stale branches and unrecognized metadata need manual review. Ask Dependabot
 to rebase a stale PR. Fix breaking changes separately without bypassing CI.
 

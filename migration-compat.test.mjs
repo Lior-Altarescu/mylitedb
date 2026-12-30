@@ -4,6 +4,10 @@ import { normalizeCharset, withCluster, withServer } from "mylitedb/testing";
 
 const options = { executable: process.env.MYLITEDB_TEST_BINARY };
 
+test("TCP profiles start at MySQL 8.4", async () => {
+  await assert.rejects(withServer(async () => {}, { ...options, version: "8.0" }), /Unsupported MySQL version/);
+});
+
 test("Skeema settings are atomic, scoped and inherited by new sessions", () =>
   withServer(async server => {
     const a = await server.connect();
@@ -48,9 +52,9 @@ test("explicit processlist names, joins and sleeping lock holders", () =>
       const [update] = await c.query("UPDATE fixture SET value=5 WHERE id=1");
       assert.equal(update.affectedRows, 1);
       const rows = await server.query(
-        "SELECT p.id,p.user,p.command,t.trx_rows_locked FROM information_schema.processlist p " +
+        "SELECT p.id,p.user,p.command,t.trx_rows_locked,t.trx_tables_locked FROM information_schema.processlist p " +
         "JOIN information_schema.innodb_trx t ON p.id=t.trx_mysql_thread_id WHERE p.id=?", [c.threadId]);
-      assert.deepEqual(rows, [{ id: c.threadId, user: "root", command: "Sleep", trx_rows_locked: 1 }]);
+      assert.deepEqual(rows, [{ id: c.threadId, user: "root", command: "Sleep", trx_rows_locked: 1, trx_tables_locked: 1 }]);
       const [self] = await c.execute("SELECT iD, USER AS owner FROM information_schema.processlist WHERE id=?", [c.threadId]);
       assert.deepEqual(self, [{ iD: c.threadId, owner: "root" }]);
       await c.rollback();
@@ -302,10 +306,10 @@ test("computed FROM_UNIXTIME returns DATETIME metadata for queries and prepared 
     } finally { await c.end(); }
   }, options));
 
-test("MySQL 8.0 replica discovery, delayed application and legacy thread controls", () =>
+test("MySQL 8.4 replica discovery, delayed application and legacy thread controls", () =>
   withCluster(async ({primary, replicas:[r]}) => {
     const status = async () => (await r.query("SHOW SLAVE STATUS"))[0];
-    assert.deepEqual(await primary.query("SELECT VERSION() AS v, @@version AS n"), [{v:"8.0.46",n:"8.0.46"}]);
+    assert.deepEqual(await primary.query("SELECT VERSION() AS v, @@version AS n"), [{v:"8.4.10",n:"8.4.10"}]);
     assert.equal((await primary.query("SHOW MASTER STATUS")).length,1);
     assert.equal((await primary.query("SHOW SLAVE HOSTS")).length,2);
     await r.query("STOP SLAVE");
@@ -326,7 +330,7 @@ test("MySQL 8.0 replica discovery, delayed application and legacy thread control
     assert.deepEqual(await primary.query("SELECT @@global.read_only AS ro"), [{ro:1}]);
     assert.deepEqual(await primary.query("SHOW SLAVE STATUS"), []);
     assert.equal((await primary.query("SHOW REPLICAS")).length,2);
-  }, {...options,version:"8.0", replicas:2}));
+  }, {...options,version:"8.4", replicas:2}));
 
 test("migration session lock timeout is atomic and connection-local", () =>
   withServer(async server => {
@@ -481,27 +485,31 @@ test("DROP PARTITION checks privileges and uses the old RANGE boundaries", () =>
 
 test("metadata preserves declared program names and distinguishes utf8mb4 from utf8 aliases", () =>
   withServer(async s => {
-    await s.query("CREATE TABLE T1(ID INT, NAME VARCHAR(2) PRIMARY KEY) DEFAULT CHARSET=utf8");
-    await s.query("CREATE TRIGGER TICKER BEFORE INSERT ON T1 FOR EACH ROW SET NEW.NAME='x'");
+    await s.query("CREATE TABLE t931(c931 INT, c932 VARCHAR(2) PRIMARY KEY) DEFAULT CHARSET=utf8");
+    await s.query("CREATE TRIGGER TICKER BEFORE INSERT ON t931 FOR EACH ROW SET NEW.c932='x'");
     await s.query("CREATE PROCEDURE MiXeD() BEGIN END");
-    await s.query("CREATE FUNCTION sk.`AddOne`(i INT) RETURNS INT DETERMINISTIC RETURN i+1");
-    assert.deepEqual(await s.query("SELECT TRIGGER_NAME FROM information_schema.triggers WHERE trigger_schema='sk'"),
+    await s.query("CREATE FUNCTION d931.`AddOne`(i INT) RETURNS INT DETERMINISTIC RETURN i+1");
+    assert.deepEqual(await s.query("SELECT TRIGGER_NAME FROM information_schema.triggers WHERE trigger_schema='d931'"),
       [{ TRIGGER_NAME: "TICKER" }]);
-    assert.deepEqual(await s.query("SELECT ROUTINE_NAME,SPECIFIC_NAME FROM information_schema.routines WHERE routine_schema='sk' ORDER BY ROUTINE_NAME"),
+    assert.deepEqual(await s.query("SELECT ROUTINE_NAME,SPECIFIC_NAME FROM information_schema.routines WHERE routine_schema='d931' ORDER BY ROUTINE_NAME"),
       [{ ROUTINE_NAME: "AddOne", SPECIFIC_NAME: "AddOne" }, { ROUTINE_NAME: "MiXeD", SPECIFIC_NAME: "MiXeD" }]);
     await s.query("CALL mixed()");
-    assert.deepEqual(await s.query("SELECT sk.addone(1) AS n"), [{ n: 2 }]);
+    assert.deepEqual(await s.query("SELECT d931.addone(1) AS n"), [{ n: 2 }]);
     await s.query("DROP TRIGGER ticker");
-    assert.deepEqual(await s.query("SELECT TRIGGER_NAME FROM information_schema.triggers WHERE trigger_schema='sk'"), []);
-    const [row] = await s.query("SELECT character_set_name FROM information_schema.columns WHERE table_schema='sk' AND column_name='NAME'");
+    assert.deepEqual(await s.query("SELECT TRIGGER_NAME FROM information_schema.triggers WHERE trigger_schema='d931'"), []);
+    const [row] = await s.query("SELECT character_set_name FROM information_schema.columns WHERE table_schema='d931' AND column_name='c932'");
     assert.equal(row.character_set_name, "utf8mb3");
-    const [joined] = await s.query("SELECT c.CHARACTER_SET_NAME, t.TABLE_NAME FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY c JOIN information_schema.TABLES t ON c.COLLATION_NAME = t.TABLE_COLLATION WHERE t.TABLE_SCHEMA='sk'");
+    const [joined] = await s.query("SELECT c.CHARACTER_SET_NAME, t.TABLE_NAME FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY c JOIN information_schema.TABLES t ON c.COLLATION_NAME = t.TABLE_COLLATION WHERE t.TABLE_SCHEMA='d931'");
     assert.equal(normalizeCharset(joined.CHARACTER_SET_NAME), normalizeCharset("utf8"));
+    const validation = { utf8Alias: "utf8" };
+    assert.equal(normalizeCharset(joined.CHARACTER_SET_NAME, validation), "utf8");
+    assert.equal(normalizeCharset("UTF8", validation), "utf8");
+    assert.equal(normalizeCharset("utf8mb4", validation), "utf8mb4");
     assert.equal(normalizeCharset(null), null);
     assert.equal(normalizeCharset(row.character_set_name), normalizeCharset("UTF8"));
     assert.notEqual(normalizeCharset(row.character_set_name), normalizeCharset("utf8mb4"));
-    assert.match((await s.query("SHOW CREATE TABLE T1"))[0]["Create Table"], /DEFAULT CHARSET=utf8 /i);
-  }, { ...options, database: "sk" }));
+    assert.match((await s.query("SHOW CREATE TABLE t931"))[0]["Create Table"], /DEFAULT CHARSET=utf8 /i);
+  }, { ...options, database: "d931" }));
 
 test("two replicas expose independent receiver, applier, lag and read-only source state", () =>
   withCluster(async cluster => {

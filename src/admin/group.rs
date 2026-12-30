@@ -160,7 +160,7 @@ impl State {
         if self.group.is_none() {
             return;
         }
-        let stack = if matches!(version, Version::V80 | Version::V84 | Version::V97) {
+        let stack = if matches!(version, Version::V84 | Version::V97) {
             "XCOM"
         } else {
             "MYSQL"

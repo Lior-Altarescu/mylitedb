@@ -67,7 +67,6 @@ use wasm_bindgen::prelude::*;
 
 #[derive(Clone, Copy, Default)]
 enum Version {
-    V80,
     V84,
     V97,
     V267,
@@ -76,12 +75,11 @@ enum Version {
 }
 impl Version {
     fn is_mysql8(self) -> bool {
-        matches!(self, Self::V80 | Self::V84)
+        matches!(self, Self::V84)
     }
 
     fn release(self) -> &'static str {
         match self {
-            Self::V80 => "8.0.46",
             Self::V84 => "8.4.10",
             Self::V97 => "9.7.4",
             Self::V267 => "26.7.0",
@@ -1255,12 +1253,11 @@ impl Database {
     }
     pub fn for_version(version: &str) -> std::result::Result<Self, String> {
         let version = match version {
-            "8.0" => Version::V80,
             "8.4" => Version::V84,
             "9.7" => Version::V97,
             "26.7" => Version::V267,
             "26.10" => Version::V2610,
-            _ => return Err("expected MySQL 8.0, 8.4, 9.7, 26.7 or 26.10".into()),
+            _ => return Err("expected MySQL 8.4, 9.7, 26.7 or 26.10".into()),
         };
         Ok(Self {
             version,

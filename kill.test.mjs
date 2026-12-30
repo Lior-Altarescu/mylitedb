@@ -178,3 +178,25 @@ test("DROP waits for a sleeping INSERT before recreating its table", async () =>
     } finally { await writer.end(); }
   }, { executable: process.env.MYLITEDB_TEST_BINARY });
 });
+
+test("monitored pool reads and writes finish before graceful shutdown", async () => {
+  await helpers.withServer(async s => {
+    await s.query("CREATE TABLE t941(c941 INT)");
+    const pool = await s.createPool({connectionLimit:2});
+    const queries = Promise.all([
+      pool.query("SELECT SLEEP(0.5) AS n"),
+      pool.query("INSERT INTO t941 VALUES (SLEEP(0.5))"),
+    ]);
+    const monitor = async () => {
+      for (let i = 0; i < 50; i++) {
+        const active = (await s.query("SHOW FULL PROCESSLIST")).filter(r => r.Info?.includes("SLEEP("));
+        if (active.length === 2) return s.stop();
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.fail("both pool commands should be visible");
+    };
+    const [[[rows], [result]]] = await Promise.all([queries, monitor()]);
+    assert.equal(rows[0].n, 0);
+    assert.equal(result.affectedRows, 1);
+  }, { executable:process.env.MYLITEDB_TEST_BINARY, version:"8.4" });
+});

@@ -1,4 +1,4 @@
-// Legacy MySQL 8.x interoperability, disabled by default. New accounts
+// Legacy MySQL 8.4 interoperability, disabled by default. New accounts
 // continue to use caching_sha2_password unless the plugin is named explicitly.
 use super::*;
 
@@ -91,7 +91,7 @@ impl Database {
     pub fn enable_native_password(&self) -> Result<()> {
         require(
             self.version.is_mysql8(),
-            "mysqlNativePassword requires MySQL 8.4 or 8.0",
+            "mysqlNativePassword requires MySQL 8.4",
         )?;
         self.server.state.borrow_mut().native_password = true;
         Ok(())

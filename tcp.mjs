@@ -190,8 +190,8 @@ function attach(host, index, port, config) {
           if (hosts.get(host.path) === host) hosts.delete(host.path);
           await host.stop();
         } else if (!host.closed) {
-          await host.control(index, "remove");
           await host.closePools(index);
+          await host.control(index, "remove");
         }
       });
     },
@@ -237,7 +237,7 @@ export async function launch(options, replicas) {
   } = options;
   if (![false, true, "readOnly"].includes(coPrimary))
     throw TypeError('Expected coPrimary to be false, true or "readOnly"');
-  if (!["8.0", "8.4", "9.7", "26.7", "26.10"].includes(version))
+  if (!["8.4", "9.7", "26.7", "26.10"].includes(version))
     throw Error("Unsupported MySQL version");
   if (
     !Number.isInteger(port) ||
@@ -274,8 +274,8 @@ export async function launch(options, replicas) {
     throw TypeError("Expected a boolean generalLog option");
   if (options.mysqlNativePassword !== undefined && typeof options.mysqlNativePassword !== "boolean")
     throw TypeError("Expected a boolean mysqlNativePassword option");
-  if (options.mysqlNativePassword && !["8.0", "8.4"].includes(version))
-    throw Error("mysqlNativePassword requires MySQL 8.4 or 8.0");
+  if (options.mysqlNativePassword && version !== "8.4")
+    throw Error("mysqlNativePassword requires MySQL 8.4");
   if (options.disconnectOnExpiredPassword !== undefined && typeof options.disconnectOnExpiredPassword !== "boolean")
     throw TypeError("Expected a boolean disconnectOnExpiredPassword option");
   if (options.binlogAccounts && !options.binlog)
@@ -375,8 +375,9 @@ async function startHost(path, config) {
     async stop() {
       if (!this.closed) {
         this.closed = true;
-        child.stdin.end();
+        // Let in-flight pool commands finish while the listeners are still alive.
         await this.closePools();
+        child.stdin.end();
       }
       await exit;
     },

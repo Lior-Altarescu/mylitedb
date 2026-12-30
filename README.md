@@ -155,7 +155,7 @@ await withCluster(async (cluster) => {
 
 For one writer, a read-only co-primary and a separate reader, pass `{ replicas: 2, coPrimary: "readOnly" }` to `withCluster` or `MyLiteDBCluster.start`. The primary and first replica follow each other. The second replica follows only the primary. Set `coPrimary: true` for two writers, or omit it for ordinary one-way replication. See **Cluster topologies** in the guide for examples.
 
-For a cluster or a pair configured with SQL, import `isReadOnlyCoPrimary` from `mylitedb/testing` and call `await isReadOnlyCoPrimary(server)`. It checks whether a read-only node receives events from a peer that also replicates from it. An ordinary reader returns `false`.
+For a cluster or a pair configured with SQL, import `isReadOnlyCoPrimary` from `mylitedb/testing` and call `await isReadOnlyCoPrimary(server)`. It checks whether a read-only node receives events from a peer that also replicates from it. An ordinary reader returns `false`. To match a server to its replication records, use `@@report_host`, `@@report_port` and `@@server_id`. The local listener port can differ from the advertised port.
 
 When testing delayed replication, check `Seconds_Behind_Source` while the write is pending. Once the replica catches up, lag returns to zero even if `SQL_Delay` is still configured.
 

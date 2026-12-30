@@ -187,6 +187,18 @@ impl Database {
             .any(|p| self.server.permits(p, db, name))
     }
 
+    // A relation grant permits index discovery. Column-only grants must
+    // not reveal other key parts or the SQL of functional indexes.
+    pub(crate) fn index_columns(&self, key: &str) -> Result<Option<BTreeSet<String>>> {
+        if self.temporary.contains(key) || self.has_table_privilege(key) {
+            return Ok(None);
+        }
+        let (db, name) = schema::parts(key);
+        let columns = self.visible_columns(db, name);
+        require(!columns.as_ref().is_some_and(BTreeSet::is_empty), TABLE_DENIED)?;
+        Ok(columns)
+    }
+
     // A table-level DELETE or SHOW VIEW grant allows the report but exposes
     // no fields on its own. Check access before resolving the table or view.
     pub(crate) fn describe_privileges(&self, key: &str) -> Result<impl Fn(&str) -> String> {

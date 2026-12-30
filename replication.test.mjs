@@ -2436,11 +2436,13 @@ test("aliased manual peers and native co-primaries report the same replication e
     for (const [node, peer] of [[a,b], [b,a]]) {
       const [identity] = await node.query(
         "SELECT @@hostname AS h, @@global.report_host AS rh, @@report_port AS rp, @@port AS p, @@server_id AS sid");
-      assert.equal(identity.p, node.port);
+      assert.equal(identity.p, node.advertisedPort);
+      assert.equal(node.getMappedPort(3306), node.connectionOptions.port);
       assert.equal(identity.h, node.getHost());
       const [status] = await peer.query("SHOW REPLICA STATUS");
       const [child] = await peer.query("SHOW REPLICAS");
-      const endpoint = [identity.rh, identity.rp, identity.sid];
+      const endpoint = [identity.h, identity.p, identity.sid];
+      assert.deepEqual(endpoint, [identity.rh, identity.rp, identity.sid]);
       assert.deepEqual(endpoint, [status.Source_Host,status.Source_Port,status.Source_Server_Id]);
       assert.deepEqual(endpoint, [child.Host,child.Port,child.Server_Id]);
       endpoints.push(endpoint);

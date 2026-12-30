@@ -501,6 +501,11 @@ test("metadata preserves declared program names and distinguishes utf8mb4 from u
     assert.equal(row.character_set_name, "utf8mb3");
     const [joined] = await s.query("SELECT c.CHARACTER_SET_NAME, t.TABLE_NAME FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY c JOIN information_schema.TABLES t ON c.COLLATION_NAME = t.TABLE_COLLATION WHERE t.TABLE_SCHEMA='d931'");
     assert.equal(normalizeCharset(joined.CHARACTER_SET_NAME), normalizeCharset("utf8"));
+    const [key] = await s.query(
+      "SELECT CASE WHEN c.CHARACTER_SET_NAME='utf8mb3' THEN 'utf8' ELSE c.CHARACTER_SET_NAME END AS cs " +
+      "FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY c JOIN information_schema.TABLES t " +
+      "ON c.COLLATION_NAME=t.TABLE_COLLATION WHERE t.TABLE_SCHEMA='d931' AND t.TABLE_NAME='t931'");
+    assert.equal(key.cs, "utf8");
     const validation = { utf8Alias: "utf8" };
     assert.equal(normalizeCharset(joined.CHARACTER_SET_NAME, validation), "utf8");
     assert.equal(normalizeCharset("UTF8", validation), "utf8");
@@ -811,3 +816,77 @@ test("creating a schema preserves idle scan locks and survives a concurrent comm
       await creator.end();
     }
   }, { ...options, version:"8.4" }));
+
+test("replica cleanup can drop unrelated schemas while an idle scan holds locks", () =>
+  withCluster(async cluster => {
+    const {primary, replicas:[replica]} = cluster;
+    await primary.query("CREATE DATABASE d981");
+    await primary.query("CREATE TABLE d981.t981(c981 INT, c982 INT)");
+    await primary.query("INSERT INTO d981.t981(c982) VALUES(7)");
+    await primary.query("CREATE DATABASE d982");
+    await primary.query("CREATE TABLE d982.t981(c981 INT)");
+    await cluster.waitForReplication();
+    await replica.query("STOP REPLICA");
+    await replica.query("SET GLOBAL read_only=OFF");
+    const writer = await replica.connect();
+    const cleanup = await replica.connect();
+    try {
+      await writer.beginTransaction();
+      const [miss] = await writer.query("UPDATE d981.t981 SET c982=9 WHERE c981=5");
+      assert.equal(miss.affectedRows, 0);
+      const locks = () => replica.query(
+        "SELECT trx_rows_locked FROM information_schema.innodb_trx WHERE trx_mysql_thread_id=?",
+        [writer.threadId]);
+      assert.deepEqual(await locks(), [{trx_rows_locked:1}]);
+      await cleanup.query("CREATE DATABASE IF NOT EXISTS d983");
+      const [{g}] = await primary.query("SELECT @@global.gtid_executed AS g");
+      const [[{delta}]] = await cleanup.query("SELECT GTID_SUBTRACT(@@global.gtid_executed, ?) AS delta", [g]);
+      assert.ok(delta);
+      await cleanup.query("DROP DATABASE IF EXISTS d983");
+      await cleanup.query("DROP DATABASE IF EXISTS d983");
+      await writer.query("UPDATE d981.t981 SET c982=9 WHERE c982=7");
+      await cleanup.query("DROP DATABASE d982");
+      await cleanup.query("SET SESSION lock_wait_timeout=1");
+      await assert.rejects(cleanup.query("DROP DATABASE d981"), {errno:1205});
+      assert.deepEqual(await locks(), [{trx_rows_locked:1}]);
+      await writer.commit();
+      assert.deepEqual(await replica.query("SELECT c982 FROM d981.t981"), [{c982:9}]);
+      for (const db of ["d982","d983"]) {
+        assert.deepEqual(await replica.query("SHOW DATABASES LIKE '" + db + "'"), []);
+      }
+      await cleanup.query("DROP DATABASE d981");
+    } finally {
+      await writer.end();
+      await cleanup.end();
+    }
+  }, { ...options, version:"8.4", replicas:1 }));
+
+test("direct and cluster monitors see lag before the configured delay expires", () =>
+  withCluster(async cluster => {
+    const {primary, replicas:[replica]} = cluster;
+    const direct = await replica.connect();
+    try {
+      await replica.query("STOP REPLICA");
+      await replica.query("CHANGE REPLICATION SOURCE TO SOURCE_DELAY=3");
+      await replica.query("START REPLICA");
+      await primary.query("CREATE TABLE t984(c984 INT)");
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      const status = async () => {
+        const [[row]] = await direct.query("SHOW REPLICA STATUS");
+        return [row, (await replica.query("SHOW REPLICA STATUS"))[0]];
+      };
+      for (const row of await status()) {
+        assert.equal(row.SQL_Delay, 3);
+        assert.ok(row.Seconds_Behind_Source >= 1);
+        assert.ok(row.SQL_Remaining_Delay > 0);
+      }
+      assert.deepEqual(await replica.query("SHOW TABLES LIKE 't984'"), []);
+      await cluster.waitForReplication({timeout:8000});
+      for (const row of await status()) {
+        assert.equal(row.SQL_Delay, 3);
+        assert.equal(row.Seconds_Behind_Source, 0);
+        assert.equal(row.SQL_Remaining_Delay, null);
+      }
+      assert.equal((await replica.query("SHOW TABLES LIKE 't984'")).length, 1);
+    } finally { await direct.end(); }
+  }, { ...options, version:"8.4", replicas:1 }));

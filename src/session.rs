@@ -1049,7 +1049,7 @@ impl Database {
                         }
                         return Err(error);
                     }
-                    // A concurrent CREATE DATABASE can publish a new catalog
+                    // A concurrent schema change can publish a new catalog
                     // while this writer retains its record locks.
                     draft.schemas = hub.committed.schemas.clone();
                     draft.schema_defaults = hub.committed.schema_defaults.clone();
@@ -1275,6 +1275,11 @@ impl Database {
         // Creating a namespace touches no existing table. ALTER DATABASE
         // shares this parser variant but can change existing defaults.
         let creates_schema = matches!(&c, Command::Sql(CreateDatabase { .. }, opts) if !opts.schema_alter);
+        let dropped_schema = match &c {
+            Command::Sql(Drop { object_type: ObjectType::Database, names, .. }, _) =>
+                names.first().map(single).transpose()?.map(|ident| ident.value.clone()),
+            _ => None,
+        };
         let result = draft.local_command(c, args, arrays);
         #[cfg(not(target_arch = "wasm32"))]
         if active && result.as_ref().is_err_and(|e| e == table::changes::WRITE_SET_LIMIT) {
@@ -1354,11 +1359,18 @@ impl Database {
                     return Err(if mode.nowait{"3572 HY000 Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set"}else{"1205 HY000 Lock wait timeout exceeded"}.into());
                 }
             }
-            require(
-                !ddl || creates_schema
-                    || (hub.locks.is_empty() && hub.readers.is_empty() && hub.ranges.is_empty()),
-                "1205 HY000 Lock wait timeout exceeded",
-            )?;
+            if ddl && !creates_schema {
+                // DROP DATABASE only conflicts with locks in the target schema.
+                // Other DDL retains the existing conservative lock check.
+                let conflicts = |key: &str| {
+                    dropped_schema.as_deref().is_none_or(|db| schema::parts(key).0 == db)
+                };
+                require(
+                    !hub.locks.keys().chain(hub.readers.keys()).any(|(key, _)| conflicts(key))
+                        && !hub.ranges.iter().any(|(key, _, _)| conflicts(key)),
+                    "1205 HY000 Lock wait timeout exceeded",
+                )?;
+            }
             if allocating && active {
                 for ((name, _), _) in &draft.touched {
                     if let (Some(committed), Some(local)) =

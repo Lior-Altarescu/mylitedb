@@ -176,7 +176,7 @@ node node_modules/mylitedb/examples/monitoring.mjs
 
 The example starts disposable MySQL 8.4 test servers, checks both replication directions, observes lag and catch-up, and verifies the character set separately from the collation. It stops the servers when it finishes.
 
-If your application compares hostnames to detect co-primaries, see [how to check both server UUIDs](https://github.com/Lior-Altarescu/mylitedb/blob/main/docs/testing-patterns.md#how-do-i-identify-a-read-only-co-primary). The detector is an example you can adopt in your application. Installing MyLiteDB leaves your existing detector in place.
+If your application compares hostnames to detect co-primaries, see [how to check both server UUIDs](https://lior-altarescu.github.io/mylitedb/docs/testing-patterns.html#how-do-i-identify-a-read-only-co-primary). The detector is an example you can adopt in your application. Installing MyLiteDB leaves your existing detector in place.
 
 ### Test with a reusable fixture
 

@@ -6,6 +6,7 @@
     "@prisma/adapter-mariadb": "7.10.1",
     "@prisma/client": "7.10.1",
     "drizzle-orm": "^0.45.4",
+    "kysely": "0.29.10",
     "mysql2": "^3.27.0",
     "prisma": "7.10.1",
     "reflect-metadata": "^0.2.2",
@@ -23,5 +24,8 @@
     "prisma": {
       "mysql2": "$mysql2"
     }
+  },
+  "scripts": {
+    "test:stock": "prisma generate --schema stock.prisma && node --test stock.test.mjs"
   }
 }

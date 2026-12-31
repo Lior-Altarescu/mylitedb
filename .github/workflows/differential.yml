@@ -52,6 +52,7 @@ jobs:
           ./node_modules/.bin/prisma generate
           ./node_modules/.bin/prisma migrate diff --from-empty --to-schema schema.prisma --script
           MYLITEDB_TEST_BINARY="$GITHUB_WORKSPACE/target/release/mylite-wire" node prisma-smoke.mjs
+          MYLITEDB_TEST_BINARY="$GITHUB_WORKSPACE/target/release/mylite-wire" npm run test:stock
 
   bindings:
     if: github.event.repository.private == false

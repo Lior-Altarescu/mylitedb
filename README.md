@@ -43,6 +43,7 @@ MyLiteDB is an embedded, MySQL-compatible database for Node.js and browsers. See
   - [Start a server](#start-a-server)
   - [Server options](#server-options)
   - [Load a fixture and connect an application](#load-a-fixture-and-connect-an-application)
+  - [Isolate Vitest tests](#isolate-vitest-tests)
   - [TCP and replication](#tcp-and-replication)
   - [Check replication and schema metadata](#check-replication-and-schema-metadata)
   - [Test with a reusable fixture](#test-with-a-reusable-fixture)
@@ -79,6 +80,7 @@ Use `mylitedb@next` to follow prereleases. The examples below use ES modules and
 | --- | --- | --- |
 | Use my existing MySQL client or ORM | `mylitedb/server` | `await MyLiteDBServer.start()` |
 | Start and clean up a server for one test | `mylitedb/testing` | `withServer()` |
+| Give each Vitest test an isolated database | `mylitedb/vitest` | `createMyLiteTest({ seed })` |
 | Test replication or failover | `mylitedb/testing` | `withCluster()` |
 | Run SQL in Node.js without a socket | `mylitedb` | `new MyLiteDB()` |
 | Run SQL in a browser | `mylitedb/browser` | `await initMyLiteDB()` |
@@ -148,6 +150,8 @@ test('the fixture contains five pens', async () => {
 For Jest or Vitest, use the test runner's own `test` import. If your setup already uses a container builder, see [MyLiteDBContainer](https://lior-altarescu.github.io/mylitedb/docs/testing-patterns.html#connect-an-application-with-mylitedbcontainer).
 
 ### Isolate Vitest tests
+
+Install the optional peer with `npm install --save-dev vitest@^5.1.2`. Save the example as `checkout.test.mjs` and run `npx vitest run checkout.test.mjs`.
 
 With Vitest 5.1.2 or a later 5.x release, import the optional fixture from `mylitedb/vitest`. Run this file in a Node environment. The first test that requests `db` initializes the seed. Every test gets its own embedded database fork, including concurrent tests. Vitest closes each fork after its test and the seed after the file.
 

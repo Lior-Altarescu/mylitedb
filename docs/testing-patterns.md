@@ -136,3 +136,9 @@ For a MySQL 8.4 table created with `DEFAULT CHARSET=utf8`, check the two metadat
 | `TABLES.TABLE_COLLATION` | `utf8mb3_general_ci` |
 
 Join the two views on `COLLATION_NAME = TABLE_COLLATION`. An explicit collation can change the second value while the character set stays the same. Keep `utf8mb4` distinct. If your application builds validation IDs from these values, review any stored IDs that use the older `utf8` spelling.
+
+## Which checkout test should I use?
+
+- **Node.js** — Run `node --test examples/stock.test.mjs` from a built checkout. Each test calls `fork()` and registers cleanup with the test runner.
+- **Vitest** — Install `mylitedb` and `vitest@^5.1.2`. Import `createMyLiteTest` from `mylitedb/vitest` and pass a SQL string or async setup function as `seed`. The first request for `db` initializes the seed once per file. Each test receives a fresh fork. Only use that fork during the test.
+- **ORM clients** — Follow the [integration setup](https://github.com/Lior-Altarescu/mylitedb/tree/main/integration) to run `npm run test:stock` from the integration directory. Drizzle, Kysely, Prisma and TypeORM each connect over TCP to a separate server. The tests check successful reservations, insufficient inventory, exact-stock orders and an untouched second row.

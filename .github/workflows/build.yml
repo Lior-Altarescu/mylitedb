@@ -209,6 +209,7 @@ jobs:
           install -m 755 artifacts/server-win32-x64/mylite-wire.exe bin/win32-x64/mylite-wire.exe
           npm test
           npm ci --ignore-scripts
+          npm run test:vitest
           npm run test:server
           node .github/scripts/release-readme.mjs
           npm pack --ignore-scripts

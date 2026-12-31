@@ -2,17 +2,20 @@ use super::*;
 
 pub(crate) fn introduced_text(expr: &Expr, warn: bool) -> Result<Cell> {
     let (name, bytes, pad) = match expr {
-        Expr::IntroducedString { introducer, value } => (
+        Expr::Prefixed {
+            prefix: sqlparser::ast::Ident {
+                value: introducer, ..
+            },
+            value,
+        } => (
             introducer.trim_start_matches('_').to_ascii_lowercase(),
             binary::introduced(value)?,
-            matches!(
-                value,
-                Literal::HexStringLiteral(_) | Literal::SingleQuotedByteStringLiteral(_)
-            ),
+            matches!(&**value, Expr::Value(v) if matches!(v.value, Literal::HexStringLiteral(_) | Literal::SingleQuotedByteStringLiteral(_))),
         ),
-        Expr::Value(Literal::NationalStringLiteral(text)) => {
-            ("national".into(), text.as_bytes().to_vec(), false)
-        }
+        Expr::Value(ValueWithSpan {
+            value: Literal::NationalStringLiteral(text),
+            ..
+        }) => ("national".into(), text.as_bytes().to_vec(), false),
         _ => return Err("expected introduced string".into()),
     };
     if warn {

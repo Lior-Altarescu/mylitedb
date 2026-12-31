@@ -46,17 +46,24 @@ fn format(column: &Column) -> Option<(u8, Format<'_>, bool)> {
     };
     match column.kind {
         Bool | Boolean | TinyInt(_) => int(1, 1, false),
-        UnsignedTinyInt(_) => int(1, 1, true),
+        TinyIntUnsigned(_) => int(1, 1, true),
         SmallInt(_) => int(2, 2, false),
-        UnsignedSmallInt(_) => int(2, 2, true),
+        SmallIntUnsigned(_) => int(2, 2, true),
         MediumInt(_) => int(9, 3, false),
-        UnsignedMediumInt(_) => int(9, 3, true),
+        MediumIntUnsigned(_) => int(9, 3, true),
         Int(_) | Integer(_) => int(3, 4, false),
-        UnsignedInt(_) | UnsignedInteger(_) => int(3, 4, true),
+        IntUnsigned(_) | IntegerUnsigned(_) => int(3, 4, true),
         BigInt(_) => int(8, 8, false),
-        UnsignedBigInt(_) => int(8, 8, true),
-        Float(None | Some(0..=24)) => Some((4, Format::Float(4), false)),
-        Double | DoublePrecision | Float(Some(25..=53)) => Some((5, Format::Float(8), false)),
+        BigIntUnsigned(_) => int(8, 8, true),
+        Float(
+            sqlparser::ast::ExactNumberInfo::None
+            | sqlparser::ast::ExactNumberInfo::Precision(0..=24),
+        ) => Some((4, Format::Float(4), false)),
+        Double(_)
+        | DoublePrecision
+        | Float(sqlparser::ast::ExactNumberInfo::Precision(25..=53)) => {
+            Some((5, Format::Float(8), false))
+        }
         Decimal(spec) => {
             let (p, s) = precision(spec).ok()?;
             Some((246, Format::Decimal(p as u8, s as u8), false))
@@ -71,7 +78,9 @@ fn format(column: &Column) -> Option<(u8, Format<'_>, bool)> {
             let max = u16::try_from(length.checked_mul(char_width()?)?).ok()?;
             Some((15, Format::String(max as usize), false))
         }
-        Varbinary(Some(length)) if length <= 65535 => {
+        Varbinary(Some(sqlparser::ast::BinaryLength::IntegerLength { length }))
+            if length <= 65535 =>
+        {
             Some((15, Format::String(length as usize), false))
         }
         Char(Some(CharacterLength::IntegerLength { length, .. })) if length <= 255 => {

@@ -15,7 +15,11 @@ pub(crate) fn unwrap(mut e: &Expr) -> &Expr {
 // Positions count expanded SELECT items, never the auxiliary outputs added
 // for HAVING and ORDER BY. A decimal literal is a constant, not a position.
 pub(crate) fn ordinal(e: &Expr, width: usize, clause: &str) -> Result<Option<usize>> {
-    let Expr::Value(Literal::Number(n, _)) = unwrap(e) else {
+    let Expr::Value(ValueWithSpan {
+        value: Literal::Number(n, _),
+        ..
+    }) = unwrap(e)
+    else {
         return Ok(None);
     };
     if !n.bytes().all(|b| b.is_ascii_digit()) {

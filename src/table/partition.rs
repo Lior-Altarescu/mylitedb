@@ -155,11 +155,11 @@ impl KeyType {
     fn parse(kind: &DataType) -> Result<Self> {
         use DataType::*;
         Ok(match kind {
-            Int(_) | Integer(_) | UnsignedInt(_) | UnsignedInteger(_) => Self::Integer(4),
-            BigInt(_) | UnsignedBigInt(_) => Self::Integer(8),
-            MediumInt(_) | UnsignedMediumInt(_) => Self::Integer(3),
-            SmallInt(_) | UnsignedSmallInt(_) => Self::Integer(2),
-            TinyInt(_) | UnsignedTinyInt(_) | Bool | Boolean => Self::Integer(1),
+            Int(_) | Integer(_) | IntUnsigned(_) | IntegerUnsigned(_) => Self::Integer(4),
+            BigInt(_) | BigIntUnsigned(_) => Self::Integer(8),
+            MediumInt(_) | MediumIntUnsigned(_) => Self::Integer(3),
+            SmallInt(_) | SmallIntUnsigned(_) => Self::Integer(2),
+            TinyInt(_) | TinyIntUnsigned(_) | Bool | Boolean => Self::Integer(1),
             Char(_) | Varchar(_) => Self::String,
             _ => return Err("unsupported KEY partition type".into()),
         })

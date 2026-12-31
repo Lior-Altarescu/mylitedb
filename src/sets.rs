@@ -39,9 +39,9 @@ impl Database {
             return Ok(false);
         };
         let name = &alias.name.value;
-        if !step.from.iter().any(|t|matches!(&t.relation,TableFactor::Table{name:n,..} if n.0.len()==1&&n.0[0].value==*name)){return Ok(false)}
+        if !step.from.iter().any(|t|matches!(&t.relation,TableFactor::Table{name:n,..} if n.0.len()==1&&n.0[0].as_ident().expect("MySQL identifier").value==*name)){return Ok(false)}
         require(
-            q.limit.is_none() && q.order_by.is_none() && q.offset.is_none(),
+            q.limit_clause.is_none() && q.order_by.is_none(),
             "recursive UNION modifiers unsupported",
         )?;
         let mut branch = q.clone();
@@ -104,6 +104,7 @@ impl Database {
                     .chain(from.joins.iter_mut().map(|j| &mut j.relation))
                 {
                     if let TableFactor::Derived {
+                        sample: None,
                         lateral: false,
                         subquery,
                         alias: Some(alias),
@@ -111,7 +112,10 @@ impl Database {
                     {
                         db.materialize(alias, subquery, args)?;
                         *f = TableFactor::Table {
-                            name: ObjectName(vec![alias.name.clone()]),
+                            sample: None,
+                            index_directives: vec![],
+                            inheritance: None,
+                            name: ObjectName::from(vec![alias.name.clone()]),
                             alias: None,
                             args: None,
                             with_hints: vec![],
@@ -155,8 +159,8 @@ impl Database {
             return Err("expected set operation".into());
         };
         let mut part = q.clone();
-        part.limit = None;
-        part.offset = None;
+        part.limit_clause = None;
+
         part.order_by = None;
         plain(&part)?;
         let mut branch = |body: &SetExpr, labels: &[(usize, String)]| {
@@ -211,14 +215,14 @@ impl Database {
         }
         let scope = names.iter().map(|n| (String::new(), n.clone())).collect();
         if let Some(order) = &q.order_by {
-            for e in order.exprs.iter().rev() {
+            for e in order.expressions().iter().rev() {
                 let i =
                     match super::query::positions::ordinal(&e.expr, names.len(), "order clause")? {
                         Some(i) => i,
                         None => col(&scope, &e.expr)?,
                     };
                 rows.sort_by(|a, b| {
-                    if e.asc == Some(false) {
+                    if e.options.sort == Some(OrderBySort::Desc) {
                         b[i].cmp(&a[i])
                     } else {
                         a[i].cmp(&b[i])
@@ -284,9 +288,10 @@ impl Database {
             Expr::Exists { subquery, negated } => Ok(Term::Const(Cell::Num(
                 (self.select_rows(subquery, args, true)?.1.is_empty() == *negated) as i64,
             ))),
-            Expr::InSubquery {
+            Expr::In {
+                global: false,
                 expr,
-                subquery,
+                target: InTarget::Subquery(subquery),
                 negated,
             } => {
                 let lhs = self.subterm(expr, s, args)?;
@@ -353,8 +358,14 @@ impl Bound {
                 }
                 require(!matches!(e.as_ref(),Expr::Interval(_)),"3596 HY000 Window '<unnamed window>': INTERVAL can only be used with RANGE frames.")?;
                 let n = match e.as_ref() {
-                    Expr::Value(Literal::Number(n, _)) => n.parse().map_err(|_| INVALID_BOUND)?,
-                    Expr::Value(Literal::Placeholder(p)) if p == "?" => {
+                    Expr::Value(ValueWithSpan {
+                        value: Literal::Number(n, _),
+                        ..
+                    }) => n.parse().map_err(|_| INVALID_BOUND)?,
+                    Expr::Value(ValueWithSpan {
+                        value: Literal::Placeholder(p),
+                        ..
+                    }) if p == "?" => {
                         let value = args.next().ok_or("missing parameter")?;
                         let n = match value {
                             Value::String(s) => s.parse::<u64>().map_err(|_| INVALID_BOUND)?,
@@ -537,7 +548,7 @@ impl Window {
                 .map(|e| {
                     Ok((
                         WindowKey::bind(&e.expr, scope, args)?,
-                        e.asc.unwrap_or(true),
+                        e.options.sort != Some(OrderBySort::Desc),
                     ))
                 })
                 .collect::<Result<_>>()?,
@@ -721,7 +732,7 @@ fn capture(e: &mut Expr, outer: &Scope, inner: &[String], bindings: &mut Vec<usi
                 && outer.iter().any(|(owner, _)| owner == &parts[0].value) =>
         {
             bindings.push(col(outer, e)?);
-            *e = Expr::Value(Literal::Placeholder("?".into()));
+            *e = Expr::Value(Literal::Placeholder("?".into()).into());
         }
         Expr::BinaryOp { left, right, .. } => {
             capture(left, outer, inner, bindings)?;
@@ -742,7 +753,10 @@ fn correlated(db: &Database, e: &Expr, s: &Scope) -> Result<Option<Term>> {
     let q = match &mut expr {
         Expr::Subquery(q)
         | Expr::Exists { subquery: q, .. }
-        | Expr::InSubquery { subquery: q, .. } => q,
+        | Expr::In {
+            target: InTarget::Subquery(q),
+            ..
+        } => q,
         _ => return Ok(None),
     };
     let SetExpr::Select(select) = &mut *q.body else {

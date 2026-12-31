@@ -2,10 +2,9 @@ use super::{require, CharacterLength, DataType, Result, Table};
 use DataType::*;
 impl Table {
     pub(super) fn engine(&self) -> std::string::String {
-        self.ddl()
-            .engine
-            .as_ref()
-            .map_or("INNODB".into(), |e| e.name.to_ascii_uppercase())
+        crate::ddl_option(self.ddl(), "ENGINE")
+            .unwrap_or_else(|| "INNODB".into())
+            .to_ascii_uppercase()
     }
     // There are no physical data files. Use declared row widths for a
     // stable estimate and account for each InnoDB partition's root page.
@@ -64,9 +63,7 @@ impl Table {
     }
 
     fn charset_bytes(&self) -> u64 {
-        match self
-            .ddl()
-            .default_charset
+        match crate::ddl_option(self.ddl(), "DEFAULT CHARSET")
             .as_deref()
             .unwrap_or("")
             .to_ascii_lowercase()
@@ -84,8 +81,9 @@ impl Table {
                 .checked_mul(self.charset_bytes())
                 .ok_or("column too large")?,
             Char(None) => self.charset_bytes(),
-            Binary(Some(n)) | Varbinary(Some(n)) => *n,
-            BigInt(_) | UnsignedBigInt(_) | Float(_) | Datetime(_) => 8,
+            Binary(Some(n))
+            | Varbinary(Some(sqlparser::ast::BinaryLength::IntegerLength { length: n })) => *n,
+            BigInt(_) | BigIntUnsigned(_) | Float(_) | Datetime(_) => 8,
             TinyInt(_) | Bool | Boolean => 1,
             Enum(values, _) => {
                 if values.len() > 255 {

@@ -45,7 +45,7 @@ impl Executable {
                     stmt,
                     Statement::Insert(_)
                         | Statement::Delete(_)
-                        | Statement::Update { .. }
+                        | Statement::Update(_)
                         | Statement::Call(_)
                         | Statement::Query(_)
                 )

@@ -26,27 +26,29 @@ fn position(name: &str, e: &Expr, args: &mut Args) -> Result<Option<usize>> {
         )
     };
     let n = match e {
-        Expr::Value(Literal::Number(s, _)) if s.bytes().all(|b| b.is_ascii_digit()) => {
-            s.parse::<u64>().map_err(|_| bad())?
-        }
-        Expr::Value(Literal::Placeholder(p)) if p == "?" => {
-            match args.next().ok_or("missing parameter")? {
-                Value::Null if name == "NTH_VALUE" => return Ok(None),
-                Value::String(s) => s.parse::<u64>().map_err(|_| bad())?,
-                Value::Number(n) if n.is_f64() => {
-                    let x = n.as_f64().ok_or_else(bad)?;
-                    require(
-                        x.fract() == 0.,
-                        "1210 HY000 Incorrect arguments to mysqld_stmt_execute",
-                    )?;
-                    if x < 0. || x >= u64::MAX as f64 {
-                        return Err(bad());
-                    }
-                    x as u64
+        Expr::Value(ValueWithSpan {
+            value: Literal::Number(s, _),
+            ..
+        }) if s.bytes().all(|b| b.is_ascii_digit()) => s.parse::<u64>().map_err(|_| bad())?,
+        Expr::Value(ValueWithSpan {
+            value: Literal::Placeholder(p),
+            ..
+        }) if p == "?" => match args.next().ok_or("missing parameter")? {
+            Value::Null if name == "NTH_VALUE" => return Ok(None),
+            Value::String(s) => s.parse::<u64>().map_err(|_| bad())?,
+            Value::Number(n) if n.is_f64() => {
+                let x = n.as_f64().ok_or_else(bad)?;
+                require(
+                    x.fract() == 0.,
+                    "1210 HY000 Incorrect arguments to mysqld_stmt_execute",
+                )?;
+                if x < 0. || x >= u64::MAX as f64 {
+                    return Err(bad());
                 }
-                n => n.as_u64().ok_or_else(bad)?,
+                x as u64
             }
-        }
+            n => n.as_u64().ok_or_else(bad)?,
+        },
         _ if name == "NTH_VALUE" => return Err(bad()),
         Expr::Identifier(id) => {
             return Err(format!("1327 42000 Undeclared variable: {}", id.value))

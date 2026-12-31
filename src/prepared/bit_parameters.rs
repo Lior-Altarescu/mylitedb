@@ -31,15 +31,24 @@ pub(super) fn find(command: &Command) -> Vec<Marker> {
         while let Expr::Nested(inner) = expr {
             expr = inner;
         }
-        if matches!(expr, Expr::Value(Literal::Placeholder(_))) {
+        if matches!(
+            expr,
+            Expr::Value(ValueWithSpan {
+                value: Literal::Placeholder(_),
+                ..
+            })
+        ) {
             operands.insert(std::ptr::from_ref(expr));
         }
     };
     let _ = visit_expressions(q.as_ref(), |expr| {
         match expr {
-            Expr::Value(Literal::Placeholder(_)) => params.push(std::ptr::from_ref(expr)),
+            Expr::Value(ValueWithSpan {
+                value: Literal::Placeholder(_),
+                ..
+            }) => params.push(std::ptr::from_ref(expr)),
             Expr::UnaryOp {
-                op: UnaryOperator::PGBitwiseNot,
+                op: UnaryOperator::BitwiseNot,
                 expr,
             } => operand(expr),
             Expr::BinaryOp {

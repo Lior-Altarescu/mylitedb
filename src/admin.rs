@@ -461,7 +461,7 @@ impl Server {
     pub(super) fn definer_note(&self, command: &program::Command) -> Option<String> {
         use program::{Command, Definition};
         let account = match command {
-            Command::Sql(Statement::CreateView { .. }, opts) => opts.view_definer.as_ref(),
+            Command::Sql(Statement::CreateView(_), opts) => opts.view_definer.as_ref(),
             Command::Program(definition, ..) => match definition {
                 Definition::Define(_, p) => p.security.definer.as_ref(),
                 Definition::Function(_, _, _, security) => security.definer.as_ref(),
@@ -518,7 +518,7 @@ impl Server {
         if let Some(stmt) = body {
             let action = match stmt {
                 Statement::Insert(_) => "INSERT",
-                Statement::Update { .. } => "UPDATE",
+                Statement::Update(_) => "UPDATE",
                 Statement::Delete(_) => "DELETE",
                 _ => return Err(DENIED.into()),
             };
@@ -526,11 +526,17 @@ impl Server {
             let access = visit_relations(stmt, |name| {
                 targets += 1;
                 let schema = if name.0.len() == 2 {
-                    &name.0[0].value
+                    &name.0[0].as_ident().expect("MySQL identifier").value
                 } else {
                     db
                 };
-                let target = &name.0.last().unwrap().value;
+                let target = &name
+                    .0
+                    .last()
+                    .unwrap()
+                    .as_ident()
+                    .expect("MySQL identifier")
+                    .value;
                 if name.0.len() > 2 || !self.permits(action, schema, target) {
                     return ControlFlow::Break(denied);
                 }
@@ -848,7 +854,7 @@ impl Database {
         require(!tables.is_empty(), INVALID)?;
         let mut locked = BTreeMap::new();
         for table in tables {
-            let name = self.table_key(&ObjectName(vec![table.table.clone()]))?;
+            let name = self.table_key(&ObjectName::from(vec![table.table.clone()]))?;
             let (db, table_name) = schema::parts(&name);
             require(
                 self.tables.contains_key(&name),
@@ -1030,9 +1036,9 @@ impl Database {
         let admin = s.privileged();
         let stmt = match c {
             program::Command::Sql(
-                Statement::CreateView {
+                Statement::CreateView(sqlparser::ast::CreateView {
                     name, or_replace, ..
-                },
+                }),
                 opts,
             ) => {
                 self.check_write()?;
@@ -1103,7 +1109,8 @@ impl Database {
             Call(f) => {
                 let mut name = f.name.clone();
                 let local = table_name(&name)?.value.to_ascii_lowercase();
-                name.0.last_mut().unwrap().value = local;
+                *name.0.last_mut().unwrap() =
+                    sqlparser::ast::ObjectNamePart::Identifier(Ident::new(local));
                 return s.require_execute("PROCEDURE", &schema::parent(self.schema(), &name)?);
             }
             Explain { statement, .. } if matches!(**statement, Query(_)) => {
@@ -1112,9 +1119,9 @@ impl Database {
             Query(_) => "SELECT",
             Insert(i) => {
                 if (i.replace_into || i.on.is_some())
-                    && !self.temporary.contains(&self.table_key(&i.table_name)?)
+                    && !self.temporary.contains(&self.table_key(target_name(&i)?)?)
                 {
-                    let key = self.table_key(&i.table_name)?;
+                    let key = self.table_key(target_name(&i)?)?;
                     let (db, name) = schema::parts(&key);
                     require(
                         (!i.replace_into || s.permits("DELETE", db, name))
@@ -1124,7 +1131,7 @@ impl Database {
                 }
                 "INSERT"
             }
-            Update { .. } => "UPDATE",
+            Update(_) => "UPDATE",
             Delete(_) => "DELETE",
             CreateTable(t) if t.temporary => {
                 if admin {
@@ -1137,7 +1144,7 @@ impl Database {
                     "1044 42000 Access denied for database",
                 )?;
                 if let Some(source) = &t.like {
-                    let key = self.table_key(source)?;
+                    let key = self.table_key(like_name(source))?;
                     let (db, name) = schema::parts(&key);
                     require(
                         self.temporary.contains(&key) || s.permits("SELECT", db, name),
@@ -1150,7 +1157,7 @@ impl Database {
                 );
             }
             CreateTable(_) => "CREATE",
-            AlterTable { .. } => "ALTER",
+            AlterTable(_) => "ALTER",
             Drop {
                 object_type: ObjectType::View,
                 names,
@@ -1178,21 +1185,21 @@ impl Database {
             {
                 return Ok(());
             }
-            Drop { .. } | Truncate { .. } => "DROP",
+            Drop { .. } | Truncate(_) => "DROP",
             StartTransaction { .. }
             | Commit { .. }
             | Rollback { .. }
             | Savepoint { .. }
             | ReleaseSavepoint { .. }
-            | SetTransaction { .. }
-            | SetVariable { .. }
-            | SetNames { .. }
-            | SetNamesDefault {}
+            | Set(sqlparser::ast::Set::SetTransaction { .. })
+            | Set(sqlparser::ast::Set::SingleAssignment { .. })
+            | Set(sqlparser::ast::Set::SetNames { .. })
+            | Set(sqlparser::ast::Set::SetNamesDefault {})
             | ShowDatabases { .. }
             | ShowVariables { .. }
             | LockTables { .. }
             | UnlockTables
-            | Analyze { .. } => return Ok(()),
+            | Analyze(_) => return Ok(()),
             Use(_) => {
                 if !admin {
                     return self.check_schema(stmt.to_string()[4..].trim_matches('`'));
@@ -1239,7 +1246,7 @@ impl Database {
         let mut count = 0;
         let check = visit_relations(stmt, |n| {
             count += 1;
-            if matches!(stmt, Query(_) | Insert(_) | Update { .. } | Delete(_))
+            if matches!(stmt, Query(_) | Insert(_) | Update(_) | Delete(_))
                 && self
                     .table_key(n)
                     .is_ok_and(|key| self.temporary.contains(&key))
@@ -1247,11 +1254,16 @@ impl Database {
                 return ControlFlow::Continue(());
             }
             let d = if n.0.len() == 2 {
-                &n.0[0].value
+                &n.0[0].as_ident().expect("MySQL identifier").value
             } else {
                 self.schema()
             };
-            let t = &n.0.last().unwrap().value;
+            let t =
+                &n.0.last()
+                    .unwrap()
+                    .as_ident()
+                    .expect("MySQL identifier")
+                    .value;
             let own_metadata = action == "SELECT"
                 && d.eq_ignore_ascii_case("information_schema")
                 && matches!(

@@ -28,8 +28,11 @@ pub(super) fn scalar(e: &Expr, scope: &Scope, db: &Database, args: &mut Args) ->
             part,
             Expr::Subquery(_)
                 | Expr::Exists { .. }
-                | Expr::InSubquery { .. }
-                | Expr::Value(Literal::Placeholder(_))
+                | Expr::In { global: false, .. }
+                | Expr::Value(ValueWithSpan {
+                    value: Literal::Placeholder(_),
+                    ..
+                })
         ) {
             return ControlFlow::Break(());
         }
@@ -150,7 +153,13 @@ pub(super) fn check_filter(expr: &Expr, outputs: &[(String, Output)]) -> Result<
 
 pub(super) fn parameterized(e: &Expr) -> bool {
     visit_expressions(e, |part| {
-        if matches!(part, Expr::Value(Literal::Placeholder(_))) {
+        if matches!(
+            part,
+            Expr::Value(ValueWithSpan {
+                value: Literal::Placeholder(_),
+                ..
+            })
+        ) {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())

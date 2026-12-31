@@ -6,14 +6,15 @@ pub(super) fn checks(c: &CreateTable) -> impl Iterator<Item = (&Ident, &Expr)> {
         .iter()
         .flat_map(|col| &col.options)
         .filter_map(|o| match (&o.name, &o.option) {
-            (Some(name), ColumnOption::Check(expr)) => Some((name, expr)),
+            (Some(name), ColumnOption::Check(check)) => Some((name, check.expr.as_ref())),
             _ => None,
         })
         .chain(c.constraints.iter().filter_map(|k| match k {
-            TableConstraint::Check {
+            TableConstraint::Check(CheckConstraint {
                 name: Some(name),
                 expr,
-            } => Some((name, expr.as_ref())),
+                ..
+            }) => Some((name, expr.as_ref())),
             _ => None,
         }))
 }
@@ -29,7 +30,7 @@ fn names(c: &mut CreateTable) -> impl Iterator<Item = &mut Option<Ident>> {
         .iter_mut()
         .flat_map(inline)
         .chain(c.constraints.iter_mut().filter_map(|k| match k {
-            TableConstraint::Check { name, .. } => Some(name),
+            TableConstraint::Check(CheckConstraint { name, .. }) => Some(name),
             _ => None,
         }))
 }
@@ -47,7 +48,7 @@ pub(super) fn prepare(c: &mut CreateTable, opts: &mut syntax::Options) -> Result
     // original order so names and enforcement follow the SQL declaration.
     let mut columns = c.columns.iter_mut().flat_map(inline);
     let mut table = c.constraints.iter_mut().filter_map(|k| match k {
-        TableConstraint::Check { name, .. } => Some(name),
+        TableConstraint::Check(CheckConstraint { name, .. }) => Some(name),
         _ => None,
     });
     let mut assign = |slot: &mut Option<Ident>, enabled: bool| -> Result<()> {
@@ -88,7 +89,7 @@ pub(super) fn rebase(
     if !like {
         let old_prefix = format!("{old}_ibfk_");
         for key in &mut c.constraints {
-            if let TableConstraint::ForeignKey { name: Some(n), .. } = key {
+            if let TableConstraint::ForeignKey(ForeignKeyConstraint { name: Some(n), .. }) = key {
                 if let Some(suffix) = n.value.strip_prefix(&old_prefix) {
                     if suffix.parse::<u64>().is_ok() {
                         n.value = format!("{prefix}_ibfk_{suffix}");
@@ -134,7 +135,7 @@ impl Database {
             .constraints
             .iter()
             .filter_map(|k| match k {
-                TableConstraint::ForeignKey { name: Some(n), .. } => {
+                TableConstraint::ForeignKey(ForeignKeyConstraint { name: Some(n), .. }) => {
                     Some(n.value.to_ascii_lowercase())
                 }
                 _ => None,
@@ -145,7 +146,7 @@ impl Database {
         }
         for (other, table) in self.permanent() {
             if other != key && schema::parts(other).0 == schema::parts(key).0 {
-                require(!table.ddl().constraints.iter().any(|k|matches!(k,TableConstraint::ForeignKey{name:Some(n),..} if fk_names.contains(&n.value.to_ascii_lowercase()))),"1826 HY000 Duplicate foreign key constraint name")?;
+                require(!table.ddl().constraints.iter().any(|k|matches!(k,TableConstraint::ForeignKey(ForeignKeyConstraint{name:Some(n),..}) if fk_names.contains(&n.value.to_ascii_lowercase()))),"1826 HY000 Duplicate foreign key constraint name")?;
                 require(
                     !checks(table.ddl())
                         .any(|(n, _)| names.contains(&n.value.to_ascii_lowercase())),
@@ -172,7 +173,7 @@ impl Table {
             .constraints
             .iter()
             .filter_map(|k| match k {
-                TableConstraint::ForeignKey { name: Some(n), .. } => {
+                TableConstraint::ForeignKey(ForeignKeyConstraint { name: Some(n), .. }) => {
                     Some(n.value.to_ascii_lowercase())
                 }
                 _ => None,
@@ -212,7 +213,9 @@ impl Table {
                     drop_foreign.insert(name.clone());
                 }
                 _ if name == "primary" => {
-                    ops.push(AlterTableOperation::DropPrimaryKey);
+                    ops.push(AlterTableOperation::DropPrimaryKey {
+                        drop_behavior: None,
+                    });
                     changes.copy_algorithm = true;
                 }
                 _ => changes.drop_indexes.push(name.clone()),
@@ -223,7 +226,9 @@ impl Table {
         for op in ops.iter() {
             use AlterTableOperation::*;
             let (col_name, drop) = match op {
-                DropColumn { column_name, .. } => (column_name, true),
+                DropColumn { column_names, .. } => {
+                    (column_names.first().ok_or("missing column")?, true)
+                }
                 RenameColumn {
                     old_column_name: old,
                     new_column_name: new,
@@ -289,10 +294,10 @@ impl Table {
             });
         }
         c.constraints.retain(|k| match k {
-            TableConstraint::Check { name: Some(n), .. } => {
+            TableConstraint::Check(CheckConstraint { name: Some(n), .. }) => {
                 !drop_checks.contains(&n.value.to_ascii_lowercase())
             }
-            TableConstraint::ForeignKey { name: Some(n), .. } => {
+            TableConstraint::ForeignKey(ForeignKeyConstraint { name: Some(n), .. }) => {
                 !drop_foreign.contains(&n.value.to_ascii_lowercase())
             }
             _ => true,
@@ -322,16 +327,20 @@ impl Table {
         for op in ops {
             match op {
                 // A dropped name stays reserved until this ALTER completes.
-                AlterTableOperation::AddConstraint(TableConstraint::ForeignKey {
-                    name: Some(name),
+                AlterTableOperation::AddConstraint {
+                    constraint:
+                        TableConstraint::ForeignKey(ForeignKeyConstraint {
+                            name: Some(name), ..
+                        }),
                     ..
-                }) => require(
+                } => require(
                     !drop_foreign.contains(&name.value.to_ascii_lowercase()),
                     "1826 HY000 Duplicate foreign key constraint name",
                 )?,
-                AlterTableOperation::AddConstraint(TableConstraint::Check { name, .. }) => {
-                    add(name)?
-                }
+                AlterTableOperation::AddConstraint {
+                    constraint: TableConstraint::Check(CheckConstraint { name, .. }),
+                    ..
+                } => add(name)?,
                 AlterTableOperation::AddColumn { column_def, .. } => {
                     for slot in inline(column_def) {
                         add(slot)?

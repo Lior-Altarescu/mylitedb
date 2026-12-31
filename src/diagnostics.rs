@@ -42,7 +42,10 @@ impl Database {
     }
     pub(crate) fn set_mode(&mut self, value: &[Expr]) -> Result<()> {
         let mode = match value {
-            [Expr::Value(Literal::SingleQuotedString(s))] => Self::validate_mode(s)?,
+            [Expr::Value(ValueWithSpan {
+                value: Literal::SingleQuotedString(s),
+                ..
+            })] => Self::validate_mode(s)?,
             [Expr::Identifier(i)] if i.value.eq_ignore_ascii_case("default") => None,
             _ => return Err("unsupported sql_mode".into()),
         };

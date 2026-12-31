@@ -36,6 +36,19 @@ Workflow edits, major versions, 0.x minor updates, failed tests, missing checks,
 stale branches and unrecognized metadata need manual review. Ask Dependabot
 to rebase a stale PR. Fix breaking changes separately without bypassing CI.
 
-The core SQL parser uses the 0.53 AST and the wire tokenizer uses 0.64.
+The core SQL parser and wire tokenizer both use sqlparser 0.64. Test future AST migrations against the engine and wire suites together.
 Prisma v8 removed CLI interfaces used by the integration suite.
 Keep these migrations separate from routine updates.
+
+### Parser upgrade checks
+
+Run `cargo test --locked --workspace` for the engine and native server, then
+`sh build.sh && npm test` to check the rebuilt WebAssembly bindings.
+After `cargo build --locked -p mylite-wire`, run
+`MYLITEDB_TEST_BINARY="$PWD/target/debug/mylite-wire" npm run test:server`
+from the repository root with the Node dependencies installed.
+
+Check DDL normalization even for statements the upstream parser accepts.
+Prefix indexes and partition definitions carry extra MyLiteDB metadata.
+The SQL stored in snapshots must survive a parse and render cycle unchanged
+because relay recovery checks it before applying pending rows.

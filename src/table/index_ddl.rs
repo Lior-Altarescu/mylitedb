@@ -3,19 +3,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn name_of(key: &TableConstraint) -> Option<String> {
     let name = match key {
-        TableConstraint::FulltextOrSpatial {
+        TableConstraint::FulltextOrSpatial(FullTextOrSpatialConstraint {
             fulltext: true,
             opt_index_name: name,
             columns,
             ..
+        })
+        | TableConstraint::Index(IndexConstraint { name, columns, .. }) => {
+            name.as_ref().or_else(|| columns.first().and_then(index_id))
         }
-        | TableConstraint::Index { name, columns, .. } => name.as_ref().or(columns.first()),
-        TableConstraint::Unique {
+        TableConstraint::Unique(UniqueConstraint {
             index_name,
             name,
             columns,
             ..
-        } => index_name.as_ref().or(name.as_ref()).or(columns.first()),
+        }) => index_name
+            .as_ref()
+            .or(name.as_ref())
+            .or_else(|| columns.first().and_then(index_id)),
         _ => None,
     };
     name.map(|n| n.value.to_ascii_lowercase())
@@ -201,28 +206,26 @@ impl Table {
             {
                 continue;
             }
-            let Some(i) = col.options.iter().position(|o| {
-                matches!(
-                    o.option,
-                    ColumnOption::Unique {
-                        is_primary: false,
-                        ..
-                    }
-                )
-            }) else {
+            let Some(i) = col
+                .options
+                .iter()
+                .position(|o| matches!(o.option, ColumnOption::Unique(_)))
+            else {
                 continue;
             };
             col.options.remove(i);
-            c.constraints.push(TableConstraint::Unique {
-                name: None,
-                index_name: Some(col.name.clone()),
-                index_type_display: KeyOrIndexDisplay::Key,
-                index_type: None,
-                columns: vec![col.name.clone()],
-                index_options: vec![],
-                characteristics: None,
-                nulls_distinct: NullsDistinctOption::None,
-            });
+            c.constraints
+                .push(TableConstraint::Unique(UniqueConstraint {
+                    include: Default::default(),
+                    name: None,
+                    index_name: Some(col.name.clone()),
+                    index_type_display: KeyOrIndexDisplay::Key,
+                    index_type: None,
+                    columns: vec![col.name.clone().into()],
+                    index_options: vec![],
+                    characteristics: None,
+                    nulls_distinct: NullsDistinctOption::None,
+                }));
         }
         options.expressions.retain_mut(|(label, _)| {
             let key = label.to_ascii_lowercase();
@@ -240,15 +243,15 @@ impl Table {
             }
             if let Some(new) = renames.remove(&name) {
                 match key {
-                    TableConstraint::FulltextOrSpatial {
+                    TableConstraint::FulltextOrSpatial(FullTextOrSpatialConstraint {
                         fulltext: true,
                         opt_index_name: name,
                         ..
-                    }
-                    | TableConstraint::Index { name, .. }
-                    | TableConstraint::Unique {
+                    })
+                    | TableConstraint::Index(IndexConstraint { name, .. })
+                    | TableConstraint::Unique(UniqueConstraint {
                         index_name: name, ..
-                    } => *name = Some(new),
+                    }) => *name = Some(new),
                     _ => unreachable!(),
                 }
             }

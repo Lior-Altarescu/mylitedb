@@ -10,7 +10,6 @@ pub(super) struct Plan {
     cmd: Command,
     setting: Option<Box<gtid_setting::Setting>>,
     count: u32,
-    swap: bool,
     bit_markers: Vec<bit_parameters::Marker>,
 }
 #[derive(Clone, Default)]
@@ -30,7 +29,7 @@ pub(super) fn user_name(e: &Expr) -> Option<String> {
 }
 impl Cache {
     pub(super) fn user_value(&self, name: &str) -> Result<Cell> {
-        let parameter = Expr::Value(Literal::Placeholder("?".into()));
+        let parameter = Expr::Value(Literal::Placeholder("?".into()).into());
         Term::bind(
             &parameter,
             &vec![],
@@ -230,11 +229,8 @@ impl Database {
             return Ok(result);
         }
         let cmd = plan.cmd.clone();
-        if plan.swap || !plan.bit_markers.is_empty() {
+        if !plan.bit_markers.is_empty() {
             let mut a = args.to_vec();
-            if plan.swap {
-                a.swap(args.len() - 1, args.len() - 2);
-            }
             let plan = self.cache.plans.get_mut(&id).ok_or(UNKNOWN)?;
             let (converted, mut warnings) = diagnostics::collect_expression_warnings(|| {
                 bit_parameters::convert(&mut plan.bit_markers, &mut a)
@@ -287,7 +283,6 @@ impl Database {
             .filter(|t| matches!(t,Token::Placeholder(p)if p=="?"))
             .count();
         require(count <= 65535, "1390 HY000 too many placeholders")?;
-        let swap = count >= 2 && syntax::comma_bounds(sql)?;
         let id = self
             .cache
             .next
@@ -305,7 +300,6 @@ impl Database {
                 cmd,
                 setting,
                 count: count as u32,
-                swap,
             },
         );
         Ok(id)

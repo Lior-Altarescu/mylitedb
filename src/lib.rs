@@ -1,3 +1,5 @@
+mod ast_ext;
+use ast_ext::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use table::{changes::RowChanges, wire::LocalLoad};
 mod admin;
@@ -169,23 +171,23 @@ fn require(ok: bool, msg: &str) -> Result<()> {
 }
 fn single(n: &ObjectName) -> Result<&Ident> {
     require(n.0.len() == 1, "expected unqualified name")?;
-    Ok(&n.0[0])
+    n.0[0]
+        .as_ident()
+        .ok_or_else(|| "expected identifier".into())
 }
 fn plain(q: &Query) -> Result<()> {
     require(
         q.with.is_none()
-            && (matches!(&*q.body, SetExpr::Select(_))
-                || (q.limit.is_none() && q.offset.is_none()))
+            && (matches!(&*q.body, SetExpr::Select(_)) || (q.limit_clause.is_none()))
             && q.fetch.is_none()
             && q.locks.is_empty()
-            && q.limit_by.is_empty()
             && q.for_clause.is_none(),
         "unsupported query clause",
     )
 }
 fn table_name(n: &ObjectName) -> Result<&Ident> {
     match n.0.as_slice() {
-        [_, name] => Ok(name),
+        [_, name] => name.as_ident().ok_or_else(|| "expected identifier".into()),
         _ => single(n),
     }
 }
@@ -273,16 +275,6 @@ impl Database {
     }
     fn query(&mut self, sql: &str, args: &[Value], arrays: bool) -> Result<Value> {
         let stmt = self.single_command(sql)?;
-        // sqlparser normalizes LIMIT offset,count to LIMIT count OFFSET offset.
-        // Keep the two positional bindings in the order written by the caller.
-        if args.len() >= 2
-            && sql.to_ascii_uppercase().contains("LIMIT")
-            && syntax::comma_bounds(sql)?
-        {
-            let mut bound = args.to_vec();
-            bound.swap(args.len() - 2, args.len() - 1);
-            return self.command(stmt, &bound, arrays);
-        }
         self.command(stmt, args, arrays)
     }
     pub fn exec(&mut self, sql: &str, arrays: bool) -> Result<Vec<Value>> {
@@ -304,7 +296,7 @@ impl Database {
         // Routine and trigger bodies also enter here without session dispatch.
         if matches!(
             stmt,
-            Statement::Insert(_) | Statement::Update { .. } | Statement::Delete(_)
+            Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
         ) && !self.private_rows_only(&stmt)
             || matches!(&stmt, Statement::CreateTable(t) if t.temporary)
             || matches!(
@@ -322,10 +314,10 @@ impl Database {
             || matches!(
                 &stmt,
                 Statement::CreateDatabase { .. }
-                    | Statement::Truncate { .. }
-                    | Statement::CreateView { .. }
+                    | Statement::Truncate(_)
+                    | Statement::CreateView(_)
                     | Statement::CreateIndex(_)
-                    | Statement::AlterTable { .. }
+                    | Statement::AlterTable(_)
                     | Statement::Drop {
                         temporary: false,
                         ..
@@ -363,8 +355,8 @@ impl Database {
                 | Statement::ShowCreate { .. }
                 | Statement::Insert(_)
                 | Statement::Delete(_)
-                | Statement::Update { .. }
-                | Statement::AlterTable { .. }
+                | Statement::Update(_)
+                | Statement::AlterTable(_)
         );
         options.relaxed = self.relaxed;
         let result = draft.apply(stmt, &mut params, arrays, options, self)?;
@@ -451,10 +443,14 @@ impl Database {
             return Err("system catalog tables unsupported".into());
         }
         match stmt {
-            Statement::SetNames {
-                charset_name,
+            Statement::Set(sqlparser::ast::Set::SetNames {
+                charset_name:
+                    Ident {
+                        value: charset_name,
+                        ..
+                    },
                 collation_name,
-            } => {
+            }) => {
                 if !charset_name.eq_ignore_ascii_case("utf8mb4") {
                     if !charset_name.eq_ignore_ascii_case("utf8")
                         && !include_str!("table/catalog/character_sets.tsv")
@@ -483,7 +479,7 @@ impl Database {
                 self.raw_results = false;
                 Ok(json!({"affectedRows":0}))
             }
-            Statement::SetNamesDefault {} => {
+            Statement::Set(sqlparser::ast::Set::SetNamesDefault {}) => {
                 self.raw_results = false;
                 self.connection_collation = None;
                 Ok(json!({"affectedRows":0}))
@@ -495,10 +491,13 @@ impl Database {
                 self.locked_tables.clear();
                 Ok(json!({"affectedRows":0}))
             }
-            Statement::Analyze { table_name, .. } => self.analyze_table(&table_name, arrays),
+            Statement::Analyze(sqlparser::ast::Analyze {
+                table_name: Some(table_name),
+                ..
+            }) => self.analyze_table(&table_name, arrays),
             Statement::ShowVariable { variable } => {
                 let target = syntax::index_target(&variable).ok_or("unsupported SHOW")?;
-                let target = ObjectName(target.to_vec());
+                let target = ObjectName::from(target.to_vec());
                 let name = table_name(&target)?;
                 let key = self.table_key(&target)?;
                 let expressions = self.index_expression_access(&key)?;
@@ -513,7 +512,12 @@ impl Database {
             Statement::Explain {
                 analyze: false,
                 verbose: false,
-                format: format @ (None | Some(AnalyzeFormat::JSON)),
+                format:
+                    format @ (None
+                    | Some(
+                        AnalyzeFormatKind::Keyword(AnalyzeFormat::JSON)
+                        | AnalyzeFormatKind::Assignment(AnalyzeFormat::JSON),
+                    )),
                 statement,
                 ..
             } => {
@@ -540,11 +544,11 @@ impl Database {
                 filter: Some(ShowStatementFilter::Like(key)),
                 ..
             } if !key.contains('%') => Ok(self.show_variable(&key, arrays)),
-            Statement::SetVariable {
-                variables: OneOrManyWithParens::One(n),
-                value,
+            Statement::Set(sqlparser::ast::Set::SingleAssignment {
+                variable: n,
+                values: value,
                 ..
-            } if matches!(
+            }) if matches!(
                 n.to_string().to_ascii_lowercase().as_str(),
                 "character_set_results"
                     | "@@character_set_results"
@@ -572,24 +576,22 @@ impl Database {
                 };
                 Ok(json!({"affectedRows":0}))
             }
-            Statement::SetVariable {
-                variables: OneOrManyWithParens::One(n),
-                ..
-            } if matches!(
-                n.to_string().to_ascii_lowercase().as_str(),
-                "system_time_zone"
-                    | "@@system_time_zone"
-                    | "@@session.system_time_zone"
-                    | "@@local.system_time_zone"
-            ) =>
+            Statement::Set(sqlparser::ast::Set::SingleAssignment { variable: n, .. })
+                if matches!(
+                    n.to_string().to_ascii_lowercase().as_str(),
+                    "system_time_zone"
+                        | "@@system_time_zone"
+                        | "@@session.system_time_zone"
+                        | "@@local.system_time_zone"
+                ) =>
             {
                 return Err("1238 HY000 Variable 'system_time_zone' is a read only variable".into())
             }
-            Statement::SetVariable {
-                variables: OneOrManyWithParens::One(n),
-                value,
+            Statement::Set(sqlparser::ast::Set::SingleAssignment {
+                variable: n,
+                values: value,
                 ..
-            } if matches!(
+            }) if matches!(
                 n.to_string().to_ascii_lowercase().as_str(),
                 "time_zone" | "@@time_zone" | "@@session.time_zone" | "@@local.time_zone"
             ) =>
@@ -601,11 +603,11 @@ impl Database {
                 self.zone = (zone != "SYSTEM").then_some(zone);
                 Ok(json!({"affectedRows":0}))
             }
-            Statement::SetVariable {
-                variables: OneOrManyWithParens::One(n),
-                value,
+            Statement::Set(sqlparser::ast::Set::SingleAssignment {
+                variable: n,
+                values: value,
                 ..
-            } if matches!(
+            }) if matches!(
                 n.to_string().to_ascii_lowercase().as_str(),
                 "transaction_isolation"
                     | "@@transaction_isolation"
@@ -641,11 +643,11 @@ impl Database {
                 }
                 Ok(json!({"affectedRows":0}))
             }
-            Statement::SetVariable {
-                variables: OneOrManyWithParens::One(n),
-                value,
+            Statement::Set(sqlparser::ast::Set::SingleAssignment {
+                variable: n,
+                values: value,
                 ..
-            } if n.to_string().eq_ignore_ascii_case("sql_mode") => {
+            }) if n.to_string().eq_ignore_ascii_case("sql_mode") => {
                 self.set_mode(&value)?;
                 Ok(json!({"affectedRows":0}))
             }
@@ -807,7 +809,7 @@ impl Database {
                 }
                 Ok(self.report(&names, rows, arrays))
             }
-            Statement::CreateView {
+            Statement::CreateView(sqlparser::ast::CreateView {
                 name,
                 query,
                 or_replace,
@@ -815,7 +817,7 @@ impl Database {
                 temporary: false,
                 columns,
                 ..
-            } => {
+            }) => {
                 let n = self.table_key(&name)?;
                 require(columns.is_empty(), "explicit view columns unsupported")?;
                 require(
@@ -879,11 +881,11 @@ impl Database {
                 }
                 Ok(json!({"affectedRows":0}))
             }
-            Statement::Truncate {
+            Statement::Truncate(sqlparser::ast::Truncate {
                 table_names,
                 partitions: None,
                 ..
-            } => {
+            }) => {
                 require(table_names.len() == 1, "expected single truncate target")?;
                 let name = &table_names[0].name;
                 let n = self.table_key(name)?;
@@ -895,15 +897,21 @@ impl Database {
             }
             Statement::CreateTable(mut c) => {
                 let schema_name = if c.name.0.len() == 2 {
-                    c.name.0[0].value.as_str()
+                    c.name.0[0]
+                        .as_ident()
+                        .expect("MySQL identifier")
+                        .value
+                        .as_str()
                 } else {
                     self.schema()
                 };
                 // An explicit table charset has its own default collation.
-                if c.default_charset.is_none() && c.collation.is_none() {
+                if ddl_option(&c, "DEFAULT CHARSET").is_none()
+                    && ddl_option(&c, "COLLATE").is_none()
+                {
                     if let Some((charset, collate)) = self.schema_defaults.get(schema_name) {
-                        c.default_charset = Some(charset.clone());
-                        c.collation = Some(collate.clone());
+                        set_option(&mut c, "DEFAULT CHARSET", Some(charset.clone()));
+                        set_option(&mut c, "COLLATE", Some(collate.clone()));
                     }
                 }
                 // MySQL 8.4 parses inline REFERENCES without installing a constraint.
@@ -925,17 +933,15 @@ impl Database {
                 } else {
                     let temporary = c.temporary;
                     let t = if let Some(source) = &c.like {
-                        self.table(&self.table_key(source)?)?.empty_copy(
-                            c.name.clone(),
-                            true,
-                            c.temporary,
-                        )?
+                        self.table(&self.table_key(like_name(source))?)?
+                            .empty_copy(c.name.clone(), true, c.temporary)?
                     } else {
-                        if !temporary && c.engine.is_none() {
-                            c.engine = self.default_storage_engine.map(|name| TableEngine {
-                                name: name.into(),
-                                parameters: None,
-                            });
+                        if !temporary && ddl_option(&c, "ENGINE").is_none() {
+                            set_option(
+                                &mut c,
+                                "ENGINE",
+                                self.default_storage_engine.map(String::from),
+                            );
                         }
                         Table::create(c, options)?
                     };
@@ -952,9 +958,9 @@ impl Database {
                 }
                 Ok(json!({"affectedRows":0}))
             }
-            Statement::AlterTable {
+            Statement::AlterTable(sqlparser::ast::AlterTable {
                 name, operations, ..
-            } => {
+            }) => {
                 let n = self.table_key(&name)?;
                 self.check_insert_target(&n)?;
                 if !options.drop_partitions.is_empty() {
@@ -965,6 +971,8 @@ impl Database {
                     )?;
                 }
                 if let [AlterTableOperation::RenameTable { table_name }] = operations.as_slice() {
+                    let (RenameTableNameKind::To(table_name) | RenameTableNameKind::As(table_name)) =
+                        table_name;
                     let mut target = self.table_key(table_name)?;
                     if self.temporary.contains(&n)
                         && n.starts_with(schema::PRIVATE)
@@ -1116,7 +1124,7 @@ impl Database {
                     let fields = i
                         .columns
                         .iter()
-                        .map(|e| Table::index_column(&s, &e.expr))
+                        .map(|e| Table::index_column(&s, &e.column.expr))
                         .collect::<Result<_>>()?;
                     let key = name.to_ascii_lowercase();
                     if options.spatial {
@@ -1133,23 +1141,23 @@ impl Database {
                 })
             }
             Statement::Insert(mut i) => {
-                let key = self.table_key(&i.table_name)?;
+                let key = self.table_key(target_name(&i)?)?;
                 let view = if self.views.contains_key(&key) {
                     let (base, write) = self.view_target(
                         &key,
                         admin::views::Mutation::Insert {
-                            columns: &i.columns,
+                            columns: &column_names(&i.columns)?,
                             replace: i.replace_into,
                             duplicate: i.on.is_some(),
                         },
                     )?;
-                    i.table_name = base;
+                    i.table = TableObject::TableName(base);
                     Some(write)
                 } else {
                     None
                 };
                 if i.replace_into || i.on.is_some() {
-                    let target = &self.table_key(&i.table_name)?;
+                    let target = &self.table_key(target_name(&i)?)?;
                     require(
                         !self.triggers.iter().any(|(_, t)| &t.table == target),
                         "conflict writes on tables with triggers are unsupported",
@@ -1165,7 +1173,7 @@ impl Database {
                 self.write_rows(
                     prior,
                     i.on.is_some() || i.replace_into,
-                    self.table_key(&i.table_name)?,
+                    self.table_key(target_name(&i)?)?,
                     "INSERT",
                     |t, ids, before, d, db| {
                         ids.view = view;
@@ -1177,14 +1185,18 @@ impl Database {
                     },
                 )
             }
-            Statement::Update {
+            Statement::Update(sqlparser::ast::Update {
                 table,
                 assignments,
                 selection,
                 from: None,
                 returning: None,
                 or: None,
-            } => self.modify(
+                output: None,
+                limit: None,
+                order_by,
+                ..
+            }) if order_by.is_empty() => self.modify(
                 prior,
                 table,
                 Some(assignments),
@@ -1425,5 +1437,17 @@ impl Database {
     }
     pub fn release_name(&self) -> &'static str {
         self.version.release()
+    }
+}
+
+trait OrderExpressions {
+    fn expressions(&self) -> &[OrderByExpr];
+}
+impl OrderExpressions for sqlparser::ast::OrderBy {
+    fn expressions(&self) -> &[OrderByExpr] {
+        match &self.kind {
+            OrderByKind::Expressions(items) => items,
+            OrderByKind::All(_) => &[],
+        }
     }
 }

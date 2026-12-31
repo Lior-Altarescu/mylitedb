@@ -58,10 +58,13 @@ impl FunctionName {
 pub(crate) fn function_key(name: &ObjectName, default: &str) -> Option<String> {
     let (db, local) = match name.0.as_slice() {
         [n] => (default, n),
-        [db, n] => (db.value.as_str(), n),
+        [db, n] => (db.as_ident().expect("MySQL identifier").value.as_str(), n),
         _ => return None,
     };
-    Some(schema::key(db, &local.value.to_ascii_lowercase()))
+    Some(schema::key(
+        db,
+        &local.as_ident()?.value.to_ascii_lowercase(),
+    ))
 }
 
 #[derive(Clone)]
@@ -554,7 +557,8 @@ impl Database {
     ) -> Result<Value> {
         let mut routine = f.name.clone();
         let local = table_name(&routine)?.value.to_ascii_lowercase();
-        routine.0.last_mut().unwrap().value = local;
+        *routine.0.last_mut().unwrap() =
+            sqlparser::ast::ObjectNamePart::Identifier(Ident::new(local));
         let name = self.table_key(&routine)?;
         let p = self
             .procedures
@@ -582,7 +586,7 @@ impl Database {
                 if let Some(dest) = &var {
                     outputs.push((i, dest.clone()));
                 } else if self.wire_columns
-                    && matches!(&e, Expr::Value(Literal::Placeholder(s)) if s == "?")
+                    && matches!(&e, Expr::Value(ValueWithSpan { value: Literal::Placeholder(s), .. }) if s == "?")
                 {
                     bound_outputs.push(i);
                     // OUT consumes a binding but ignores its input value.
@@ -798,7 +802,7 @@ fn trigger_write(tail: &[Token], scope: &Scope) -> Result<procedure::Step> {
     require(
         matches!(
             stmts.as_slice(),
-            [Statement::Insert(_) | Statement::Update { .. } | Statement::Delete(_)]
+            [Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)]
         ),
         "expected one trigger write",
     )?;
@@ -825,7 +829,7 @@ fn trigger_write(tail: &[Token], scope: &Scope) -> Result<procedure::Step> {
             Ok(i) => fields.push(i),
             Err(error) => return ControlFlow::Break(error),
         }
-        *expr = Expr::Value(Literal::Placeholder("?".to_owned()));
+        *expr = Expr::Value(Literal::Placeholder("?".to_owned()).into());
         ControlFlow::Continue(())
     }) {
         return Err(error);

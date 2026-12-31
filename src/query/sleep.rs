@@ -21,7 +21,8 @@ impl Database {
             }] => (f, Some(alias.value.as_str())),
             _ => return Ok(None),
         };
-        if !matches!(f.name.0.as_slice(), [n] if n.value.eq_ignore_ascii_case("sleep")) {
+        if !matches!(f.name.0.as_slice(), [n] if n.as_ident().expect("MySQL identifier").value.eq_ignore_ascii_case("sleep"))
+        {
             return Ok(None);
         }
         plain(q)?;
@@ -32,8 +33,7 @@ impl Database {
                 && s.into.is_none()
                 && matches!(&s.group_by, GroupByExpr::Expressions(g,_) if g.is_empty())
                 && q.order_by.is_none()
-                && q.limit.is_none()
-                && q.offset.is_none()
+                && q.limit_clause.is_none()
                 && f.over.is_none()
                 && f.filter.is_none(),
             "SLEEP requires a standalone SELECT",

@@ -26,7 +26,7 @@ impl Index<usize> for Values<'_> {
 impl WindowKey {
     pub fn bind(expr: &Expr, scope: &Scope, args: &mut Args) -> Result<Rc<Self>> {
         let inner = query::positions::unwrap(expr);
-        if matches!(inner, Expr::Value(Literal::Number(n, _)) if n.bytes().all(|b| b.is_ascii_digit()))
+        if matches!(inner, Expr::Value(ValueWithSpan { value: Literal::Number(n, _), .. }) if n.bytes().all(|b| b.is_ascii_digit()))
         {
             return Err("3592 HY000 Window '<unnamed window>': ORDER BY or PARTITION BY uses legacy position indication which is not supported, use expression.".into());
         }

@@ -16,43 +16,35 @@ impl Table {
     }
 
     pub(super) fn display_definition(&self, definition: &mut CreateTable, quote: bool) {
-        definition.engine = Some(TableEngine {
-            name: match self.engine().as_str() {
-                "MYISAM" => "MyISAM",
-                "MEMORY" => "MEMORY",
-                _ => "InnoDB",
-            }
-            .into(),
-            parameters: None,
-        });
-        let charset = definition.default_charset.get_or_insert_with(|| {
-            definition
-                .collation
+        set_option(
+            definition,
+            "ENGINE",
+            Some(
+                match self.engine().as_str() {
+                    "MYISAM" => "MyISAM",
+                    "MEMORY" => "MEMORY",
+                    _ => "InnoDB",
+                }
+                .into(),
+            ),
+        );
+        let collate = ddl_option(definition, "COLLATE");
+        let charset = ddl_option(definition, "DEFAULT CHARSET").unwrap_or_else(|| {
+            collate
                 .as_deref()
                 .and_then(|s| s.split_once('_'))
                 .map_or("utf8mb4", |(cs, _)| cs)
                 .to_owned()
         });
-        definition.collation.get_or_insert_with(|| {
-            collation::conversion_mode(charset, false)
+        let collation = collate.unwrap_or_else(|| {
+            collation::conversion_mode(&charset, false)
                 .unwrap_or(collation::DEFAULT)
                 .to_owned()
         });
+        set_option(definition, "DEFAULT CHARSET", Some(charset));
+        set_option(definition, "COLLATE", Some(collation));
         for (i, col) in definition.columns.iter_mut().enumerate() {
             let c = &self.columns[i];
-            // sqlparser prints the separate collation before column options.
-            // Emit it after CHARACTER SET in the display copy only.
-            if let Some(pos) = col.options.iter().position(|o| matches!(o.option, ColumnOption::CharacterSet(_))) {
-                if let Some(collation) = col.collation.take() {
-                    col.options.insert(pos + 1, ColumnOptionDef {
-                        name: None,
-                        option: ColumnOption::DialectSpecific(vec![
-                            sqlparser::tokenizer::Token::make_keyword("COLLATE"),
-                            sqlparser::tokenizer::Token::make_keyword(&collation.to_string()),
-                        ]),
-                    });
-                }
-            }
             let mut has_default = false;
             let mut not_null = false;
             col.options.retain_mut(|o| {
@@ -75,32 +67,35 @@ impl Table {
                         if matches!(c.default, Num(_) | Fixed(_) | Wide(_) | Unsigned(_))
                             && !matches!(e, Expr::Nested(_))
                         {
-                            *e = Expr::Value(Literal::SingleQuotedString(functions::string(
-                                &c.default,
-                            )));
+                            *e = Expr::Value(
+                                Literal::SingleQuotedString(functions::string(&c.default)).into(),
+                            );
                         }
                     }
-                    ColumnOption::Unique { is_primary, .. } => {
-                        definition.constraints.push(if *is_primary {
-                            TableConstraint::PrimaryKey {
+                    ColumnOption::Unique(_) | ColumnOption::PrimaryKey(_) => {
+                        let is_primary = matches!(o.option, ColumnOption::PrimaryKey(_));
+                        definition.constraints.push(if is_primary {
+                            TableConstraint::PrimaryKey(PrimaryKeyConstraint {
+                                include: Default::default(),
                                 name: None,
                                 index_name: None,
                                 index_type: None,
-                                columns: vec![col.name.clone()],
+                                columns: vec![col.name.clone().into()],
                                 index_options: vec![],
                                 characteristics: None,
-                            }
+                            })
                         } else {
-                            TableConstraint::Unique {
+                            TableConstraint::Unique(UniqueConstraint {
+                                include: Default::default(),
                                 name: None,
                                 index_name: Some(col.name.clone()),
                                 index_type_display: KeyOrIndexDisplay::Key,
                                 index_type: None,
-                                columns: vec![col.name.clone()],
+                                columns: vec![col.name.clone().into()],
                                 index_options: vec![],
                                 characteristics: None,
                                 nulls_distinct: NullsDistinctOption::None,
-                            }
+                            })
                         });
                         return false;
                     }
@@ -134,7 +129,7 @@ impl Table {
                         | DataType::LongBlob
                 )
             {
-                ColumnOption::Default(Expr::Value(Literal::Null))
+                ColumnOption::Default(Expr::Value(Literal::Null.into()))
             } else {
                 continue;
             };
@@ -148,46 +143,55 @@ impl Table {
         }
         for key in &mut definition.constraints {
             match key {
-                TableConstraint::FulltextOrSpatial {
+                TableConstraint::FulltextOrSpatial(FullTextOrSpatialConstraint {
                     fulltext: true,
                     opt_index_name,
                     index_type_display,
                     columns,
                     ..
-                } => {
+                }) => {
                     *index_type_display = KeyOrIndexDisplay::Key;
-                    let id = opt_index_name.get_or_insert_with(|| columns[0].clone());
+                    let Some(first) = columns.first().and_then(index_id) else {
+                        continue;
+                    };
+                    let id = opt_index_name.get_or_insert_with(|| first.clone());
                     id.quote_style = syntax::show_quote(&id.value, quote);
                 }
-                TableConstraint::Index {
+                TableConstraint::Index(IndexConstraint {
                     name,
                     display_as_key,
                     columns,
                     ..
-                } => {
+                }) => {
                     *display_as_key = true;
-                    let id = name.get_or_insert_with(|| columns[0].clone());
+                    let Some(first) = columns.first().and_then(index_id) else {
+                        continue;
+                    };
+                    let id = name.get_or_insert_with(|| first.clone());
                     id.quote_style = syntax::show_quote(&id.value, quote);
                 }
-                TableConstraint::Unique {
+                TableConstraint::Unique(UniqueConstraint {
                     name,
                     index_name,
                     index_type_display,
                     columns,
                     ..
-                } => {
+                }) => {
                     *index_type_display = KeyOrIndexDisplay::Key;
+                    let Some(first) = columns.first().and_then(index_id) else {
+                        continue;
+                    };
                     let id = index_name
-                        .get_or_insert_with(|| name.take().unwrap_or_else(|| columns[0].clone()));
+                        .get_or_insert_with(|| name.take().unwrap_or_else(|| first.clone()));
                     id.quote_style = syntax::show_quote(&id.value, quote);
                 }
                 _ => {}
             }
         }
         definition.constraints.sort_by_key(|key| match key {
-            TableConstraint::PrimaryKey { .. } => 0,
-            TableConstraint::Unique { .. } => 1,
-            TableConstraint::Index { .. } => 2,
+            TableConstraint::PrimaryKey(_) => 0,
+            TableConstraint::Unique(_) => 1,
+            TableConstraint::Index(_) => 2,
             _ => 3,
         });
     }

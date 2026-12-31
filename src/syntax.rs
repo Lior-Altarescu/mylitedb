@@ -587,7 +587,8 @@ fn extended(tokens: &[Token]) -> Result<(Statement, Options)> {
             let mut sql = vec![set.clone(), Token::make_keyword("TRANSACTION")];
             sql.extend_from_slice(rest);
             let (mut stmt, opts) = extended(&sql)?;
-            let Statement::SetTransaction { session, .. } = &mut stmt else {
+            let Statement::Set(sqlparser::ast::Set::SetTransaction { session, .. }) = &mut stmt
+            else {
                 return Err("1064 42000 Invalid transaction characteristics".into());
             };
             *session = true;
@@ -926,7 +927,7 @@ impl VisitorMut for DummyTable {
                         if joins.is_empty()
                             && partitions.is_empty()
                             && with_hints.is_empty()
-                            && matches!(name.0.as_slice(),[id] if id.quote_style.is_none() && id.value.eq_ignore_ascii_case("dual"))
+                            && matches!(name.0.as_slice(),[id] if id.as_ident().is_some_and(|id| id.quote_style.is_none() && id.value.eq_ignore_ascii_case("dual")))
                         {
                             s.from.clear();
                         }
@@ -948,9 +949,7 @@ pub(crate) fn parse(sql: &str) -> Result<Vec<program::Command>> {
             program::Command::Sql(Statement::Query(mut q), opts) => {
                 while q.with.is_none()
                     && q.order_by.is_none()
-                    && q.limit.is_none()
-                    && q.limit_by.is_empty()
-                    && q.offset.is_none()
+                    && q.limit_clause.is_none()
                     && q.fetch.is_none()
                     && q.locks.is_empty()
                     && q.for_clause.is_none()
@@ -1021,9 +1020,12 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
         "0X",
         "VISIBLE",
         "ENFORCED",
-        "ALTER TABLE",
-        "CREATE INDEX",
-        "CREATE UNIQUE INDEX",
+        // Route DDL through normalization even when sqlparser accepts it
+        // directly. Prefix indexes, partitions and DROP INDEX need side data.
+        "CREATE",
+        "ALTER",
+        "RENAME",
+        "DROP",
         "CONSTRAINT",
         "CHECK (",
         "CHECK(",
@@ -1188,8 +1190,10 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
                         if matches!(word(&parser.peek_token().token).as_str(), "FROM" | "IN") {
                             require(target.0.len() == 1, "duplicate SHOW schema")?;
                             parser.next_token();
-                            let schema = parser.parse_identifier(false).map_err(|e| e.to_string())?;
-                            target.0.insert(0, schema);
+                            let schema = parser.parse_identifier().map_err(|e| e.to_string())?;
+                            target
+                                .0
+                                .insert(0, sqlparser::ast::ObjectNamePart::Identifier(schema));
                         }
                         let mut opts = Options::default();
                         if word(&parser.peek_token().token) == "WHERE" {
@@ -1199,8 +1203,13 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
                         }
                         require(parser.peek_token().token == Token::EOF, "trailing SHOW tokens")?;
                         let mut variable = vec![Ident::new(word(kind)), Ident::new(word(from))];
-                        variable.extend(target.0);
-                        return Ok(program::Command::Sql(Statement::ShowVariable { variable }, opts));
+                        for part in target.0 {
+                            variable.push(part.as_ident().ok_or("expected name")?.clone());
+                        }
+                        return Ok(program::Command::Sql(
+                            Statement::ShowVariable { variable },
+                            opts,
+                        ));
                     }
                 }
                 let catalog = match &t[1..] {
@@ -1284,18 +1293,6 @@ fn parse_commands(sql: &str) -> Result<Vec<program::Command>> {
             }
         })
         .collect()
-}
-
-pub(crate) fn comma_bounds(sql: &str) -> Result<bool> {
-    let tokens = Tokenizer::new(&MySqlDialect {}, sql)
-        .tokenize()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|t| !matches!(t, Token::Whitespace(_) | Token::SemiColon))
-        .collect::<Vec<_>>();
-    Ok(
-        matches!(tokens.as_slice(),[..,limit,Token::Placeholder(_),Token::Comma,Token::Placeholder(_)] if word(limit)=="LIMIT"),
-    )
 }
 
 fn statement_ranges(tokens: &[Token]) -> Vec<std::ops::Range<usize>> {

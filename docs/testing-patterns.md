@@ -98,3 +98,47 @@ await withCluster(async (cluster) => {
 ### A bug the comparison tests caught
 
 A procedure selected a row into a local variable, then assigned its value to an output parameter. The first implementation returned the correct output but reported zero affected rows. All three reference servers reported one. Local assignments now preserve the preceding statement’s row count. The [phase 41 regression](../changes-live.mjs) checks both the count and the output. [Try a procedure with an output parameter](../GUIDE.md#calling-an-integer-procedure).
+
+## How do I identify a read-only co-primary?
+
+Two servers can listen on different ports at `127.0.0.1`. Replication can also use an alias that differs from the host used by a client. Comparing hostnames alone can therefore misclassify either server.
+
+For MyLiteDB server objects, use `isReadOnlyCoPrimary(server)` from `mylitedb/testing`. For two existing `mysql2/promise` connections, copy `node_modules/mylitedb/examples/detect-role.mjs` beside your test. Pass the server being classified first and its upstream second.
+
+```js
+import { detectRole } from './detect-role.mjs';
+
+const role = await detectRole(standbyConnection, primaryConnection);
+```
+
+The example matches each server’s `@@global.server_uuid` against the other server’s `Source_UUID` in `SHOW REPLICA STATUS`. It checks every channel for a match with both replication threads running. Use connections with permission to read replication status.
+
+| Result | Meaning in this example |
+| --- | --- |
+| `RW_MASTER` | The local server is writable. The example assumes writable nodes are primaries. |
+| `UNKNOWN` | The read-only server has no replication channel. |
+| `RO_MASTER` | The read-only server and its peer actively replicate from each other. |
+| `SLAVE` | The read-only server has a channel, but the pair fails the active reciprocal check. |
+
+A stopped thread can change the result. Check lag and data consistency separately before promotion.
+
+## How do I test lag and catch-up?
+
+Run `node node_modules/mylitedb/examples/monitoring.mjs` after installing MyLiteDB and `mysql2`. The example sets `SOURCE_DELAY=3`, creates a table and checks the replica after one second. While the table is pending, the monitor expects positive `Seconds_Behind_Source`. After `waitForReplication()`, it checks that the table exists and lag is zero. Sampling exactly at the delay boundary can miss the pending write.
+
+## What should a charset check compare?
+
+For a MySQL 8.4 table created with `DEFAULT CHARSET=utf8`, check the two metadata fields independently.
+
+| Field | Expected value for this table |
+| --- | --- |
+| `COLLATION_CHARACTER_SET_APPLICABILITY.CHARACTER_SET_NAME` | `utf8mb3` |
+| `TABLES.TABLE_COLLATION` | `utf8mb3_general_ci` |
+
+Join the two views on `COLLATION_NAME = TABLE_COLLATION`. An explicit collation can change the second value while the character set stays the same. Keep `utf8mb4` distinct. If your application builds validation IDs from these values, review any stored IDs that use the older `utf8` spelling.
+
+## Which checkout test should I use?
+
+- **Node.js** — Run `node --test examples/stock.test.mjs` from a built checkout. Each test calls `fork()` and registers cleanup with the test runner.
+- **Vitest** — Install `mylitedb` and `vitest@^5.1.2`. Import `createMyLiteTest` from `mylitedb/vitest` and pass a SQL string or async setup function as `seed`. The first request for `db` initializes the seed once per file. Each test receives a fresh fork. Only use that fork during the test.
+- **ORM clients** — Follow the [integration setup](https://github.com/Lior-Altarescu/mylitedb/tree/main/integration) to run `npm run test:stock` from the integration directory. Drizzle, Kysely, Prisma and TypeORM each connect over TCP to a separate server. The tests check successful reservations, insufficient inventory, exact-stock orders and an untouched second row.

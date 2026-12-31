@@ -2466,3 +2466,45 @@ test("aliased manual peers and native co-primaries report the same replication e
     assert.deepEqual(await inspect(a,b), native);
   }, {...options,...nodes[1]}), {...options,...nodes[0]});
 });
+
+test("mysql2 role detection checks both UUIDs across aliases and shared TCP hosts", async t => {
+  const { detectRole } = await import("./examples/detect-role.mjs");
+  for (const aliases of [true, false]) {
+    await t.test(aliases ? "logical aliases" : "shared loopback", async t => {
+      const nodes = [];
+      const clients = [];
+      t.after(async () => {
+        await Promise.all(clients.map(c => c.end()));
+        await Promise.all(nodes.map(n => n.stop()));
+      });
+      for (const serverId of [981, 982, 983]) {
+        const node = await start(aliases ? "n" + serverId : undefined,
+          { version: "8.4", serverId, mysqlNativePassword: true });
+        nodes.push(node);
+        clients.push(await node.connect());
+      }
+      const [a, b, c] = clients;
+      const link = async (client, peer) => {
+        await client.query("CHANGE REPLICATION SOURCE TO SOURCE_HOST=?, SOURCE_PORT=?, " +
+          "SOURCE_USER=?, SOURCE_PASSWORD=?, SOURCE_AUTO_POSITION=1",
+          [peer.getHost(), peer.advertisedPort, peer.getUsername(), peer.getPassword()]);
+        await client.query("START REPLICA");
+      };
+      const host = nodes[1].connectionOptions.host;
+      await b.query("SET GLOBAL read_only=ON");
+      assert.equal(await detectRole(b, a, host), "UNKNOWN");
+      await link(b, nodes[0]);
+      assert.equal(await detectRole(b, a, host), "SLAVE");
+      await link(a, nodes[1]);
+      assert.equal(await detectRole(a, b, host), "RW_MASTER");
+      assert.equal(await detectRole(b, a, host), "RO_MASTER");
+      await link(c, nodes[1]);
+      await c.query("SET GLOBAL read_only=ON");
+      // C follows B, but B follows A. All three clients use the same host.
+      assert.equal(await detectRole(c, b, host), "SLAVE");
+      assert.equal(await detectRole(b, c, host), "SLAVE");
+      await a.query("STOP REPLICA");
+      assert.equal(await detectRole(b, a, host), "SLAVE");
+    });
+  }
+});

@@ -891,6 +891,8 @@ Use `SQL_AFTER_GTIDS` to wait for the entire specified set to be applied before 
 
 To identify a read-only co-primary, call `await isReadOnlyCoPrimary(server)` from `mylitedb/testing` on either independently started servers or cluster nodes. The helper requires access to `SHOW REPLICA STATUS` and `SHOW REPLICAS`. It checks that the local node is read-only and a connected source appears as a downstream replica with matching server ID and UUID. A stopped receiver can make this check return `false`. Check lag and applier health separately before failover.
 
+For two existing mysql2 promise connections, copy [detect-role.mjs](examples/detect-role.mjs) alongside the application detector and import `detectRole` from it. Call `await detectRole(connection, sourceConnection)` in both direct and fallback checks. The example checks active channels in both directions against each server’s UUID. This works when replicas advertise aliases and multiple clients connect through the same loopback address. It assumes writable servers are primaries and requires both replication threads to be running for a read-only co-primary.
+
 Run `STOP REPLICA` before changing sources. A new independent source requires both replication credentials. The server checks them when configuring the channel. Replication applies committed snapshots, so start with an empty replica. Stop replication on both sides of a link before using `RESET MASTER` or `RESET BINARY LOGS AND GTIDS`. These commands clear the local log and GTID history while retaining tables and accounts. Reset both members of a fresh pair before setting up bidirectional replication.
 
 ## MySQL version setting
@@ -1549,7 +1551,7 @@ Native and embedded builds include 598 names from IANA tzdata 2026c. For example
 
 The embedded data follows the 32-bit transition block used by MySQL's zone import tool. Beyond the last recorded change, the last offset continues. MyLiteDB does not read host zone files at runtime. MySQL installations with empty zone tables, a different release of tzdata or custom transition tables can return different results.
 
-Schema validators should compare canonical character set names. MySQL treats `utf8` as an alias for `utf8mb3`. A table declared with `DEFAULT CHARSET=utf8` can therefore report `utf8mb3` in `information_schema.columns`. Import `normalizeCharset` from `mylitedb/testing` and compare `normalizeCharset(rule) === normalizeCharset(column.character_set_name)`. Keep `utf8mb4` distinct. Apply the same normalization before computing validation IDs from `COLLATION_CHARACTER_SET_APPLICABILITY`. If existing IDs use the spelling `utf8`, call `normalizeCharset(charset, { utf8Alias: "utf8" })` before hashing. This maps both spellings to `utf8` and leaves `utf8mb4` distinct.
+For MySQL 8.4, expect `utf8mb3` in character set metadata for a table declared with `DEFAULT CHARSET=utf8`. Use that canonical name in new validation IDs. Compare `TABLE_COLLATION` separately. The default for this character set is `utf8mb3_general_ci`, and a table can specify a different collation. If a rule uses the alias `utf8`, call `normalizeCharset(rule)` from `mylitedb/testing` to compare it with the reported character set. This keeps `utf8mb4` distinct.
 
 If the validator builds keys directly from a metadata query, use this expression in its select list with `c` as the alias of `information_schema.COLLATION_CHARACTER_SET_APPLICABILITY`.
 

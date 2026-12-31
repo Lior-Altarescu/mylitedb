@@ -1,4 +1,4 @@
-// MySQL table options and online DDL modifiers not parsed by sqlparser 0.53.
+// MySQL table options and online DDL modifiers not parsed by sqlparser.
 use super::*;
 use crate::syntax::{closing, ident, word, Options};
 use sqlparser::tokenizer::Token;
@@ -165,19 +165,21 @@ fn modify_element(part: &[Token], opts: &mut Options, cleaned: &mut Vec<Token>) 
 }
 
 fn empty_alter(name: &[Token]) -> Result<Statement> {
-    Ok(Statement::AlterTable {
-        name: ObjectName(
+    Ok(Statement::AlterTable(sqlparser::ast::AlterTable {
+        name: ObjectName::from(
             name.iter()
                 .step_by(2)
                 .map(identifier)
-                .collect::<Result<_>>()?,
+                .collect::<Result<Vec<_>>>()?,
         ),
         if_exists: false,
         only: false,
         operations: vec![],
         location: None,
         on_cluster: None,
-    })
+        table_type: None,
+        end_token: sqlparser::ast::helpers::attached_token::AttachedToken::empty(),
+    }))
 }
 
 pub(crate) fn normalize(tokens: &mut Vec<Token>, opts: &mut Options) -> Result<Option<Statement>> {

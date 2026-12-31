@@ -111,15 +111,23 @@ impl Term {
             return Self::bind_bits(inner, s, args);
         }
         let term = Self::bind(e, s, args)?;
-        Ok(if matches!(e, Expr::Value(Literal::Placeholder(_))) {
-            match term {
-                Const(Text(s)) => BinaryString(s.into_bytes()),
-                Const(Bytes(b)) => BinaryString(b),
-                other => other,
-            }
-        } else {
-            term
-        })
+        Ok(
+            if matches!(
+                e,
+                Expr::Value(ValueWithSpan {
+                    value: Literal::Placeholder(_),
+                    ..
+                })
+            ) {
+                match term {
+                    Const(Text(s)) => BinaryString(s.into_bytes()),
+                    Const(Bytes(b)) => BinaryString(b),
+                    other => other,
+                }
+            } else {
+                term
+            },
+        )
     }
     // String lengths distinguish exact DECIMAL from approximate DOUBLE,
     // even when the operand is nested inside arithmetic.
@@ -166,11 +174,11 @@ impl Term {
             Expr::Case {
                 operand: None,
                 conditions,
-                results,
                 else_result,
+                ..
             } => {
                 let mut arms = vec![];
-                for (condition, result) in conditions.iter().zip(results) {
+                for sqlparser::ast::CaseWhen { condition, result } in conditions {
                     arms.push((
                         Self::bind(condition, s, args)?,
                         Self::bind(result, s, args)?,
@@ -345,8 +353,13 @@ impl Term {
                         if matches!(
                             name.as_str(),
                             "INET6_NTOA" | "IS_IPV4_MAPPED" | "IS_IPV4_COMPAT"
-                        ) && matches!(x, Expr::Value(Literal::Placeholder(_)))
-                        {
+                        ) && matches!(
+                            x,
+                            Expr::Value(ValueWithSpan {
+                                value: Literal::Placeholder(_),
+                                ..
+                            })
+                        ) {
                             return Self::bind_bits(x, s, args);
                         }
                         if (name == "SPACE" && index == 0)
@@ -355,7 +368,13 @@ impl Term {
                             let term = Self::bind_count(x, s, args)?;
                             if diagnostics::resolving_literals() {
                                 if let Const(Text(raw)) = &term {
-                                    if !matches!(x, Expr::Value(Literal::Placeholder(_))) {
+                                    if !matches!(
+                                        x,
+                                        Expr::Value(ValueWithSpan {
+                                            value: Literal::Placeholder(_),
+                                            ..
+                                        })
+                                    ) {
                                         functions::text_count(raw);
                                     }
                                 }
@@ -445,7 +464,10 @@ impl Term {
                 vec![
                     Self::bind(expr, s, args)?,
                     Self::bind(pattern, s, args)?,
-                    Const(Text(escape_char.clone().unwrap_or_else(|| "\\".into()))),
+                    match escape_char {
+                        Some(e) => Self::bind(e, s, args)?,
+                        None => Const(Text("\\".into())),
+                    },
                 ],
             ),
             Expr::Substring {
@@ -498,9 +520,10 @@ impl Term {
                     range
                 }
             }
-            Expr::InList {
+            Expr::In {
+                global: false,
                 expr,
-                list,
+                target: InTarget::List(list),
                 negated,
             } => In(
                 Box::new(Self::bind(expr, s, args)?),
@@ -511,15 +534,21 @@ impl Term {
             ),
             Expr::Nested(x) => return Self::bind_inner(x, s, args, count),
             Expr::Identifier(_) | Expr::CompoundIdentifier(_) => Field(col(s, e)?),
-            Expr::IntroducedString { introducer, value }
-                if introducer.eq_ignore_ascii_case("_binary") =>
-            {
+            Expr::Prefixed {
+                prefix:
+                    sqlparser::ast::Ident {
+                        value: introducer, ..
+                    },
+                value,
+            } if introducer.eq_ignore_ascii_case("_binary") => {
                 BinaryString(binary::introduced(value)?)
             }
-            Expr::IntroducedString { .. } | Expr::Value(Literal::NationalStringLiteral(_)) => {
-                Const(collation::introduced_text(e, true)?)
-            }
-            Expr::Value(v) => Const(match v {
+            Expr::Prefixed { .. }
+            | Expr::Value(ValueWithSpan {
+                value: Literal::NationalStringLiteral(_),
+                ..
+            }) => Const(collation::introduced_text(e, true)?),
+            Expr::Value(v) => Const(match &v.value {
                 Literal::SingleQuotedByteStringLiteral(s) => Bytes(binary::bits(s)?),
                 Literal::Null => Null,
                 Literal::HexStringLiteral(s) if count && s.len() <= 16 => {
@@ -587,13 +616,13 @@ impl Term {
                 expr,
             } => Self::bind_inner(expr, s, args, count)?,
             Expr::UnaryOp {
-                op: UnaryOperator::PGBitwiseNot,
+                op: UnaryOperator::BitwiseNot,
                 expr,
             } => Func("~".into(), vec![Self::bind_bits(expr, s, args)?]),
             Expr::UnaryOp {
                 op: UnaryOperator::Minus,
                 expr,
-            } if matches!(&**expr,Expr::Value(Literal::Number(n,_)) if n=="9223372036854775808") => {
+            } if matches!(&**expr,Expr::Value(ValueWithSpan { value: Literal::Number(n,_), .. }) if n=="9223372036854775808") => {
                 Const(Num(i64::MIN))
             }
             // A negative literal below BIGINT_MIN is a decimal constant.
@@ -601,9 +630,13 @@ impl Term {
             Expr::UnaryOp {
                 op: UnaryOperator::Minus,
                 expr,
-            } if matches!(&**expr, Expr::Value(Literal::Number(n,_)) if n.parse::<u64>().is_ok_and(|v| v > 1u64 << 63)) =>
+            } if matches!(&**expr, Expr::Value(ValueWithSpan { value: Literal::Number(n,_), .. }) if n.parse::<u64>().is_ok_and(|v| v > 1u64 << 63)) =>
             {
-                let Expr::Value(Literal::Number(n, _)) = &**expr else {
+                let Expr::Value(ValueWithSpan {
+                    value: Literal::Number(n, _),
+                    ..
+                }) = &**expr
+                else {
                     unreachable!()
                 };
                 Const(Wide(
@@ -1068,7 +1101,9 @@ impl Term {
                     && matches!(a, Num(_) | Unsigned(_))
                     && matches!(b, Num(_) | Unsigned(_))
                 {
-                    let unsigned_cast = |t: &Term| matches!(t,Cast(_,DataType::Custom(n,_)) if n.to_string().eq_ignore_ascii_case("unsigned"));
+                    let unsigned_cast = |t: &Term| {
+                        matches!(t, Cast(_, DataType::Unsigned | DataType::UnsignedInteger))
+                    };
                     if matches!(a, Unsigned(_))
                         || matches!(b, Unsigned(_))
                         || unsigned_cast(l)

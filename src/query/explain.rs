@@ -168,7 +168,7 @@ impl Database {
             [from] if from.joins.is_empty() => {
                 let (name, alias) = relation(&from.relation)?;
                 let system = matches!(&from.relation, TableFactor::Table {name,..}
-                    if name.0.len()==2 && name.0[0].value.eq_ignore_ascii_case("information_schema"));
+                    if name.0.len()==2 && name.0[0].as_ident().expect("MySQL identifier").value.eq_ignore_ascii_case("information_schema"));
                 let table = if system || self.catalog.is_some() {
                     metadata = self.metadata(&name)?;
                     &metadata
@@ -220,9 +220,9 @@ impl Database {
         }
         if let Some(order) = &q.order_by {
             require(order.interpolate.is_none(), "unsupported ordering")?;
-            for key in &order.exprs {
+            for key in order.expressions() {
                 require(
-                    key.nulls_first.is_none() && key.with_fill.is_none(),
+                    key.options.nulls_first.is_none() && key.with_fill.is_none(),
                     "unsupported ordering options",
                 )?;
                 let expr = positions::unwrap(&key.expr);

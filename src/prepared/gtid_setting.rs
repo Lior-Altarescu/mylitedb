@@ -167,7 +167,7 @@ impl Setting {
             [t] if matches!(target, Target::Next)
                 && matches!(word(t).as_str(), "AUTOMATIC" | "ANONYMOUS") =>
             {
-                Some(Expr::Value(Literal::SingleQuotedString(word(t))))
+                Some(Expr::Value(Literal::SingleQuotedString(word(t)).into()))
             }
             _ => {
                 let mut parser = Parser::new(&MySqlDialect {}).with_tokens(rhs.to_vec());

@@ -9,7 +9,7 @@ pub(super) fn precision(spec: ExactNumberInfo) -> Result<(u32, u32)> {
         ExactNumberInfo::PrecisionAndScale(p, s) => (p, s),
     };
     require(
-        p > 0 && p <= 65 && s <= p && s <= 30,
+        p > 0 && p <= 65 && s >= 0 && s as u64 <= p && s <= 30,
         "invalid or unsupported decimal precision",
     )?;
     Ok((p as u32, s as u32))
@@ -126,7 +126,7 @@ impl Rules {
                         }
                         rules.generated.insert(i, term);
                     }
-                    ColumnOption::Check(e) => {
+                    ColumnOption::Check(e) => { let e = e.expr.as_ref();
                         let check = bind(e)?;
                         reject_uuid_generator(
                             e,
@@ -152,7 +152,7 @@ impl Rules {
         }
         for constraint in &c.constraints {
             match constraint {
-                TableConstraint::Check { name, expr } => {
+                TableConstraint::Check(CheckConstraint { name, expr, .. }) => {
                     if let Some(n) = name {
                         require(
                             names.insert(n.value.to_ascii_lowercase()),
@@ -165,7 +165,7 @@ impl Rules {
                         bind(expr)?,
                     ));
                 }
-                TableConstraint::ForeignKey {
+                TableConstraint::ForeignKey(ForeignKeyConstraint {
                     name,
                     columns,
                     foreign_table,
@@ -173,7 +173,7 @@ impl Rules {
                     on_delete,
                     on_update,
                     ..
-                } => {
+                }) => {
                     rules.foreign.push(Foreign {
                         name: name.clone(),
                         fields: t.fields(columns)?,
@@ -564,7 +564,7 @@ impl Table {
         let retained = c
             .constraints
             .iter()
-            .filter(|k| matches!(k, TableConstraint::ForeignKey { .. }))
+            .filter(|k| matches!(k, TableConstraint::ForeignKey(_)))
             .count();
         options.auto_indexes.retain(|key| {
             !changes.drop_indexes.contains(key)
@@ -587,13 +587,17 @@ impl Table {
             options.partition.clone_from(&changes.partition);
         }
         if let Some(cs) = changes.charset.as_deref() {
-            c.default_charset = Some(cs.to_ascii_lowercase());
-            c.collation = None;
+            set_option(&mut c, "DEFAULT CHARSET", Some(cs.to_ascii_lowercase()));
+            set_option(&mut c, "COLLATE", None);
         }
         if let Some(co) = changes.collation.as_deref() {
             let co = co.to_ascii_lowercase();
-            c.default_charset = Some(alter_collation(&co, changes.charset.as_deref())?);
-            c.collation = Some(co);
+            set_option(
+                &mut c,
+                "DEFAULT CHARSET",
+                Some(alter_collation(&co, changes.charset.as_deref())?),
+            );
+            set_option(&mut c, "COLLATE", Some(co));
         }
         for (name, visible) in &changes.column_visibility {
             require(
@@ -658,26 +662,20 @@ impl Table {
                         _ => return Err("unsupported ALTER COLUMN".into()),
                     }
                 }
-                DropPrimaryKey => {
+                DropPrimaryKey { .. } => {
                     require(self.indexes.contains_key("primary"), "no primary key")?;
                     c.constraints
-                        .retain(|k| !matches!(k, TableConstraint::PrimaryKey { .. }));
+                        .retain(|k| !matches!(k, TableConstraint::PrimaryKey(_)));
                     for column in &mut c.columns {
-                        column.options.retain(|o| {
-                            !matches!(
-                                o.option,
-                                ColumnOption::Unique {
-                                    is_primary: true,
-                                    ..
-                                }
-                            )
-                        });
+                        column
+                            .options
+                            .retain(|o| !matches!(o.option, ColumnOption::PrimaryKey(_)));
                     }
                 }
                 ModifyColumn {
                     col_name,
                     data_type,
-                    options: new_options,
+                    options: mut new_options,
                     column_position,
                 } => {
                     let i = find(&col_name)?;
@@ -699,13 +697,15 @@ impl Table {
                             _ => None,
                         });
                         alter_collation(&co, cs.as_deref())?;
-                        column.collation = Some(ObjectName(vec![Ident::new(co)]));
+                        new_options.push(ColumnOption::Collation(Ident::new(co).into()));
                     }
                     column.data_type = data_type;
                     column.options.retain(|o| {
                         matches!(
                             o.option,
-                            ColumnOption::Unique { .. } | ColumnOption::Check(_)
+                            ColumnOption::Unique(_)
+                                | ColumnOption::PrimaryKey(_)
+                                | ColumnOption::Check(_)
                         )
                     });
                     column.options.extend(
@@ -729,7 +729,10 @@ impl Table {
                     c.columns.push(column_def);
                     source.push(None);
                 }
-                DropColumn { column_name, .. } => {
+                DropColumn { column_names, .. } => {
+                    let [column_name] = column_names.as_slice() else {
+                        return Err("expected one column".into());
+                    };
                     let i = find(&column_name).map_err(|_| {
                         format!(
                             "1091 42000 Can't DROP '{}'; check that column/key exists",
@@ -747,16 +750,21 @@ impl Table {
                     c.constraints.retain_mut(|k| {
                         let index_name = index_ddl::name_of(k);
                         match k {
-                            TableConstraint::FulltextOrSpatial {
+                            TableConstraint::FulltextOrSpatial(FullTextOrSpatialConstraint {
                                 fulltext: true,
                                 columns,
                                 ..
-                            }
-                            | TableConstraint::Index { columns, .. }
-                            | TableConstraint::Unique { columns, .. }
-                            | TableConstraint::PrimaryKey { columns, .. } => {
-                                columns
-                                    .retain(|n| !n.value.eq_ignore_ascii_case(&column_name.value));
+                            })
+                            | TableConstraint::Index(IndexConstraint { columns, .. })
+                            | TableConstraint::Unique(UniqueConstraint { columns, .. })
+                            | TableConstraint::PrimaryKey(PrimaryKeyConstraint {
+                                columns, ..
+                            }) => {
+                                columns.retain(|n| {
+                                    !index_id(n).is_some_and(|n| {
+                                        n.value.eq_ignore_ascii_case(&column_name.value)
+                                    })
+                                });
                                 if columns.is_empty() {
                                     if let Some(name) = index_name {
                                         options.hidden_indexes.remove(&name);
@@ -810,37 +818,48 @@ impl Table {
                         // The default key name is assigned when the index is
                         // created. Renaming its first column keeps that name.
                         match constraint {
-                            TableConstraint::FulltextOrSpatial {
+                            TableConstraint::FulltextOrSpatial(FullTextOrSpatialConstraint {
                                 fulltext: true,
                                 opt_index_name: name,
                                 columns,
                                 ..
-                            }
-                            | TableConstraint::Index { name, columns, .. }
-                            | TableConstraint::Unique {
+                            })
+                            | TableConstraint::Index(IndexConstraint { name, columns, .. })
+                            | TableConstraint::Unique(UniqueConstraint {
                                 name: None,
                                 index_name: name,
                                 columns,
                                 ..
-                            } if name.is_none()
+                            }) if name.is_none()
                                 && columns
                                     .first()
+                                    .and_then(index_id)
                                     .is_some_and(|n| n.value.eq_ignore_ascii_case(&old)) =>
                             {
-                                *name = columns.first().cloned();
+                                *name = columns.first().and_then(index_id).cloned();
                             }
                             _ => {}
                         }
                         match constraint {
-                            TableConstraint::FulltextOrSpatial {
+                            TableConstraint::FulltextOrSpatial(FullTextOrSpatialConstraint {
                                 fulltext: true,
                                 columns,
                                 ..
+                            })
+                            | TableConstraint::Index(IndexConstraint { columns, .. })
+                            | TableConstraint::PrimaryKey(PrimaryKeyConstraint {
+                                columns, ..
+                            })
+                            | TableConstraint::Unique(UniqueConstraint { columns, .. }) => {
+                                for n in columns.iter_mut().filter_map(index_id_mut) {
+                                    if n.value.eq_ignore_ascii_case(&old_column_name.value) {
+                                        *n = new_column_name.clone();
+                                    }
+                                }
                             }
-                            | TableConstraint::Index { columns, .. }
-                            | TableConstraint::PrimaryKey { columns, .. }
-                            | TableConstraint::Unique { columns, .. }
-                            | TableConstraint::ForeignKey { columns, .. } => {
+                            TableConstraint::ForeignKey(ForeignKeyConstraint {
+                                columns, ..
+                            }) => {
                                 for n in columns {
                                     if n.value.eq_ignore_ascii_case(&old_column_name.value) {
                                         *n = new_column_name.clone();
@@ -851,7 +870,7 @@ impl Table {
                         }
                     }
                 }
-                AddConstraint(k) => c.constraints.push(k),
+                AddConstraint { constraint: k, .. } => c.constraints.push(k),
                 _ => return Err("unsupported ALTER TABLE operation".into()),
             }
             if let Some((i, position)) = reposition {
@@ -939,7 +958,7 @@ impl Table {
             ddl.name = name;
             ddl.temporary = temporary;
             ddl.constraints
-                .retain(|k| !matches!(k, TableConstraint::ForeignKey { .. }));
+                .retain(|k| !matches!(k, TableConstraint::ForeignKey(_)));
             for c in &mut ddl.columns {
                 c.options
                     .retain(|o| !matches!(o.option, ColumnOption::ForeignKey { .. }));
@@ -955,7 +974,7 @@ impl Table {
         let retained = ddl
             .constraints
             .iter()
-            .filter(|k| matches!(k, TableConstraint::ForeignKey { .. }))
+            .filter(|k| matches!(k, TableConstraint::ForeignKey(_)))
             .count();
         let mut copy = Table::rebuild(ddl, opts, retained)?;
         for key in &self.spatial_keys {

@@ -83,7 +83,14 @@ impl Database {
     }
     pub(super) fn finish_pending(&mut self) -> Result<()> {
         self.command(
-            program::Command::Sql(Statement::Commit { chain: false }, Default::default()),
+            program::Command::Sql(
+                Statement::Commit {
+                    chain: false,
+                    end: false,
+                    modifier: None,
+                },
+                Default::default(),
+            ),
             &[],
             false,
         )?;
@@ -168,7 +175,7 @@ impl Database {
         use Statement::*;
         if !matches!(
             stmt,
-            SetTransaction { .. }
+            Set(sqlparser::ast::Set::SetTransaction { .. })
                 | StartTransaction { .. }
                 | Commit { .. }
                 | Rollback { .. }
@@ -180,11 +187,11 @@ impl Database {
         Some((|| {
             require(args.is_empty(), "unexpected transaction parameters")?;
             match stmt {
-                SetTransaction {
+                Set(sqlparser::ast::Set::SetTransaction {
                     modes,
                     session,
                     snapshot,
-                } => {
+                }) => {
                     require(*session||self.transaction.is_none(),"1568 25001 Transaction characteristics can't be changed while a transaction is in progress")?;
                     require(
                         snapshot.is_none() && !modes.is_empty(),
@@ -244,7 +251,7 @@ impl Database {
                         }
                     }
                 }
-                Commit { chain }
+                Commit { chain, .. }
                 | Rollback {
                     chain,
                     savepoint: None,

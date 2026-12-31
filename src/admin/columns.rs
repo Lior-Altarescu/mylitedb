@@ -305,7 +305,9 @@ impl Database {
             }
             if let Some(
                 JoinOperator::Inner(JoinConstraint::Using(keys))
-                | JoinOperator::LeftOuter(JoinConstraint::Using(keys)),
+                | JoinOperator::Join(JoinConstraint::Using(keys))
+                | JoinOperator::LeftOuter(JoinConstraint::Using(keys))
+                | JoinOperator::Left(JoinConstraint::Using(keys)),
             ) = op
             {
                 using.push((start, scope.len(), keys));
@@ -319,7 +321,7 @@ impl Database {
                 let left = scope[..start].to_vec();
                 let right = scope[start..end].to_vec();
                 for key in keys {
-                    let field = Expr::Identifier(key.clone());
+                    let field = Expr::Identifier(single(key)?.clone());
                     let l = col(&left, &field)?;
                     let r = start + col(&right, &field)?;
                     require(readable[l] && readable[r], COLUMN_DENIED)?;
@@ -329,7 +331,10 @@ impl Database {
             for item in &s.projection {
                 let owner = match item {
                     SelectItem::Wildcard(_) => None,
-                    SelectItem::QualifiedWildcard(n, _) => Some(n),
+                    SelectItem::QualifiedWildcard(
+                        SelectItemQualifiedWildcardKind::ObjectName(n),
+                        _,
+                    ) => Some(n),
                     _ => continue,
                 };
                 for (i, (table, _)) in scope.iter().enumerate() {
@@ -435,7 +440,7 @@ impl Database {
                     if let Some(order) = &q.order_by {
                         order_aliases.extend(
                             order
-                                .exprs
+                                .expressions()
                                 .iter()
                                 .map(|item| &item.expr)
                                 .filter(|e| order_alias(q, s, e)),
@@ -461,10 +466,10 @@ impl Database {
                         require(all("INSERT"), TABLE_DENIED)?;
                     }
                     for field in &i.columns {
-                        require(allowed("INSERT", &field.value), COLUMN_DENIED)?;
+                        require(allowed("INSERT", &single(field)?.value), COLUMN_DENIED)?;
                     }
                 }
-                Statement::Update { assignments, .. } => {
+                Statement::Update(sqlparser::ast::Update { assignments, .. }) => {
                     for a in assignments {
                         let AssignmentTarget::ColumnName(n) = &a.target else {
                             return Err(TABLE_DENIED.into());
@@ -500,6 +505,6 @@ pub(super) fn order_alias(q: &Query, s: &Select, e: &Expr) -> bool {
     let Expr::Identifier(id) = e else {
         return false;
     };
-    q.order_by.as_ref().is_some_and(|order|order.exprs.iter().any(|item|std::ptr::eq(&item.expr,e))) &&
+    q.order_by.as_ref().is_some_and(|order|order.expressions().iter().any(|item|std::ptr::eq(&item.expr,e))) &&
         s.projection.iter().any(|p| matches!(p,SelectItem::ExprWithAlias{alias,..} if alias.value.eq_ignore_ascii_case(&id.value)))
 }

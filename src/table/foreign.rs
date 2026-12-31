@@ -10,25 +10,29 @@ pub(super) fn prepare(
 ) -> Result<Vec<(Option<String>, Vec<Ident>)>> {
     for col in &mut c.columns {
         col.options.retain(|opt| {
-            let ColumnOption::ForeignKey {
+            let ColumnOption::ForeignKey(ForeignKeyConstraint {
                 foreign_table,
                 referred_columns,
                 on_delete,
                 on_update,
                 characteristics,
-            } = &opt.option
+                ..
+            }) = &opt.option
             else {
                 return true;
             };
-            c.constraints.push(TableConstraint::ForeignKey {
-                name: opt.name.clone(),
-                columns: vec![col.name.clone()],
-                foreign_table: foreign_table.clone(),
-                referred_columns: referred_columns.clone(),
-                on_delete: *on_delete,
-                on_update: *on_update,
-                characteristics: *characteristics,
-            });
+            c.constraints
+                .push(TableConstraint::ForeignKey(ForeignKeyConstraint {
+                    index_name: Default::default(),
+                    match_kind: Default::default(),
+                    name: opt.name.clone(),
+                    columns: vec![col.name.clone().into()],
+                    foreign_table: foreign_table.clone(),
+                    referred_columns: referred_columns.clone(),
+                    on_delete: *on_delete,
+                    on_update: *on_update,
+                    characteristics: *characteristics,
+                }));
             false
         });
     }
@@ -38,7 +42,7 @@ pub(super) fn prepare(
         .constraints
         .iter()
         .filter_map(|k| match k {
-            TableConstraint::ForeignKey { name: Some(n), .. } => {
+            TableConstraint::ForeignKey(ForeignKeyConstraint { name: Some(n), .. }) => {
                 n.value.strip_prefix(&prefix)?.parse::<u64>().ok()
             }
             _ => None,
@@ -47,7 +51,7 @@ pub(super) fn prepare(
         .unwrap_or(0);
     let mut candidates = vec![];
     for key in &mut c.constraints {
-        if let TableConstraint::ForeignKey { name, columns, .. } = key {
+        if let TableConstraint::ForeignKey(ForeignKeyConstraint { name, columns, .. }) = key {
             let hint = if candidates.len() >= retained {
                 opts.foreign_index_names.pop_front().flatten()
             } else {
@@ -155,7 +159,7 @@ impl Table {
         }
         let mut seen = BTreeSet::new();
         for k in &self.ddl().constraints {
-            if let TableConstraint::ForeignKey { name: Some(n), .. } = k {
+            if let TableConstraint::ForeignKey(ForeignKeyConstraint { name: Some(n), .. }) = k {
                 require(
                     seen.insert(n.value.to_ascii_lowercase()),
                     "1826 HY000 Duplicate foreign key constraint name",
@@ -213,7 +217,9 @@ impl Database {
                 continue;
             }
             for constraint in &child.ddl().constraints {
-                if let TableConstraint::ForeignKey { foreign_table, .. } = constraint {
+                if let TableConstraint::ForeignKey(ForeignKeyConstraint { foreign_table, .. }) =
+                    constraint
+                {
                     require(
                         schema::parent(schema::parts(key).0, foreign_table)? != parent,
                         "1701 42000 Cannot truncate a table referenced in a foreign key constraint",
@@ -248,7 +254,8 @@ impl Database {
             };
             let mut changed = None;
             for (i, k) in child.ddl().constraints.iter().enumerate() {
-                let TableConstraint::ForeignKey { foreign_table, .. } = k else {
+                let TableConstraint::ForeignKey(ForeignKeyConstraint { foreign_table, .. }) = k
+                else {
                     continue;
                 };
                 let parent = schema::parent(prior_owner, foreign_table)?;
@@ -256,11 +263,11 @@ impl Database {
                     continue;
                 }
                 let ddl = changed.get_or_insert_with(|| child.ddl().clone());
-                let TableConstraint::ForeignKey {
+                let TableConstraint::ForeignKey(ForeignKeyConstraint {
                     foreign_table,
                     referred_columns,
                     ..
-                } = &mut ddl.constraints[i]
+                }) = &mut ddl.constraints[i]
                 else {
                     unreachable!()
                 };
@@ -274,7 +281,7 @@ impl Database {
                     path.push(Ident::with_quote('`', target_db));
                 }
                 path.push(Ident::with_quote('`', target));
-                *foreign_table = ObjectName(path);
+                *foreign_table = ObjectName::from(path);
                 if parent == old {
                     for column in referred_columns {
                         if let Some((_, replacement)) = columns

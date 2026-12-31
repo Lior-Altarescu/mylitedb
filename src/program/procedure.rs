@@ -755,9 +755,15 @@ fn trigger_dml(
                     let mut count = 0;
                     for row in std::mem::take(&mut batch.rows) {
                         let mut n = 0;
-                        for expr in &row {
+                        for expr in row.iter() {
                             let _ = visit_expressions(expr, |e| {
-                                if matches!(e, Expr::Value(Literal::Placeholder(_))) {
+                                if matches!(
+                                    e,
+                                    Expr::Value(ValueWithSpan {
+                                        value: Literal::Placeholder(_),
+                                        ..
+                                    })
+                                ) {
                                     n += 1;
                                 }
                                 ControlFlow::<()>::Continue(())
@@ -982,7 +988,7 @@ pub(super) fn compile(
             parsed.len() == 1
                 && matches!(
                     parsed[0],
-                    Statement::Update { .. }
+                    Statement::Update(_)
                         | Statement::Insert(_)
                         | Statement::Delete(_)
                         | Statement::Query(_)

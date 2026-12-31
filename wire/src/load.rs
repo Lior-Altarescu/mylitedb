@@ -226,6 +226,7 @@ impl Plan {
                 let [id] = name.0.as_slice() else {
                     return Err(SYNTAX.into());
                 };
+                let id = id.as_ident().ok_or(SYNTAX)?;
                 if !columns.iter().any(|c| c.eq_ignore_ascii_case(&id.value)) {
                     columns.push(id.value.clone());
                 }

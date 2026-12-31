@@ -59,7 +59,7 @@ pub(crate) fn width(kind: &DataType) -> Option<u64> {
     use DataType::*;
     Some(match kind {
         Binary(n) => n.unwrap_or(1),
-        Varbinary(Some(n)) => *n,
+        Varbinary(Some(sqlparser::ast::BinaryLength::IntegerLength { length: n })) => *n,
         TinyBlob => 255,
         Blob(_) => 65535,
         MediumBlob => 16777215,
@@ -152,7 +152,11 @@ pub(super) fn bits(input: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn introduced(value: &Literal) -> Result<Vec<u8>> {
+pub(super) fn introduced(e: &Expr) -> Result<Vec<u8>> {
+    let Expr::Value(v) = e else {
+        return Err("expected string literal".into());
+    };
+    let value = &v.value;
     match value {
         Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s) => {
             Ok(s.as_bytes().to_vec())

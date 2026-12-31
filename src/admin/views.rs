@@ -109,15 +109,16 @@ impl Database {
         };
         if source.with.is_some()
             || source.order_by.is_some()
-            || source.limit.is_some()
+            || source.limit_clause.is_some()
             || view.distinct.is_some()
             || view.having.is_some()
             || !matches!(&view.group_by,GroupByExpr::Expressions(e,_) if e.is_empty())
             || consumer.projection.iter().any(|p| match p {
                 SelectItem::Wildcard(_) => true,
-                SelectItem::QualifiedWildcard(owner, _) => {
-                    query::wildcard_matches(Some(owner), alias)
-                }
+                SelectItem::QualifiedWildcard(
+                    SelectItemQualifiedWildcardKind::ObjectName(owner),
+                    _,
+                ) => query::wildcard_matches(Some(owner), alias),
                 _ => false,
             })
         {
@@ -130,7 +131,7 @@ impl Database {
                     needed.insert(id.value.to_ascii_lowercase());
                 }
                 Expr::CompoundIdentifier(ids) if ids.len() >= 2 => {
-                    let owner = ObjectName(ids[..ids.len() - 1].to_vec());
+                    let owner = ObjectName::from(ids[..ids.len() - 1].to_vec());
                     if query::wildcard_matches(Some(&owner), alias) {
                         needed.insert(ids.last().unwrap().value.to_ascii_lowercase());
                     }
@@ -142,9 +143,11 @@ impl Database {
         // USING identifiers are not expressions in the parser's syntax tree.
         for join in consumer.from.iter().flat_map(|f| &f.joins) {
             if let JoinOperator::Inner(JoinConstraint::Using(keys))
-            | JoinOperator::LeftOuter(JoinConstraint::Using(keys)) = &join.join_operator
+            | JoinOperator::Join(JoinConstraint::Using(keys))
+            | JoinOperator::LeftOuter(JoinConstraint::Using(keys))
+            | JoinOperator::Left(JoinConstraint::Using(keys)) = &join.join_operator
             {
-                needed.extend(keys.iter().map(|k| k.value.to_ascii_lowercase()));
+                needed.extend(keys.iter().map(|k| k.to_string().to_ascii_lowercase()));
             }
         }
         // Only declaration-resolvable projections can be reduced safely.
@@ -181,7 +184,7 @@ impl Database {
         for (item, (_, name)) in select.projection.iter_mut().zip(fields) {
             if !needed.contains(&name.to_ascii_lowercase()) {
                 *item = SelectItem::ExprWithAlias {
-                    expr: Expr::Value(Literal::Null),
+                    expr: Expr::Value(Literal::Null.into()),
                     alias: Ident::new(name),
                 };
             }
@@ -192,14 +195,22 @@ impl Database {
     pub(crate) fn check_view_sources(&self, query: &Query, creating: bool) -> Result<()> {
         let check = visit_relations(query, |name| {
             let db = if name.0.len() == 2 {
-                &name.0[0].value
+                &name.0[0].as_ident().expect("MySQL identifier").value
             } else {
                 self.schema()
             };
             if name.0.len() > 2
-                || !self
-                    .server
-                    .permits("SELECT", db, &name.0.last().unwrap().value)
+                || !self.server.permits(
+                    "SELECT",
+                    db,
+                    &name
+                        .0
+                        .last()
+                        .unwrap()
+                        .as_ident()
+                        .expect("MySQL identifier")
+                        .value,
+                )
             {
                 ControlFlow::Break(())
             } else {
@@ -235,7 +246,11 @@ impl Database {
                 return self.tables.contains_key(&key);
             };
             query = &view.query;
-            db = target.0[0].value.clone();
+            db = target.0[0]
+                .as_ident()
+                .expect("MySQL identifier")
+                .value
+                .clone();
         }
         false
     }
@@ -503,7 +518,7 @@ fn writable_view<'a>(q: &'a Query, db: &str) -> Result<(ObjectName, &'a Select)>
             && s.from[0].joins.is_empty()
             && s.distinct.is_none()
             && matches!(&s.group_by,GroupByExpr::Expressions(e,_) if e.is_empty())
-            && q.limit.is_none()
+            && q.limit_clause.is_none()
             && q.with.is_none()
             && s.having.is_none(),
         NOT_UPDATABLE,
@@ -514,7 +529,10 @@ fn writable_view<'a>(q: &'a Query, db: &str) -> Result<(ObjectName, &'a Select)>
     };
     let mut base = name.clone();
     if base.0.len() == 1 {
-        base.0.insert(0, Ident::new(db));
+        base.0.insert(
+            0,
+            sqlparser::ast::ObjectNamePart::Identifier(Ident::new(db)),
+        );
     }
     Ok((base, s))
 }

@@ -37,21 +37,27 @@ impl Table {
             let field = self.indexes[key].fields[0];
             definition
                 .constraints
-                .push(TableConstraint::FulltextOrSpatial {
-                    fulltext: false,
-                    index_type_display: KeyOrIndexDisplay::Key,
-                    opt_index_name: Some(syntax::show_ident(key, quote)),
-                    columns: vec![definition.columns[field].name.clone()],
-                });
+                .push(TableConstraint::FulltextOrSpatial(
+                    FullTextOrSpatialConstraint {
+                        fulltext: false,
+                        index_type_display: KeyOrIndexDisplay::Key,
+                        opt_index_name: Some(syntax::show_ident(key, quote)),
+                        columns: vec![definition.columns[field].name.clone().into()],
+                    },
+                ));
         }
         if !self.options.disabled_checks.is_empty() {
             for column in &mut definition.columns {
                 column.options.retain(|o| {
                     if let ColumnOption::Check(e) = &o.option {
-                        definition.constraints.push(TableConstraint::Check {
-                            name: o.name.clone(),
-                            expr: Box::new(e.clone()),
-                        });
+                        definition
+                            .constraints
+                            .push(TableConstraint::Check(CheckConstraint {
+                                enforced: Default::default(),
+                                no_inherit: Default::default(),
+                                name: o.name.clone(),
+                                expr: e.expr.clone(),
+                            }));
                         return false;
                     }
                     true
@@ -66,6 +72,9 @@ impl Table {
             }
             self.display_definition(&mut definition, quote);
             for ident in &mut definition.name.0 {
+                let ObjectNamePart::Identifier(ident) = ident else {
+                    continue;
+                };
                 ident.quote_style = syntax::show_quote(&ident.value, quote);
             }
             for column in &mut definition.columns {
@@ -73,11 +82,17 @@ impl Table {
             }
             for key in &mut definition.constraints {
                 match key {
-                    TableConstraint::FulltextOrSpatial { columns, .. }
-                    | TableConstraint::PrimaryKey { columns, .. }
-                    | TableConstraint::Unique { columns, .. }
-                    | TableConstraint::Index { columns, .. } => {
+                    TableConstraint::FulltextOrSpatial(FullTextOrSpatialConstraint {
+                        columns,
+                        ..
+                    })
+                    | TableConstraint::PrimaryKey(PrimaryKeyConstraint { columns, .. })
+                    | TableConstraint::Unique(UniqueConstraint { columns, .. })
+                    | TableConstraint::Index(IndexConstraint { columns, .. }) => {
                         for column in columns {
+                            let Some(column) = index_id_mut(column) else {
+                                continue;
+                            };
                             column.quote_style = syntax::show_quote(&column.value, quote);
                         }
                     }
@@ -102,13 +117,17 @@ impl Table {
                     }
                     Ident::new(sql)
                 })
+                .map(IndexColumn::from)
                 .collect();
-            definition.constraints.push(TableConstraint::Index {
-                display_as_key: true,
-                name: Some(syntax::show_ident(&idx.label, quote)),
-                index_type: None,
-                columns,
-            });
+            definition
+                .constraints
+                .push(TableConstraint::Index(IndexConstraint {
+                    index_options: Default::default(),
+                    display_as_key: true,
+                    name: Some(syntax::show_ident(&idx.label, quote)),
+                    index_type: None,
+                    columns,
+                }));
         }
         for (i, column) in definition.columns.iter_mut().enumerate() {
             if self.options.unsigned_decimals.contains(&column.name.value.to_ascii_lowercase()) {
@@ -129,6 +148,19 @@ impl Table {
             }
         }
         let mut sql = definition.to_string();
+        if let CreateTableOptions::Plain(opts) = &definition.table_options {
+            if let Some(prefix) = sql.strip_suffix(&definition.table_options.to_string()) {
+                let suffix = opts
+                    .iter()
+                    .map(|opt| match opt {
+                        SqlOption::KeyValue { key, value } => format!("{key}={value}"),
+                        other => other.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                sql = format!("{prefix}{suffix}");
+            }
+        }
         // Use AST boundaries so commas inside types and literals stay intact.
         if display {
             let mut fields = definition
@@ -176,7 +208,7 @@ impl Table {
                 .iter()
                 .map(|key| {
                     let mut s = key.to_string();
-                    if let TableConstraint::Check { name: Some(n), .. } = key {
+                    if let TableConstraint::Check(CheckConstraint { name: Some(n), .. }) = key {
                         if self
                             .options
                             .disabled_checks
@@ -185,10 +217,14 @@ impl Table {
                             s.push_str(" NOT ENFORCED");
                         }
                     }
-                    if let TableConstraint::FulltextOrSpatial { fulltext: true, columns, .. }
-                    | TableConstraint::Index { columns, .. }
-                    | TableConstraint::Unique { columns, .. }
-                    | TableConstraint::PrimaryKey { columns, .. } = key
+                    if let TableConstraint::FulltextOrSpatial(FullTextOrSpatialConstraint {
+                        fulltext: true,
+                        columns,
+                        ..
+                    })
+                    | TableConstraint::Index(IndexConstraint { columns, .. })
+                    | TableConstraint::Unique(UniqueConstraint { columns, .. })
+                    | TableConstraint::PrimaryKey(PrimaryKeyConstraint { columns, .. }) = key
                     {
                         let name = index_ddl::name_of(key).unwrap_or_else(|| "primary".into());
                         let raw = columns
@@ -199,7 +235,12 @@ impl Table {
                         let parts = columns
                             .iter()
                             .map(|col| {
-                                let key = (name.clone(), col.value.to_ascii_lowercase());
+                                let key = (
+                                    name.clone(),
+                                    index_id(col)
+                                        .map(|id| id.value.to_ascii_lowercase())
+                                        .unwrap_or_default(),
+                                );
                                 let mut part = col.to_string();
                                 if let Some(len) = self.options.prefixes.get(&key) {
                                     part.push_str(&format!("({len})"));
@@ -292,11 +333,13 @@ impl Table {
         let columns = fields
             .iter()
             .map(|&i| self.ddl().columns[i].name.clone())
+            .map(IndexColumn::from)
             .collect();
         self.index(name.clone(), fields, unique)?;
         let index_name = Some(Ident::with_quote('`', name));
         let constraint = if unique {
-            TableConstraint::Unique {
+            TableConstraint::Unique(UniqueConstraint {
+                include: Default::default(),
                 name: None,
                 index_name,
                 index_type_display: KeyOrIndexDisplay::Key,
@@ -305,14 +348,15 @@ impl Table {
                 index_options: vec![],
                 characteristics: None,
                 nulls_distinct: NullsDistinctOption::None,
-            }
+            })
         } else {
-            TableConstraint::Index {
+            TableConstraint::Index(IndexConstraint {
+                index_options: Default::default(),
                 display_as_key: true,
                 name: index_name,
                 index_type: None,
                 columns,
-            }
+            })
         };
         std::rc::Rc::make_mut(self.definition.as_mut().unwrap())
             .constraints
@@ -338,15 +382,26 @@ impl Table {
         let mut result = Table::default();
         for (a, b) in self.columns.iter().zip(&rhs.columns) {
             let required = match op {
+                SetOperator::Minus => return None,
                 SetOperator::Union => a.required && b.required,
                 SetOperator::Except => a.required,
                 SetOperator::Intersect => a.required || b.required,
             };
             let (kind, collation) = if a.kind == b.kind && a.collation == b.collation {
                 (a.kind.clone(), a.collation.clone())
-            } else if matches!(a.kind, DataType::Varbinary(Some(0))) {
+            } else if matches!(
+                a.kind,
+                DataType::Varbinary(Some(sqlparser::ast::BinaryLength::IntegerLength {
+                    length: 0
+                }))
+            ) {
                 (b.kind.clone(), b.collation.clone())
-            } else if matches!(b.kind, DataType::Varbinary(Some(0))) {
+            } else if matches!(
+                b.kind,
+                DataType::Varbinary(Some(sqlparser::ast::BinaryLength::IntegerLength {
+                    length: 0
+                }))
+            ) {
                 (a.kind.clone(), a.collation.clone())
             } else {
                 sets::union::merged_declaration((self, &a.name), (rhs, &b.name))?
@@ -394,9 +449,9 @@ fn projected_default(kind: &DataType, required: bool) -> Option<Cell> {
             let (_, scale) = precision(*spec).ok()?;
             Cell::Text(format!("{:.*}", scale as usize, 0.0))
         }
-        TinyInt(_) | UnsignedTinyInt(_) | SmallInt(_) | UnsignedSmallInt(_) | MediumInt(_)
-        | UnsignedMediumInt(_) | Int(_) | Integer(_) | BigInt(_) | UnsignedInt(_)
-        | UnsignedInteger(_) | UnsignedBigInt(_) => Num(0),
+        TinyInt(_) | TinyIntUnsigned(_) | SmallInt(_) | SmallIntUnsigned(_) | MediumInt(_)
+        | MediumIntUnsigned(_) | Int(_) | Integer(_) | BigInt(_) | IntUnsigned(_)
+        | IntegerUnsigned(_) | BigIntUnsigned(_) => Num(0),
         _ => Null,
     })
 }
@@ -495,7 +550,7 @@ impl Database {
                     } if with.recursive
                         && matches!(right.as_ref(), SetExpr::Select(step)
                             if step.from.iter().any(|s| matches!(&s.relation,TableFactor::Table {name,..}
-                            if name.0.len() == 1 && name.0[0].value == cte.alias.name.value))) =>
+                            if name.0.len() == 1 && name.0[0].as_ident().expect("MySQL identifier").value == cte.alias.name.value))) =>
                     {
                         Some(left)
                     }
@@ -557,6 +612,7 @@ impl Database {
             let nested;
             let (base, owner) = match factor {
                 TableFactor::Derived {
+                    sample: None,
                     lateral: false,
                     subquery,
                     alias: Some(alias),
@@ -570,7 +626,7 @@ impl Database {
                 TableFactor::Table { name, alias, .. } => {
                     let source = schema::parent(db, name).ok()?;
                     let cte = match name.0.as_slice() {
-                        [name] => ctes.get(&name.value),
+                        [name] => ctes.get(&name.as_ident().expect("MySQL identifier").value),
                         _ => None,
                     };
                     let base = if let Some(t) = cte {
@@ -591,7 +647,7 @@ impl Database {
             let start = scope.len();
             scope.extend(base.scope(&owner));
             for (i, mut field) in base.columns.iter().cloned().enumerate() {
-                if matches!(op, Some(JoinOperator::LeftOuter(_))) {
+                if matches!(op, Some(JoinOperator::LeftOuter(_) | JoinOperator::Left(_))) {
                     field.required = false;
                 }
                 fields.push(field);
@@ -599,7 +655,9 @@ impl Database {
             }
             if let Some(
                 JoinOperator::Inner(JoinConstraint::Using(names))
-                | JoinOperator::LeftOuter(JoinConstraint::Using(names)),
+                | JoinOperator::Join(JoinConstraint::Using(names))
+                | JoinOperator::LeftOuter(JoinConstraint::Using(names))
+                | JoinOperator::Left(JoinConstraint::Using(names)),
             ) = op
             {
                 query::using_keys(&mut scope, start, names, &mut order).ok()?;
@@ -610,8 +668,13 @@ impl Database {
         let mut output = Table::default();
         for item in &select.projection {
             let (expr, label) = match item {
+                SelectItem::ExprWithAliases { .. } => return None,
                 SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..) => {
-                    let owner = if let SelectItem::QualifiedWildcard(n, _) = item {
+                    let owner = if let SelectItem::QualifiedWildcard(
+                        SelectItemQualifiedWildcardKind::ObjectName(n),
+                        _,
+                    ) = item
+                    {
                         Some(n)
                     } else {
                         None
@@ -629,9 +692,10 @@ impl Database {
             };
             let mut column = if let Some(field) = lookup(expr) {
                 field.clone()
-            } else if let Expr::Value(
-                Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
-            ) = expr
+            } else if let Expr::Value(ValueWithSpan {
+                value: Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
+                ..
+            }) = expr
             {
                 Column {
                     name: s.clone(),
@@ -646,12 +710,20 @@ impl Database {
                         .unwrap_or(collation::DEFAULT)
                         .to_owned(),
                 }
-            } else if matches!(expr, Expr::Value(Literal::Null)) {
+            } else if matches!(
+                expr,
+                Expr::Value(ValueWithSpan {
+                    value: Literal::Null,
+                    ..
+                })
+            ) {
                 Column {
                     name: "NULL".into(),
                     required: false,
                     default: Null,
-                    kind: DataType::Varbinary(Some(0)),
+                    kind: DataType::Varbinary(Some(sqlparser::ast::BinaryLength::IntegerLength {
+                        length: 0,
+                    })),
                     collation: String::new(),
                 }
             } else {
@@ -666,7 +738,7 @@ impl Database {
                         field.scale.into(),
                     ))
                 } else if field.unsigned {
-                    DataType::UnsignedBigInt(None)
+                    DataType::BigIntUnsigned(None)
                 } else {
                     DataType::BigInt(None)
                 };
@@ -940,12 +1012,16 @@ impl Database {
                         Text("BASE TABLE".into()),
                         Text(engine.into()),
                         Num(t.rows.size() as i64),
-                        Text(match &t.ddl().comment {
-                            Some(
-                                CommentDef::WithEq(s)
-                                | CommentDef::WithoutEq(s)
-                                | CommentDef::AfterColumnDefsWithoutEq(s),
-                            ) => s.clone(),
+                        Text(match t.ddl().comment.as_ref().or_else(|| {
+                            let CreateTableOptions::Plain(options) = &t.ddl().table_options else {
+                                return None;
+                            };
+                            options.iter().find_map(|option| match option {
+                                SqlOption::Comment(comment) => Some(comment),
+                                _ => None,
+                            })
+                        }) {
+                            Some(CommentDef::WithEq(s) | CommentDef::WithoutEq(s)) => s.clone(),
                             None => String::new(),
                         }),
                         Text(
@@ -957,9 +1033,8 @@ impl Database {
                             }
                             .into(),
                         ),
-                        Text(t.ddl().collation.clone().unwrap_or_else(|| {
-                            t.ddl()
-                                .default_charset
+                        Text(ddl_option(t.ddl(), "COLLATE").unwrap_or_else(|| {
+                            ddl_option(t.ddl(), "DEFAULT CHARSET")
                                 .as_deref()
                                 .and_then(|cs| collation::conversion_mode(cs, false).ok())
                                 .unwrap_or(collation::DEFAULT)
@@ -1066,18 +1141,18 @@ impl Database {
                             }
                             DataType::Int(_)
                             | DataType::Integer(_)
-                            | DataType::UnsignedInt(_)
-                            | DataType::UnsignedInteger(_) => (Num(10), Num(0)),
+                            | DataType::IntUnsigned(_)
+                            | DataType::IntegerUnsigned(_) => (Num(10), Num(0)),
                             DataType::BigInt(_) => (Num(19), Num(0)),
-                            DataType::UnsignedBigInt(_) => (Num(20), Num(0)),
-                            DataType::SmallInt(_) | DataType::UnsignedSmallInt(_) => {
+                            DataType::BigIntUnsigned(_) => (Num(20), Num(0)),
+                            DataType::SmallInt(_) | DataType::SmallIntUnsigned(_) => {
                                 (Num(5), Num(0))
                             }
                             DataType::MediumInt(_) => (Num(7), Num(0)),
-                            DataType::UnsignedMediumInt(_) => (Num(8), Num(0)),
-                            DataType::Double | DataType::DoublePrecision => (Num(22), Null),
+                            DataType::MediumIntUnsigned(_) => (Num(8), Num(0)),
+                            DataType::Double(_) | DataType::DoublePrecision => (Num(22), Null),
                             DataType::Float(_) => (Num(12), Null),
-                            DataType::UnsignedTinyInt(_) => (Num(3), Num(0)),
+                            DataType::TinyIntUnsigned(_) => (Num(3), Num(0)),
                             DataType::TinyInt(_) | DataType::Boolean | DataType::Bool => {
                                 (Num(3), Num(0))
                             }
@@ -1166,7 +1241,7 @@ impl Database {
                         continue;
                     }
                     for fk in &t.ddl().constraints {
-                        let TableConstraint::ForeignKey {
+                        let TableConstraint::ForeignKey(ForeignKeyConstraint {
                             name: Some(n),
                             columns,
                             foreign_table,
@@ -1174,7 +1249,7 @@ impl Database {
                             on_update,
                             on_delete,
                             ..
-                        } = fk
+                        }) = fk
                         else {
                             continue;
                         };
@@ -1318,7 +1393,7 @@ impl Database {
                     let mut foreign = 0;
                     for k in &t.ddl().constraints {
                         match k {
-                            TableConstraint::Check { name: n, .. } => {
+                            TableConstraint::Check(CheckConstraint { name: n, .. }) => {
                                 checks += 1;
                                 emit(
                                     n.as_ref().map_or_else(
@@ -1328,9 +1403,9 @@ impl Database {
                                     "CHECK",
                                 );
                             }
-                            TableConstraint::ForeignKey { name: n, .. }
-                                if t.engine() == "INNODB" =>
-                            {
+                            TableConstraint::ForeignKey(ForeignKeyConstraint {
+                                name: n, ..
+                            }) if t.engine() == "INNODB" => {
                                 foreign += 1;
                                 emit(
                                     n.as_ref().map_or_else(
@@ -1515,20 +1590,31 @@ pub(super) fn generation_sql(expr: &Expr, display_quote: Option<bool>) -> String
     use BinaryOperator::{Arrow, LongArrow};
     match expr {
         Expr::Nested(e) => render(e),
-        Expr::Identifier(id) => syntax::show_ident(&id.value, display_quote.unwrap_or(true)).to_string(),
-        Expr::Value(Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s)) => {
-            let literal = Literal::SingleQuotedString(s.clone()).to_string().replace('\\', "\\\\");
+        Expr::Identifier(id) => {
+            syntax::show_ident(&id.value, display_quote.unwrap_or(true)).to_string()
+        }
+        Expr::Value(ValueWithSpan {
+            value: Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
+            ..
+        }) => {
+            let literal = Literal::SingleQuotedString(s.clone())
+                .to_string()
+                .replace('\\', "\\\\");
             if display_quote.is_some() {
                 format!("_utf8mb4{literal}")
             } else {
                 format!("_utf8mb4{}", literal.replace('\'', "\\'"))
             }
         }
-        Expr::IntroducedString { introducer, value }
-            if introducer.eq_ignore_ascii_case("_utf8mb4")
-                && matches!(value, Literal::SingleQuotedString(_) | Literal::DoubleQuotedString(_)) =>
+        Expr::Prefixed {
+            prefix: sqlparser::ast::Ident {
+                value: introducer, ..
+            },
+            value,
+        } if introducer.eq_ignore_ascii_case("_utf8mb4")
+            && matches!(&**value, Expr::Value(v) if matches!(v.value, Literal::SingleQuotedString(_) | Literal::DoubleQuotedString(_))) =>
         {
-            render(&Expr::Value(value.clone()))
+            render(value)
         }
         Expr::BinaryOp { left, op, right } => {
             let l = render(left);
@@ -2127,4 +2213,16 @@ impl Database {
         }
         json!({"rows":rows})
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn relay_definition_is_stable_after_reparsing() {
+    let mut db = Database::new();
+    db.execute("CREATE TABLE t(id INT PRIMARY KEY)", &[]).unwrap();
+    let sql = db.tables.values().next().unwrap().definition_sql();
+    assert_eq!(sql, sql.trim_end());
+    let mut restored = Database::new();
+    restored.execute(&sql, &[]).unwrap();
+    assert_eq!(restored.tables.values().next().unwrap().definition_sql(), sql);
 }

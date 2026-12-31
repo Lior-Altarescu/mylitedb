@@ -22,7 +22,13 @@ impl Part {
                     &target,
                     DataType::Char(Some(CharacterLength::IntegerLength { .. }))
                         | DataType::Decimal(_)
-                ) || matches!(&target, DataType::Custom(n,_) if matches!(n.to_string().to_ascii_lowercase().as_str(),"unsigned"|"signed")),
+                ) || matches!(
+                    &target,
+                    DataType::Signed
+                        | DataType::SignedInteger
+                        | DataType::Unsigned
+                        | DataType::UnsignedInteger
+                ),
                 "unsupported ARRAY cast type",
             )?;
             term = *source;

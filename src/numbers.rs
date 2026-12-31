@@ -62,15 +62,15 @@ pub(super) fn bounds(t: &DataType) -> Option<(i128, i128)> {
     use DataType::*;
     let (bits, signed) = match t {
         TinyInt(_) | Bool | Boolean => (8, true),
-        UnsignedTinyInt(_) => (8, false),
+        TinyIntUnsigned(_) => (8, false),
         SmallInt(_) => (16, true),
-        UnsignedSmallInt(_) => (16, false),
+        SmallIntUnsigned(_) => (16, false),
         MediumInt(_) => (24, true),
-        UnsignedMediumInt(_) => (24, false),
+        MediumIntUnsigned(_) => (24, false),
         Integer(_) | Int(_) => (32, true),
-        UnsignedInteger(_) | UnsignedInt(_) => (32, false),
+        IntegerUnsigned(_) | IntUnsigned(_) => (32, false),
         BigInt(_) => (64, true),
-        UnsignedBigInt(_) => (64, false),
+        BigIntUnsigned(_) => (64, false),
         _ => return None,
     };
     let end = 1i128 << (bits - i32::from(signed));

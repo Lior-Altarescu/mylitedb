@@ -527,9 +527,10 @@ pub(super) fn current(e: &Expr) -> Option<Result<Term>> {
         None | Some(FunctionArguments::None) => Some(0),
         Some(FunctionArguments::List(l)) => match l.args.as_slice() {
             [] => Some(0),
-            [FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(Literal::Number(n, _))))] => {
-                n.parse::<u32>().ok()
-            }
+            [FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(ValueWithSpan {
+                value: Literal::Number(n, _),
+                ..
+            })))] => n.parse::<u32>().ok(),
             _ => None,
         },
         _ => None,

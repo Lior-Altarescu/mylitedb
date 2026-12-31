@@ -42,11 +42,18 @@ impl Column {
         let mut required = source.is_none_or(|(_, _, required, _)| required);
         let mut fixed = false;
         let (kind, width) = match expr {
-            Expr::Value(Literal::Null) => (Kind::Null, 0),
-            Expr::Value(Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s)) => {
-                (Kind::Text, s.chars().count() as u64)
-            }
-            Expr::Value(Literal::HexStringLiteral(s)) => (Kind::Binary, (s.len() / 2) as u64),
+            Expr::Value(ValueWithSpan {
+                value: Literal::Null,
+                ..
+            }) => (Kind::Null, 0),
+            Expr::Value(ValueWithSpan {
+                value: Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
+                ..
+            }) => (Kind::Text, s.chars().count() as u64),
+            Expr::Value(ValueWithSpan {
+                value: Literal::HexStringLiteral(s),
+                ..
+            }) => (Kind::Binary, (s.len() / 2) as u64),
             _ => match source.map(|(_, kind, _, _)| kind) {
                 Some(kind @ (DataType::Char(length) | DataType::Varchar(length))) => {
                     fixed = matches!(kind, DataType::Char(_));
@@ -66,10 +73,10 @@ impl Column {
                     let field = table::union_number(expr, table)?;
                     required = field.required;
                     let bits = match kind {
-                        Some(TinyInt(_) | UnsignedTinyInt(_) | Bool | Boolean) => 8,
-                        Some(SmallInt(_) | UnsignedSmallInt(_)) => 16,
-                        Some(MediumInt(_) | UnsignedMediumInt(_)) => 24,
-                        Some(Int(_) | Integer(_) | UnsignedInt(_) | UnsignedInteger(_)) => 32,
+                        Some(TinyInt(_) | TinyIntUnsigned(_) | Bool | Boolean) => 8,
+                        Some(SmallInt(_) | SmallIntUnsigned(_)) => 16,
+                        Some(MediumInt(_) | MediumIntUnsigned(_)) => 24,
+                        Some(Int(_) | Integer(_) | IntUnsigned(_) | IntegerUnsigned(_)) => 32,
                         _ => 64,
                     };
                     let kind = if field.decimal {
@@ -360,10 +367,10 @@ pub(crate) fn fields(db: &Database, body: &SetExpr, charset: u16) -> Option<Vec<
 // Reuse set-operation promotion for projected view declarations, including
 // wildcard expansion and derived sources that have no live table binding.
 pub(crate) fn merged_declaration(
-    left: (&Table, &str),
-    right: (&Table, &str),
+    left: (&crate::table::Table, &str),
+    right: (&crate::table::Table, &str),
 ) -> Option<(DataType, String)> {
-    fn declared((table, name): (&Table, &str)) -> Option<Column> {
+    fn declared((table, name): (&crate::table::Table, &str)) -> Option<Column> {
         let item = SelectItem::UnnamedExpr(Expr::Identifier(Ident::new(name)));
         Column::projection(&item, Some(table))
     }
@@ -377,15 +384,15 @@ pub(crate) fn merged_declaration(
         Kind::Null => return None,
         Kind::Integer { bits, unsigned } => match (bits, unsigned) {
             (8, false) => TinyInt(None),
-            (8, true) => UnsignedTinyInt(None),
+            (8, true) => TinyIntUnsigned(None),
             (16, false) => SmallInt(None),
-            (16, true) => UnsignedSmallInt(None),
+            (16, true) => SmallIntUnsigned(None),
             (24, false) => MediumInt(None),
-            (24, true) => UnsignedMediumInt(None),
+            (24, true) => MediumIntUnsigned(None),
             (32, false) => Int(None),
-            (32, true) => UnsignedInt(None),
+            (32, true) => IntUnsigned(None),
             (_, false) => BigInt(None),
-            (_, true) => UnsignedBigInt(None),
+            (_, true) => BigIntUnsigned(None),
         },
         Kind::Decimal(scale) => Decimal(ExactNumberInfo::PrecisionAndScale(
             c.width.checked_sub(1 + u64::from(scale != 0))?,
@@ -403,7 +410,9 @@ pub(crate) fn merged_declaration(
             }
         }
         Kind::Binary if c.fixed => Binary(Some(c.width)),
-        Kind::Binary => Varbinary(Some(c.width)),
+        Kind::Binary => Varbinary(Some(sqlparser::ast::BinaryLength::IntegerLength {
+            length: c.width,
+        })),
     };
     Some((kind, c.mode.map(|(name, _)| name).unwrap_or_default()))
 }

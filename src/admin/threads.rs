@@ -108,7 +108,7 @@ pub(crate) fn statement_event(command: &program::Command) -> Option<(&'static st
     Some(match stmt {
         Query(_) => ("select", "Com_select"),
         Insert(_) => ("insert", "Com_insert"),
-        Update { .. } => ("update", "Com_update"),
+        Update(_) => ("update", "Com_update"),
         Delete(_) => ("delete", "Com_delete"),
         Commit { .. } => ("commit", "Com_commit"),
         Rollback { .. } => ("rollback", "Com_rollback"),

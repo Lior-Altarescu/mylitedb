@@ -4,7 +4,7 @@ impl Database {
     pub(super) fn check_references(&self, stmt: &Statement) -> Result<()> {
         let target = match stmt {
             Statement::CreateTable(table) => &table.name,
-            Statement::AlterTable { name, .. } => name,
+            Statement::AlterTable(sqlparser::ast::AlterTable { name, .. }) => name,
             _ => return Ok(()),
         };
         let key = self.table_key(target)?;
@@ -20,7 +20,7 @@ impl Database {
             )
         };
         let constraint = |item: &TableConstraint| {
-            if let TableConstraint::ForeignKey { foreign_table, .. } = item {
+            if let TableConstraint::ForeignKey(ForeignKeyConstraint { foreign_table, .. }) = item {
                 check(foreign_table)?;
             }
             Ok::<(), String>(())
@@ -28,7 +28,10 @@ impl Database {
         let inline = |col: &ColumnDef| {
             if !self.version.is_mysql8() {
                 for opt in &col.options {
-                    if let ColumnOption::ForeignKey { foreign_table, .. } = &opt.option {
+                    if let ColumnOption::ForeignKey(ForeignKeyConstraint {
+                        foreign_table, ..
+                    }) = &opt.option
+                    {
                         check(foreign_table)?;
                     }
                 }
@@ -38,10 +41,12 @@ impl Database {
         if let Statement::CreateTable(table) = stmt {
             table.constraints.iter().try_for_each(constraint)?;
             table.columns.iter().try_for_each(inline)?;
-        } else if let Statement::AlterTable { operations, .. } = stmt {
+        } else if let Statement::AlterTable(sqlparser::ast::AlterTable { operations, .. }) = stmt {
             for op in operations {
                 match op {
-                    AlterTableOperation::AddConstraint(item) => constraint(item)?,
+                    AlterTableOperation::AddConstraint {
+                        constraint: item, ..
+                    } => constraint(item)?,
                     AlterTableOperation::AddColumn { column_def, .. } => inline(column_def)?,
                     _ => {}
                 }

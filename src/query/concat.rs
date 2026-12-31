@@ -34,30 +34,31 @@ impl GroupConcat {
                 FunctionArgumentClause::OrderBy(keys) => {
                     for key in keys {
                         require(
-                            key.nulls_first.is_none() && key.with_fill.is_none(),
+                            key.options.nulls_first.is_none() && key.with_fill.is_none(),
                             "invalid GROUP_CONCAT ordering",
                         )?;
                         let term = match &key.expr {
-                            Expr::Value(Literal::Number(n, _))
-                                if n.bytes().all(|b| b.is_ascii_digit()) =>
-                            {
-                                n.parse::<usize>()
-                                    .ok()
-                                    .and_then(|i| i.checked_sub(1))
-                                    .and_then(|i| values.get(i))
-                                    .cloned()
-                                    .ok_or_else(|| {
-                                        format!("1054 42S22 Unknown column '{n}' in 'order clause'")
-                                    })?
-                            }
+                            Expr::Value(ValueWithSpan {
+                                value: Literal::Number(n, _),
+                                ..
+                            }) if n.bytes().all(|b| b.is_ascii_digit()) => n
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|i| i.checked_sub(1))
+                                .and_then(|i| values.get(i))
+                                .cloned()
+                                .ok_or_else(|| {
+                                    format!("1054 42S22 Unknown column '{n}' in 'order clause'")
+                                })?,
                             e => Term::bind(e, scope, params)?,
                         };
-                        order.push((term, key.asc.unwrap_or(true)));
+                        order.push((term, key.options.sort != Some(OrderBySort::Desc)));
                     }
                 }
-                FunctionArgumentClause::Separator(
-                    Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
-                ) => separator.clone_from(s),
+                FunctionArgumentClause::Separator(ValueWithSpan {
+                    value: Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
+                    ..
+                }) => separator.clone_from(s),
                 _ => return Err("invalid GROUP_CONCAT clause".into()),
             }
         }

@@ -169,7 +169,7 @@ impl Column {
         }
         if matches!(
             self.kind,
-            DataType::Float(_) | DataType::Double | DataType::DoublePrecision
+            DataType::Float(_) | DataType::Double(_) | DataType::DoublePrecision
         ) {
             *v = Real(
                 v.big()?
@@ -222,10 +222,10 @@ impl Column {
             (DataType::Int(_) | DataType::Integer(_), Num(n)) => i32::try_from(*n).is_ok(),
             (DataType::SmallInt(_), Num(n)) => i16::try_from(*n).is_ok(),
             (DataType::BigInt(_), Num(_)) => true,
-            (DataType::UnsignedInt(_) | DataType::UnsignedInteger(_), Num(n)) => {
+            (DataType::IntUnsigned(_) | DataType::IntegerUnsigned(_), Num(n)) => {
                 u32::try_from(*n).is_ok()
             }
-            (DataType::UnsignedBigInt(_), Num(n)) => *n >= 0,
+            (DataType::BigIntUnsigned(_), Num(n)) => *n >= 0,
             (DataType::Decimal(_), Fixed(_)) => true,
             (DataType::Enum(opts, _), Text(v)) => {
                 opts.iter().any(|x| matches!(x,EnumMember::Name(n) if n==v))
@@ -249,9 +249,13 @@ impl Column {
             ) => true,
             (DataType::Char(None), Text(t)) => t.chars().count() <= 1,
             (kind, Bytes(t)) => binary::width(kind).is_some_and(|n| t.len() as u64 <= n),
-            (DataType::Binary(Some(n)) | DataType::Varbinary(Some(n)), Text(t)) => {
-                t.len() as u64 <= *n
-            }
+            (
+                DataType::Binary(Some(n))
+                | DataType::Varbinary(Some(sqlparser::ast::BinaryLength::IntegerLength {
+                    length: n,
+                })),
+                Text(t),
+            ) => t.len() as u64 <= *n,
             (DataType::Float(_), Num(_) | Fixed(_)) => true,
             (DataType::Bit(n), Num(v)) => {
                 *v >= 0 && (*v == 0 || (64 - v.leading_zeros()) as u64 <= n.unwrap_or(1))
@@ -425,10 +429,10 @@ impl Table {
                 && c.query.is_none()
                 && !c.or_replace
                 && c.like.is_none()
-                && c.auto_increment_offset.is_none(),
+                && ddl_option(&c, "AUTO_INCREMENT").is_none(),
             "unsupported CREATE TABLE",
         )?;
-        if let Some(cs) = &c.default_charset {
+        if let Some(cs) = &ddl_option(&c, "DEFAULT CHARSET") {
             collation::conversion_mode(cs, false)?;
         }
         // Keep foreign key validation, SHOW CREATE and stored definitions
@@ -444,7 +448,7 @@ impl Table {
                 || !c
                     .constraints
                     .iter()
-                    .any(|constraint| matches!(constraint, TableConstraint::ForeignKey { .. })),
+                    .any(|constraint| matches!(constraint, TableConstraint::ForeignKey(_))),
             "1215 HY000 Cannot add foreign key constraint",
         )?;
         constraints::prepare(&mut c, &mut options)?;
@@ -456,7 +460,7 @@ impl Table {
             ..Self::default()
         };
         let mut keys = vec![];
-        for mut d in c.columns {
+        for mut d in std::mem::take(&mut c.columns) {
             // MySQL picks the smallest BLOB family member that fits BLOB(M).
             d.data_type = match d.data_type {
                 DataType::Binary(None) => DataType::Binary(Some(1)),
@@ -482,15 +486,15 @@ impl Table {
                     DataType::Int(_)
                         | DataType::Integer(_)
                         | DataType::MediumInt(_)
-                        | DataType::UnsignedMediumInt(_)
-                        | DataType::UnsignedSmallInt(_)
-                        | DataType::UnsignedTinyInt(_)
-                        | DataType::Double
+                        | DataType::MediumIntUnsigned(_)
+                        | DataType::SmallIntUnsigned(_)
+                        | DataType::TinyIntUnsigned(_)
+                        | DataType::Double(_)
                         | DataType::DoublePrecision
                         | DataType::BigInt(_)
-                        | DataType::UnsignedBigInt(_)
-                        | DataType::UnsignedInt(_)
-                        | DataType::UnsignedInteger(_)
+                        | DataType::BigIntUnsigned(_)
+                        | DataType::IntUnsigned(_)
+                        | DataType::IntegerUnsigned(_)
                         | DataType::JSON
                         | DataType::Decimal(_)
                         | DataType::Enum(_, _)
@@ -534,20 +538,27 @@ impl Table {
                 collation::conversion_mode(cs, false)?;
             }
             let collation = d
-                .collation
-                .as_ref()
+                .options
+                .iter()
+                .find_map(|o| {
+                    if let ColumnOption::Collation(n) = &o.option {
+                        Some(n)
+                    } else {
+                        None
+                    }
+                })
                 .map(ToString::to_string)
                 .or_else(|| {
                     if charset.is_some() {
                         None
                     } else {
-                        c.collation.clone()
+                        ddl_option(&c, "COLLATE")
                     }
                 })
                 .unwrap_or_else(|| {
                     charset
                         .as_deref()
-                        .or(c.default_charset.as_deref())
+                        .or(ddl_option(&c, "DEFAULT CHARSET").as_deref())
                         .and_then(|cs| collation::conversion_mode(cs, false).ok())
                         .unwrap_or(collation::DEFAULT)
                         .into()
@@ -602,10 +613,11 @@ impl Table {
                         column.default = Term::bind(&e, &vec![], &mut [].iter())?.eval(&[])?;
                         if matches!(
                             e,
-                            Expr::Value(
-                                Literal::HexStringLiteral(_)
-                                    | Literal::SingleQuotedByteStringLiteral(_)
-                            )
+                            Expr::Value(ValueWithSpan {
+                                value: Literal::HexStringLiteral(_)
+                                    | Literal::SingleQuotedByteStringLiteral(_),
+                                ..
+                            })
                         ) && (numbers::bounds(&column.kind).is_some()
                             || matches!(column.kind, DataType::Decimal(_)))
                         {
@@ -616,16 +628,16 @@ impl Table {
                             }
                         }
                     }
-                    ColumnOption::Unique { is_primary, .. } => keys.push((
-                        if is_primary {
-                            "PRIMARY".into()
-                        } else {
-                            column.name.clone()
-                        },
-                        vec![d.name.clone()],
+                    ColumnOption::PrimaryKey(_) => {
+                        keys.push(("PRIMARY".into(), vec![d.name.clone().into()], true, true))
+                    }
+                    ColumnOption::Unique(_) => keys.push((
+                        column.name.clone(),
+                        vec![d.name.clone().into()],
                         true,
-                        is_primary,
+                        false,
                     )),
+                    ColumnOption::Collation(_) => (),
                     ColumnOption::DialectSpecific(tokens)
                         if tokens.len() == 1
                             && tokens[0].to_string().eq_ignore_ascii_case("AUTO_INCREMENT") =>
@@ -672,14 +684,19 @@ impl Table {
         t.layout()?;
         for key in c.constraints {
             let spec = match key {
-                TableConstraint::FulltextOrSpatial {
+                TableConstraint::Exclude(_)
+                | TableConstraint::PrimaryKeyUsingIndex(_)
+                | TableConstraint::UniqueUsingIndex(_) => {
+                    return Err("unsupported constraint".into())
+                }
+                TableConstraint::FulltextOrSpatial(FullTextOrSpatialConstraint {
                     fulltext: false,
                     columns,
                     opt_index_name,
                     ..
-                } => {
+                }) => {
                     let name = opt_index_name
-                        .or_else(|| columns.first().cloned())
+                        .or_else(|| columns.first().and_then(index_id).cloned())
                         .ok_or("empty spatial index")?;
                     t.spatial(name.value, t.index_fields(&columns)?)?;
                     std::rc::Rc::make_mut(t.definition.as_mut().unwrap())
@@ -687,50 +704,62 @@ impl Table {
                         .retain(|k| {
                             !matches!(
                                 k,
-                                TableConstraint::FulltextOrSpatial {
+                                TableConstraint::FulltextOrSpatial(FullTextOrSpatialConstraint {
                                     fulltext: false,
                                     ..
-                                }
+                                })
                             )
                         });
                     continue;
                 }
-                TableConstraint::Check { .. } | TableConstraint::ForeignKey { .. } => continue,
-                TableConstraint::PrimaryKey { columns, .. } => {
+                TableConstraint::Check(_) | TableConstraint::ForeignKey(_) => continue,
+                TableConstraint::PrimaryKey(PrimaryKeyConstraint { columns, .. }) => {
                     ("PRIMARY".into(), columns, true, true)
                 }
-                TableConstraint::Unique {
+                TableConstraint::Unique(UniqueConstraint {
                     columns,
                     index_name,
                     name,
                     ..
-                } => (
+                }) => (
                     index_name.or(name).map_or_else(
-                        || columns.first().map(|n| n.value.clone()).unwrap_or_default(),
+                        || {
+                            columns
+                                .first()
+                                .and_then(index_id)
+                                .map(|n| n.value.clone())
+                                .unwrap_or_default()
+                        },
                         |n| n.value,
                     ),
                     columns,
                     true,
                     false,
                 ),
-                TableConstraint::Index { columns, name, .. } => (
+                TableConstraint::Index(IndexConstraint { columns, name, .. }) => (
                     name.map_or_else(
-                        || columns.first().map(|n| n.value.clone()).unwrap_or_default(),
+                        || {
+                            columns
+                                .first()
+                                .and_then(index_id)
+                                .map(|n| n.value.clone())
+                                .unwrap_or_default()
+                        },
                         |n| n.value,
                     ),
                     columns,
                     false,
                     false,
                 ),
-                TableConstraint::FulltextOrSpatial {
+                TableConstraint::FulltextOrSpatial(FullTextOrSpatialConstraint {
                     fulltext: true,
                     columns,
                     opt_index_name,
                     ..
-                } => {
+                }) => {
                     let name = opt_index_name
                         .as_ref()
-                        .or(columns.first())
+                        .or_else(|| columns.first().and_then(index_id))
                         .ok_or("empty fulltext index")?;
                     t.install_index(name.value.clone(), t.index_fields(&columns)?, false, true)?;
                     continue;
@@ -793,11 +822,11 @@ impl Table {
             _ => error,
         })
     }
-    fn index_fields(&self, names: &[Ident]) -> Result<Vec<usize>> {
+    fn index_fields(&self, names: &[IndexColumn]) -> Result<Vec<usize>> {
         let scope = self.scope("");
         names
             .iter()
-            .map(|n| Self::index_column(&scope, &Expr::Identifier(n.clone())))
+            .map(|n| Self::index_column(&scope, &n.column.expr))
             .collect()
     }
     fn fields(&self, names: &[Ident]) -> Result<Vec<usize>> {
@@ -1007,7 +1036,7 @@ impl Table {
                             c.kind,
                             DataType::Decimal(_)
                                 | DataType::Float(_)
-                                | DataType::Double
+                                | DataType::Double(_)
                                 | DataType::DoublePrecision
                         )
                     {
@@ -1190,7 +1219,7 @@ impl Table {
                 let scope = view.scope("");
                 i.columns
                     .iter()
-                    .map(|n| col(&scope, &Expr::Identifier(n.clone())))
+                    .map(|n| col(&scope, &Expr::Identifier(single(n)?.clone())))
                     .collect::<Result<_>>()?
             }
         } else if i.columns.is_empty() {
@@ -1198,7 +1227,7 @@ impl Table {
                 .filter(|&i| !self.hidden(i))
                 .collect()
         } else {
-            self.fields(&i.columns)?
+            self.fields(&column_names(&i.columns)?)?
         };
         require(
             fields
@@ -1234,7 +1263,7 @@ impl Table {
                 }
                 batch.push(exprs.iter().map(|e| match e {
                     Expr::Identifier(n) if n.quote_style.is_none() && n.value.eq_ignore_ascii_case("DEFAULT") => Ok(None),
-                    Expr::Function(f) if matches!(f.name.0.as_slice(), [n] if n.value.eq_ignore_ascii_case("sleep")) => {
+                    Expr::Function(f) if matches!(f.name.0.as_slice(), [n] if n.as_ident().expect("MySQL identifier").value.eq_ignore_ascii_case("sleep")) => {
                         delay = delay.checked_add(Database::sleep_duration(f, args)?)
                             .ok_or("1210 HY000 Incorrect arguments to sleep.")?;
                         Ok(Some(Num(0)))
@@ -1244,13 +1273,20 @@ impl Table {
             }
             if let Err(error) = db.wait_for_sleep(delay, crate::INSERT_SLEEP_PENDING) {
                 if error == crate::INSERT_SLEEP_PENDING {
-                    db.hold_insert_target(db.table_key(&i.table_name)?);
+                    db.hold_insert_target(db.table_key(match &i.table {
+                        TableObject::TableName(n) => n,
+                        _ => return Err("unsupported insert target".into()),
+                    })?);
                 }
                 return Err(error);
             }
             batch
         };
-        let table = &table_name(&i.table_name)?.value;
+        let table = &table_name(match &i.table {
+            TableObject::TableName(n) => n,
+            _ => return Err("unsupported insert target".into()),
+        })?
+        .value;
         let mut edits = vec![];
         if let Some(action) = i.on {
             let OnInsert::DuplicateKeyUpdate(assignments) = action else {
@@ -1651,7 +1687,10 @@ pub(crate) fn cast(mut value: Cell, kind: &DataType) -> Result<Cell> {
     }
     if matches!(value, Document(_)) {
         match kind {
-            DataType::Custom(n, _) if matches!(n.to_string().to_ascii_uppercase().as_str(), "SIGNED" | "UNSIGNED") => {
+            DataType::Signed
+            | DataType::SignedInteger
+            | DataType::Unsigned
+            | DataType::UnsignedInteger => {
                 value = document::numeric_cast(&value, true)?;
             }
             DataType::Decimal(_) => value = document::numeric_cast(&value, false)?,
@@ -1659,13 +1698,13 @@ pub(crate) fn cast(mut value: Cell, kind: &DataType) -> Result<Cell> {
         }
     }
     match kind {
-        DataType::Custom(n, _) if n.to_string().eq_ignore_ascii_case("signed") => {
+        DataType::Signed | DataType::SignedInteger => {
             if let Unsigned(n) = value {
                 return Ok(Num(n as i64));
             }
             return value.raw().integer(i64::MIN as i128, i64::MAX as i128);
         }
-        DataType::Custom(n, _) if n.to_string().eq_ignore_ascii_case("unsigned") => {
+        DataType::Unsigned | DataType::UnsignedInteger => {
             if let Num(n) = value {
                 if n < 0 {
                     return Ok(Unsigned(n as u64));

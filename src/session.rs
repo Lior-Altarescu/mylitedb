@@ -313,8 +313,11 @@ impl Database {
             for ((name, alias), target) in sources.iter().zip(&mut targets) {
                 if let Some(of) = &lock.of {
                     let selected = match of.0.as_slice() {
-                        [n] => n.value == *alias,
-                        [db, n] => schema::parts(name).0 == db.value && n.value == *alias,
+                        [n] => n.as_ident().expect("MySQL identifier").value == *alias,
+                        [db, n] => {
+                            schema::parts(name).0 == db.as_ident().expect("MySQL identifier").value
+                                && n.as_ident().expect("MySQL identifier").value == *alias
+                        }
                         _ => false,
                     };
                     if !selected {
@@ -368,13 +371,18 @@ impl Database {
         let mut params = args.iter();
         let filter = predicate(s.selection.as_ref(), &scope, &mut params)?;
         let mut ids = t.matching(&filter)?;
-        if q.limit.is_some() {
+        if q.limit_clause.is_some() {
             let (limit, offset) = query::page_bounds(q, &mut params)?;
             if let Some(order) = &q.order_by {
                 let keys = order
-                    .exprs
+                    .expressions()
                     .iter()
-                    .map(|e| Ok((col(&scope, &e.expr)?, e.asc.unwrap_or(true))))
+                    .map(|e| {
+                        Ok((
+                            col(&scope, &e.expr)?,
+                            e.options.sort != Some(OrderBySort::Desc),
+                        ))
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 ids.sort_by(|a, b| {
                     let (l, r) = (t.rows.get(a).unwrap(), t.rows.get(b).unwrap());
@@ -400,7 +408,7 @@ impl Database {
         Ok((matches!(
             self.effective_isolation(),
             TransactionIsolationLevel::RepeatableRead | TransactionIsolationLevel::Serializable
-        ) && q.limit.is_none())
+        ) && q.limit_clause.is_none())
         .then_some((name, filter)))
     }
     pub fn claimed_gtids(&self) -> Vec<(String, u64)> {
@@ -477,10 +485,10 @@ impl Database {
             || matches!(
                 &c,
                 Command::Sql(
-                    Statement::SetTransaction { .. }
-                        | Statement::SetVariable { .. }
-                        | Statement::SetNames { .. }
-                        | Statement::SetNamesDefault {},
+                    Statement::Set(sqlparser::ast::Set::SetTransaction { .. })
+                        | Statement::Set(sqlparser::ast::Set::SingleAssignment { .. })
+                        | Statement::Set(sqlparser::ast::Set::SetNames { .. })
+                        | Statement::Set(sqlparser::ast::Set::SetNamesDefault {}),
                     _
                 )
             );
@@ -557,7 +565,7 @@ impl Database {
         );
         let dml = matches!(
             &c,
-            Command::Sql(Insert(_) | Update { .. } | Delete(_) | Call(_), _)
+            Command::Sql(Insert(_) | Update(_) | Delete(_) | Call(_), _)
         );
         let account = matches!(&c, Command::Admin(t) if admin::account_change(t));
         let ddl = account
@@ -566,10 +574,10 @@ impl Database {
                 Command::Program(..)
                     | Command::Sql(
                         CreateDatabase { .. }
-                            | CreateView { .. }
-                            | AlterTable { .. }
+                            | CreateView(_)
+                            | AlterTable(_)
                             | CreateIndex(_)
-                            | Truncate { .. }
+                            | Truncate(_)
                             | Drop { .. }
                             | CreateTable(_),
                         _
@@ -594,7 +602,7 @@ impl Database {
                     self.check_sql_prepare_state()?;
                     return self.run_command(c, args, arrays, prepared);
                 }
-                Command::Sql(SetVariable { .. }, _) => {
+                Command::Sql(Set(sqlparser::ast::Set::SingleAssignment { .. }), _) => {
                     return Err("1235 42000 Unsupported command with explicit GTID".into())
                 }
                 _ => return self.run_command(c, args, arrays, prepared),
@@ -804,11 +812,11 @@ impl Database {
             return self.prepared_control(control, args, arrays);
         }
         if let Command::Sql(
-            Statement::SetVariable {
-                variables: OneOrManyWithParens::One(name),
-                value,
+            Statement::Set(sqlparser::ast::Set::SingleAssignment {
+                variable: name,
+                values: value,
                 ..
-            },
+            }),
             _,
         ) = &c
         {
@@ -849,10 +857,10 @@ impl Database {
             Command::Program(..)
                 | Command::Sql(
                     CreateDatabase { .. }
-                        | CreateView { .. }
-                        | AlterTable { .. }
+                        | CreateView(_)
+                        | AlterTable(_)
                         | CreateIndex(_)
-                        | Truncate { .. }
+                        | Truncate(_)
                         | Drop {
                             temporary: false,
                             ..
@@ -878,22 +886,22 @@ impl Database {
         // log belongs to this server only, outside table snapshots and replay.
         #[cfg(not(target_arch = "wasm32"))]
         if let Command::Sql(
-            Truncate {
+            Truncate(sqlparser::ast::Truncate {
                 table_names,
                 partitions: None,
-                only: false,
+                if_exists: false,
                 identity: None,
                 cascade: None,
                 on_cluster: None,
                 ..
-            },
+            }),
             _,
         ) = &c
         {
             if let [target] = table_names.as_slice() {
                 if matches!(target.name.0.as_slice(), [schema, name]
-                    if schema.value.eq_ignore_ascii_case("mysql")
-                        && name.value.eq_ignore_ascii_case("general_log"))
+                    if schema.as_ident().unwrap().value.eq_ignore_ascii_case("mysql")
+                        && name.as_ident().unwrap().value.eq_ignore_ascii_case("general_log"))
                 {
                     require(args.is_empty(), "unused parameters")?;
                     self.clear_general_log()?;
@@ -910,7 +918,13 @@ impl Database {
                 use std::ops::ControlFlow;
                 table_read = visit_relations(q.as_ref(), |name| {
                     let schema = if name.0.len() == 2 {
-                        Some(name.0[0].value.as_str())
+                        Some(
+                            name.0[0]
+                                .as_ident()
+                                .expect("MySQL identifier")
+                                .value
+                                .as_str(),
+                        )
                     } else {
                         self.catalog.as_deref()
                     };
@@ -933,7 +947,7 @@ impl Database {
             }
             access = matches!(
                 stmt,
-                Insert(_) | Update { .. } | Delete(_) | Savepoint { .. } | Call(_)
+                Insert(_) | Update(_) | Delete(_) | Savepoint { .. } | Call(_)
             ) || table_read;
             if self.manual_commit && access && self.transaction.is_none() {
                 self.refresh();
@@ -1016,7 +1030,7 @@ impl Database {
             || matches!(
                 &c,
                 Command::Sql(
-                    Statement::Insert(_) | Statement::Update { .. } | Statement::Delete(_),
+                    Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_),
                     _
                 )
             );
@@ -1136,16 +1150,16 @@ impl Database {
                         | ExplainTable { .. }
                         | ShowColumns { .. }
                         | ShowVariable { .. }
-                        | SetNames { .. }
-                        | SetNamesDefault {}
+                        | Set(sqlparser::ast::Set::SetNames { .. })
+                        | Set(sqlparser::ast::Set::SetNamesDefault {})
                         | ShowVariables { .. }
                         | ShowDatabases { .. }
                         | ShowTables { .. }
                         | ShowCreate { .. }
-                        | SetTransaction { .. }
-                        | SetVariable { .. }
+                        | Set(sqlparser::ast::Set::SetTransaction { .. })
+                        | Set(sqlparser::ast::Set::SingleAssignment { .. })
                         | Insert(_)
-                        | Update { .. }
+                        | Update(_)
                         | Delete(_)
                         | Call(_)
                         | StartTransaction { .. }
@@ -1206,7 +1220,7 @@ impl Database {
         // Share allocation counters even when transactions keep different read snapshots.
         let allocating = matches!(
             c,
-            Command::Sql(Insert(_) | Update { .. } | Delete(_) | Call(_), _)
+            Command::Sql(Insert(_) | Update(_) | Delete(_) | Call(_), _)
         );
         if allocating && active {
             if let Some(session) = &draft.shared {
@@ -1229,9 +1243,11 @@ impl Database {
                 LoggedQuery {
                     unqualified_table: match &c {
                         Command::Sql(CreateTable(t), _) => t.name.0.len() == 1,
-                        Command::Sql(AlterTable { name, .. }, _) => name.0.len() == 1,
+                        Command::Sql(AlterTable(sqlparser::ast::AlterTable { name, .. }), _) => {
+                            name.0.len() == 1
+                        }
                         Command::Sql(CreateIndex(index), _) => index.table_name.0.len() == 1,
-                        Command::Sql(Truncate { table_names, .. }, _) => {
+                        Command::Sql(Truncate(sqlparser::ast::Truncate { table_names, .. }), _) => {
                             table_names.iter().all(|t| t.name.0.len() == 1)
                         }
                         Command::Sql(
@@ -1256,7 +1272,7 @@ impl Database {
                         ) => names.first().and_then(|n| n.0.first()),
                         _ => None,
                     }
-                    .map(|ident| ident.value.clone()),
+                    .map(|ident| ident.as_ident().expect("MySQL identifier").value.clone()),
                     schema: draft.schema().to_owned(),
                     sql,
                     account: false,
@@ -1699,28 +1715,25 @@ impl Database {
     pub(super) fn capture_ddl(&self, sql: &str, cmd: &mut Command) {
         use Statement::*;
         let explicit = match cmd {
-            Command::Sql(CreateView { .. }, opts) => opts.view_definer.is_some(),
+            Command::Sql(CreateView(_), opts) => opts.view_definer.is_some(),
             Command::Program(program::Definition::Event(e), _) => e.definer.is_some(),
             Command::Program(program::Definition::Trigger(_, t, _), _) => t.definer.is_some(),
             Command::Program(program::Definition::Define(_, p), _) => p.security.definer.is_some(),
             Command::Program(program::Definition::Function(_, _, _, s), _) => s.definer.is_some(),
             _ => false,
         };
-        let needs_definer = !explicit
-            && matches!(
-                cmd,
-                Command::Program(..) | Command::Sql(CreateView { .. }, _)
-            );
+        let needs_definer =
+            !explicit && matches!(cmd, Command::Program(..) | Command::Sql(CreateView(_), _));
         let target = match cmd {
             Command::Program(_, text) => text,
             Command::Sql(stmt, opts)
                 if matches!(&*stmt,CreateTable(t) if !t.temporary && t.query.is_none())
                     || matches!(
                         stmt,
-                        AlterTable { .. }
-                            | CreateView { .. }
+                        AlterTable(_)
+                            | CreateView(_)
                             | CreateIndex(_)
-                            | Truncate { .. }
+                            | Truncate(_)
                             | CreateDatabase { .. }
                             | Drop {
                                 temporary: false,

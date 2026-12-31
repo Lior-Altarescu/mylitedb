@@ -85,10 +85,14 @@ fn labels(s: &Select, parts: Vec<&str>) -> Vec<(usize, String)> {
             inner = e;
         }
         let label = match inner {
-            Expr::Value(Literal::SingleQuotedString(t) | Literal::DoubleQuotedString(t)) => {
-                t.trim_start()
-            }
-            Expr::Value(Literal::Number(n, _)) => n,
+            Expr::Value(ValueWithSpan {
+                value: Literal::SingleQuotedString(t) | Literal::DoubleQuotedString(t),
+                ..
+            }) => t.trim_start(),
+            Expr::Value(ValueWithSpan {
+                value: Literal::Number(n, _),
+                ..
+            }) => n,
             Expr::Identifier(_) | Expr::CompoundIdentifier(_) => continue,
             _ => source,
         };
@@ -157,6 +161,7 @@ impl VisitorMut for NestedSources<'_> {
 
     fn pre_visit_table_factor(&mut self, table: &mut TableFactor) -> ControlFlow<()> {
         if let TableFactor::Derived {
+            sample: None,
             subquery,
             alias: Some(alias),
             ..

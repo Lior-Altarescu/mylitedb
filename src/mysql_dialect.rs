@@ -37,6 +37,21 @@ impl Dialect for MySqlDialect {
     fn supports_limit_comma(&self) -> bool {
         true
     }
+    fn supports_table_partitions(&self) -> bool {
+        true
+    }
+    fn supports_set_names(&self) -> bool {
+        true
+    }
+    fn supports_bitwise_shift_operators(&self) -> bool {
+        true
+    }
+    fn supports_alter_column_position(&self) -> bool {
+        true
+    }
+    fn supports_key_column_option(&self) -> bool {
+        true
+    }
     fn supports_create_table_select(&self) -> bool {
         true
     }
@@ -83,7 +98,7 @@ impl Dialect for MySqlDialect {
                         return Some(p.parse_value().map(|value| {
                             p.next_token();
                             Expr::Interval(Interval {
-                                value: Box::new(Expr::Value(value)),
+                                value: Box::new(Expr::Value(value.into())),
                                 leading_field: Some(DateTimeField::Custom(Ident::new(name))),
                                 leading_precision: None,
                                 last_field: None,
@@ -100,18 +115,18 @@ impl Dialect for MySqlDialect {
                     let value = Value::SingleQuotedByteStringLiteral(bits);
                     return Some(Ok(if introduced {
                         p.next_token();
-                        Expr::IntroducedString {
-                            introducer: w.value,
-                            value,
+                        Expr::Prefixed {
+                            prefix: sqlparser::ast::Ident::new(w.value),
+                            value: Box::new(Expr::Value(value.into())),
                         }
                     } else {
-                        Expr::Value(value)
+                        Expr::Value(value.into())
                     }));
                 }
             }
         }
         let op = match p.peek_token().token {
-            Token::Tilde => UnaryOperator::PGBitwiseNot,
+            Token::Tilde => UnaryOperator::BitwiseNot,
             Token::Minus => UnaryOperator::Minus,
             Token::Plus => UnaryOperator::Plus,
             _ => return None,

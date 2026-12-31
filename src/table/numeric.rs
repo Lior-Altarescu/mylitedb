@@ -16,7 +16,7 @@ pub(super) fn numeric_field<'a>(
     use DataType::*;
     let (decimal, precision, scale, unsigned, required) = match expr {
         Expr::UnaryOp {
-            op: UnaryOperator::PGBitwiseNot,
+            op: UnaryOperator::BitwiseNot,
             expr,
         } => (
             false,
@@ -73,10 +73,14 @@ pub(super) fn numeric_field<'a>(
             }
             return Some(field);
         }
-        Expr::Value(Literal::HexStringLiteral(_) | Literal::SingleQuotedByteStringLiteral(_)) => {
-            (false, 20, 0, true, true)
-        }
-        Expr::Value(Literal::Number(n, _)) => {
+        Expr::Value(ValueWithSpan {
+            value: Literal::HexStringLiteral(_) | Literal::SingleQuotedByteStringLiteral(_),
+            ..
+        }) => (false, 20, 0, true, true),
+        Expr::Value(ValueWithSpan {
+            value: Literal::Number(n, _),
+            ..
+        }) => {
             if n.contains(['e', 'E']) {
                 return None;
             } else if let Some((whole, fraction)) = n.split_once('.') {
@@ -136,15 +140,15 @@ pub(super) fn numeric_field<'a>(
             let column = lookup(expr)?;
             let (precision, unsigned) = match column.kind {
                 TinyInt(_) | Bool | Boolean => (3, false),
-                UnsignedTinyInt(_) => (3, true),
+                TinyIntUnsigned(_) => (3, true),
                 SmallInt(_) => (5, false),
-                UnsignedSmallInt(_) => (5, true),
+                SmallIntUnsigned(_) => (5, true),
                 MediumInt(_) => (8, false),
-                UnsignedMediumInt(_) => (8, true),
+                MediumIntUnsigned(_) => (8, true),
                 Int(_) | Integer(_) => (10, false),
-                UnsignedInt(_) | UnsignedInteger(_) => (10, true),
+                IntUnsigned(_) | IntegerUnsigned(_) => (10, true),
                 BigInt(_) => (19, false),
-                UnsignedBigInt(_) => (20, true),
+                BigIntUnsigned(_) => (20, true),
                 Decimal(spec) => {
                     let (precision, scale) = precision(spec).ok()?;
                     return Some(NumericField {

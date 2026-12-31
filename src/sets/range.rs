@@ -28,11 +28,18 @@ impl Offset {
             _ => (expr, None),
         };
         let cell = match value {
-            Expr::Value(Literal::Number(n, _)) => Cell::Text(n.clone()),
-            Expr::Value(Literal::SingleQuotedString(n)) if unit.is_some() => Cell::Text(n.clone()),
-            Expr::Value(Literal::Placeholder(p)) if p == "?" => {
-                Term::bind(value, &vec![], args)?.eval(&[])?
-            }
+            Expr::Value(ValueWithSpan {
+                value: Literal::Number(n, _),
+                ..
+            }) => Cell::Text(n.clone()),
+            Expr::Value(ValueWithSpan {
+                value: Literal::SingleQuotedString(n),
+                ..
+            }) if unit.is_some() => Cell::Text(n.clone()),
+            Expr::Value(ValueWithSpan {
+                value: Literal::Placeholder(p),
+                ..
+            }) if p == "?" => Term::bind(value, &vec![], args)?.eval(&[])?,
             Expr::UnaryOp {
                 op: UnaryOperator::Minus,
                 ..
@@ -99,7 +106,7 @@ fn range_type<'a>(term: &Term, kind: &impl Fn(usize) -> Option<&'a DataType>) ->
         if matches!(ty, Date | Datetime(_) | Timestamp(..) | Time(..)) {
             Ok(Temporal)
         } else if numbers::bounds(ty).is_some()
-            || matches!(ty, Decimal(_) | Float(_) | Double | DoublePrecision)
+            || matches!(ty, Decimal(_) | Float(_) | Double(_) | DoublePrecision)
         {
             Ok(Number)
         } else {

@@ -10,15 +10,15 @@ fn projected_column(field: &Value, outer: bool) -> Option<Column> {
     let flags = field["flags"].as_u64()?;
     let kind = match (field["type"].as_u64()?, flags & 32 != 0) {
         (1, false) => TinyInt(None),
-        (1, true) => UnsignedTinyInt(None),
+        (1, true) => TinyIntUnsigned(None),
         (2, false) => SmallInt(None),
-        (2, true) => UnsignedSmallInt(None),
+        (2, true) => SmallIntUnsigned(None),
         (9, false) => MediumInt(None),
-        (9, true) => UnsignedMediumInt(None),
+        (9, true) => MediumIntUnsigned(None),
         (3, false) => Int(None),
-        (3, true) => UnsignedInt(None),
+        (3, true) => IntUnsigned(None),
         (8, false) => BigInt(None),
-        (8, true) => UnsignedBigInt(None),
+        (8, true) => BigIntUnsigned(None),
         (252, _) => match (field["charset"] == 63, field["length"].as_u64()?) {
             (true, 255) => TinyBlob,
             (true, 65535) => Blob(None),
@@ -33,7 +33,11 @@ fn projected_column(field: &Value, outer: bool) -> Option<Column> {
         (ty @ (253 | 254), _) => {
             let length = field["length"].as_u64()?;
             if field["charset"] == 63 {
-                if ty == 254 { Binary(Some(length)) } else { Varbinary(Some(length)) }
+                if ty == 254 {
+                    Binary(Some(length))
+                } else {
+                    Varbinary(Some(sqlparser::ast::BinaryLength::IntegerLength { length }))
+                }
             } else {
                 // Bounded text fields are advertised in utf8mb4 bytes. SQL
                 // expression widths use the original character capacity.
@@ -43,8 +47,10 @@ fn projected_column(field: &Value, outer: bool) -> Option<Column> {
         }
         (246, false) => {
             let scale = field["decimals"].as_u64()?;
-            let digits = field["length"].as_u64()?.checked_sub(1 + u64::from(scale > 0))?;
-            Decimal(ExactNumberInfo::PrecisionAndScale(digits, scale))
+            let digits = field["length"]
+                .as_u64()?
+                .checked_sub(1 + u64::from(scale > 0))?;
+            Decimal(ExactNumberInfo::PrecisionAndScale(digits, scale as i64))
         }
         _ => return None,
     };
@@ -83,14 +89,19 @@ impl Database {
             )
         }) {
             let start = scope.len();
-            let outer = matches!(op, Some(JoinOperator::LeftOuter(_)));
+            let outer = matches!(op, Some(JoinOperator::LeftOuter(_) | JoinOperator::Left(_)));
             let projected = match factor {
-                TableFactor::Derived { lateral: false, subquery, alias: Some(alias) } => {
+                TableFactor::Derived {
+                    sample: None,
+                    lateral: false,
+                    subquery,
+                    alias: Some(alias),
+                } => {
                     let owner = &alias.name.value;
                     Some((owner, self.derived_fields(subquery, alias, owner, depth, outer && ordered, ctes)?))
                 }
                 TableFactor::Table { name, alias, .. } if name.0.len() == 1 => {
-                    let name = &name.0[0].value;
+                    let name = &name.0[0].as_ident().expect("MySQL identifier").value;
                     let owner = alias.as_ref().map_or(name, |a| &a.name.value);
                     ctes.get(name).map(|fields| {
                         let mut fields = fields.as_ref().clone();
@@ -122,7 +133,9 @@ impl Database {
             sources.push((source, outer));
             if let Some(
                 JoinOperator::Inner(JoinConstraint::Using(names))
-                | JoinOperator::LeftOuter(JoinConstraint::Using(names)),
+                | JoinOperator::Join(JoinConstraint::Using(names))
+                | JoinOperator::LeftOuter(JoinConstraint::Using(names))
+                | JoinOperator::Left(JoinConstraint::Using(names)),
             ) = op
             {
                 query::using_keys(&mut scope, start, names, &mut order).ok()?;
@@ -196,9 +209,13 @@ impl Database {
         let mut fields = Vec::new();
         for item in &select.projection {
             match item {
+                SelectItem::ExprWithAliases { .. } => return None,
                 SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..) => {
                     let owner = match item {
-                        SelectItem::QualifiedWildcard(n, _) => Some(n),
+                        SelectItem::QualifiedWildcard(
+                            SelectItemQualifiedWildcardKind::ObjectName(n),
+                            _,
+                        ) => Some(n),
                         _ => None,
                     };
                     for (physical, &sorted) in order.iter().enumerate() {
@@ -272,7 +289,8 @@ impl Database {
         let SetExpr::Select(select) = inner.body.as_ref() else {
             return None;
         };
-        let materialized = select.from.is_empty() || inner.limit.is_some()
+        let materialized = select.from.is_empty()
+            || inner.limit_clause.is_some()
             || select.distinct.is_some()
             || select.having.is_some()
             || !matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if keys.is_empty());
@@ -356,7 +374,7 @@ impl Database {
         let SetExpr::SetOperation { left, right, .. } = cte.query.body.as_ref() else { return None };
         let SetExpr::Select(step) = right.as_ref() else { return None };
         if !step.from.iter().any(|s| matches!(&s.relation, TableFactor::Table { name, .. }
-            if name.0.len() == 1 && name.0[0].value == cte.alias.name.value)) {
+            if name.0.len() == 1 && name.0[0].as_ident().expect("MySQL identifier").value == cte.alias.name.value)) {
             return None;
         }
         let mut anchor = cte.query.as_ref().clone();
@@ -370,7 +388,7 @@ impl Database {
                     SelectItem::ExprWithAlias {expr, alias} => (expr, alias.value.clone()),
                     _ => return None,
                 };
-                let Expr::Value(Literal::Number(n, _)) = e else { return None };
+                let Expr::Value(ValueWithSpan { value: Literal::Number(n, _), .. }) = e else { return None };
                 n.parse::<i64>().ok()?;
                 Some(json!({"name":label,"type":8,"length":n.len()+1,"flags":0,"decimals":0,"charset":63}))
             }).collect()
@@ -419,13 +437,22 @@ impl Database {
             if depth > 0 {
                 let name = || label.cloned().unwrap_or_else(|| expr.to_string());
                 match expr {
-                    Expr::Value(Literal::SingleQuotedString(text) | Literal::DoubleQuotedString(text)) => {
+                    Expr::Value(ValueWithSpan {
+                        value: Literal::SingleQuotedString(text) | Literal::DoubleQuotedString(text),
+                        ..
+                    }) => {
                         let mut field = string_result(text.chars().count() as u64 * 4, 1, charset);
                         field["name"] = json!(name());
                         return Some(field);
                     }
-                    Expr::Value(Literal::Number(..)) |
-                    Expr::UnaryOp { op: UnaryOperator::Minus | UnaryOperator::Plus, .. } => {
+                    Expr::Value(ValueWithSpan {
+                        value: Literal::Number(..),
+                        ..
+                    })
+                    | Expr::UnaryOp {
+                        op: UnaryOperator::Minus | UnaryOperator::Plus,
+                        ..
+                    } => {
                         let n = numeric::numeric_field(expr, &|_| None, false)?;
                         let length = n.precision + u32::from(!n.unsigned) + u32::from(n.scale > 0);
                         let flags = 1 | (u16::from(n.unsigned) << 5);
@@ -491,10 +518,14 @@ impl Database {
                     return None;
                 };
                 let width = match pattern {
-                    Expr::Value(
-                        Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
-                    ) => temporal::format::width(s),
-                    Expr::Value(Literal::Null) => 0,
+                    Expr::Value(ValueWithSpan {
+                        value: Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
+                        ..
+                    }) => temporal::format::width(s),
+                    Expr::Value(ValueWithSpan {
+                        value: Literal::Null,
+                        ..
+                    }) => 0,
                     _ => return None,
                 };
                 return Some(
@@ -521,7 +552,7 @@ impl Database {
             if func == "FROM_DAYS" {
                 let required = self.version.is_mysql8()
                     && matches!(&f.args,FunctionArguments::List(list)
-                    if matches!(list.args.first(),Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(Literal::Number(..) | Literal::SingleQuotedString(_)))))));
+                    if matches!(list.args.first(),Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(ValueWithSpan { value: Literal::Number(..) | Literal::SingleQuotedString(_), .. }))))));
                 return Some(
                     json!({"type":10,"length":10,"decimals":0,"flags":128+u32::from(required),"charset":63}),
                 );
@@ -582,9 +613,11 @@ impl Database {
             inherited
         };
         let from_cte = matches!(&source.relation, TableFactor::Table { name, .. }
-            if name.0.len() == 1 && ctes.contains_key(&name.0[0].value));
-        if from_cte || s.from.len() > 1 || !source.joins.is_empty()
-            || matches!(source.relation, TableFactor::Derived { .. })
+            if name.0.len() == 1 && ctes.contains_key(&name.0[0].as_ident().expect("MySQL identifier").value));
+        if from_cte
+            || s.from.len() > 1
+            || !source.joins.is_empty()
+            || matches!(source.relation, TableFactor::Derived { sample: None, .. })
         {
             return self.join_fields(s, ctes, depth, q.order_by.is_some());
         }
@@ -593,13 +626,33 @@ impl Database {
         let system_source = match &source.relation {
             TableFactor::Table { name, .. } => match name.0.as_slice() {
                 [db, table]
-                    if db.value.eq_ignore_ascii_case("information_schema")
-                        && table.value.eq_ignore_ascii_case("user_attributes") =>
+                    if db
+                        .as_ident()
+                        .expect("MySQL identifier")
+                        .value
+                        .eq_ignore_ascii_case("information_schema")
+                        && table
+                            .as_ident()
+                            .expect("MySQL identifier")
+                            .value
+                            .eq_ignore_ascii_case("user_attributes") =>
                 {
                     Some(("user_attributes", admin::ATTRIBUTE_COLUMNS))
                 }
-                [db, table] if db.value.eq_ignore_ascii_case("mysql") => {
-                    match table.value.to_ascii_lowercase().as_str() {
+                [db, table]
+                    if db
+                        .as_ident()
+                        .expect("MySQL identifier")
+                        .value
+                        .eq_ignore_ascii_case("mysql") =>
+                {
+                    match table
+                        .as_ident()
+                        .expect("MySQL identifier")
+                        .value
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
                         "general_log" => Some(("general_log", admin::GENERAL_LOG_COLUMNS)),
                         "user" => Some(("user", admin::USER_COLUMNS)),
                         "password_history" => Some(("password_history", admin::HISTORY_COLUMNS)),
@@ -654,6 +707,7 @@ impl Database {
         let mut fields = vec![];
         for item in &s.projection {
             let (expr, label) = match item {
+                SelectItem::ExprWithAliases { .. } => return None,
                 SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..) => {
                     for (i, c) in table.columns.iter().enumerate() {
                         if !table.hidden(i) {
@@ -734,21 +788,28 @@ fn binary_shape<'a>(expr: &Expr, lookup: &impl Fn(&Expr) -> Option<&'a Column>) 
     use BinaryOperator as Op;
     match expr {
         Expr::Nested(e) => binary_shape(e, lookup),
-        Expr::IntroducedString { introducer, value }
-            if introducer.eq_ignore_ascii_case("_binary") =>
-        {
-            Some(BinaryShape {
-                length: binary::introduced(value).ok()?.len() as u64,
-                required: true,
-                literal: false,
-            })
-        }
-        Expr::Value(Literal::SingleQuotedByteStringLiteral(bits)) => Some(BinaryShape {
+        Expr::Prefixed {
+            prefix: sqlparser::ast::Ident {
+                value: introducer, ..
+            },
+            value,
+        } if introducer.eq_ignore_ascii_case("_binary") => Some(BinaryShape {
+            length: binary::introduced(value).ok()?.len() as u64,
+            required: true,
+            literal: false,
+        }),
+        Expr::Value(ValueWithSpan {
+            value: Literal::SingleQuotedByteStringLiteral(bits),
+            ..
+        }) => Some(BinaryShape {
             length: bits.len().div_ceil(8) as u64,
             required: true,
             literal: true,
         }),
-        Expr::Value(Literal::HexStringLiteral(hex)) => Some(BinaryShape {
+        Expr::Value(ValueWithSpan {
+            value: Literal::HexStringLiteral(hex),
+            ..
+        }) => Some(BinaryShape {
             length: hex.len() as u64 / 2,
             required: true,
             literal: true,
@@ -769,9 +830,10 @@ fn binary_shape<'a>(expr: &Expr, lookup: &impl Fn(&Expr) -> Option<&'a Column>) 
             let FunctionArguments::List(args) = &f.args else {
                 return None;
             };
-            let [FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(
-                Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
-            )))] = args.args.as_slice()
+            let [FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(ValueWithSpan {
+                value: Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
+                ..
+            })))] = args.args.as_slice()
             else {
                 return None;
             };
@@ -782,7 +844,7 @@ fn binary_shape<'a>(expr: &Expr, lookup: &impl Fn(&Expr) -> Option<&'a Column>) 
             })
         }
         Expr::UnaryOp {
-            op: UnaryOperator::PGBitwiseNot,
+            op: UnaryOperator::BitwiseNot,
             expr,
         } => binary_shape(expr, lookup).filter(|s| !s.literal),
         Expr::BinaryOp {
@@ -880,12 +942,22 @@ fn conversion_width<'a>(expr: &Expr, lookup: &impl Fn(&Expr) -> Option<&'a Colum
                 Some((chars, width(mode)))
             }
         }
-        Expr::Value(Literal::Null) => Some((0, 1)),
-        Expr::Value(Literal::Placeholder(_)) => Some((16383, 4)),
-        Expr::Value(Literal::Number(n, _)) => Some((n.len() as u64 + 1, 1)),
-        Expr::Value(Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s)) => {
-            Some((s.chars().count() as u64, 4))
-        }
+        Expr::Value(ValueWithSpan {
+            value: Literal::Null,
+            ..
+        }) => Some((0, 1)),
+        Expr::Value(ValueWithSpan {
+            value: Literal::Placeholder(_),
+            ..
+        }) => Some((16383, 4)),
+        Expr::Value(ValueWithSpan {
+            value: Literal::Number(n, _),
+            ..
+        }) => Some((n.len() as u64 + 1, 1)),
+        Expr::Value(ValueWithSpan {
+            value: Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
+            ..
+        }) => Some((s.chars().count() as u64, 4)),
         _ => {
             if let Some(shape) = binary_shape(expr, lookup) {
                 return Some((shape.length, 1));
@@ -910,10 +982,19 @@ fn conversion_width<'a>(expr: &Expr, lookup: &impl Fn(&Expr) -> Option<&'a Colum
 fn constant_count(expr: &Expr) -> bool {
     use BinaryOperator as Op;
     match expr {
-        Expr::Value(Literal::Number(..) | Literal::Null | Literal::HexStringLiteral(_)
-            | Literal::SingleQuotedString(_) | Literal::DoubleQuotedString(_)) => true,
-        Expr::Nested(arg) | Expr::UnaryOp {
-            op: UnaryOperator::Plus | UnaryOperator::Minus, expr: arg,
+        Expr::Value(ValueWithSpan {
+            value:
+                Literal::Number(..)
+                | Literal::Null
+                | Literal::HexStringLiteral(_)
+                | Literal::SingleQuotedString(_)
+                | Literal::DoubleQuotedString(_),
+            ..
+        }) => true,
+        Expr::Nested(arg)
+        | Expr::UnaryOp {
+            op: UnaryOperator::Plus | UnaryOperator::Minus,
+            expr: arg,
         } => constant_count(arg),
         Expr::BinaryOp {
             left, right,
@@ -949,16 +1030,29 @@ fn computed_field<'a>(
             };
             Some(string_result(length, flags, charset))
         }
-        Expr::IntroducedString { introducer, .. }
-            if !introducer.eq_ignore_ascii_case("_binary") =>
-        {
-            introduced_field(expr, charset)
-        }
-        Expr::Value(Literal::NationalStringLiteral(_)) => introduced_field(expr, charset),
-        Expr::IntroducedString { .. }
-        | Expr::Value(Literal::SingleQuotedByteStringLiteral(_) | Literal::HexStringLiteral(_)) => {
+        Expr::Prefixed {
+            prefix: sqlparser::ast::Ident {
+                value: introducer, ..
+            },
+            ..
+        } if !introducer.eq_ignore_ascii_case("_binary") => introduced_field(expr, charset),
+        Expr::Value(ValueWithSpan {
+            value: Literal::NationalStringLiteral(_),
+            ..
+        }) => introduced_field(expr, charset),
+        Expr::Prefixed { .. }
+        | Expr::Value(ValueWithSpan {
+            value: Literal::SingleQuotedByteStringLiteral(_) | Literal::HexStringLiteral(_),
+            ..
+        }) => {
             let shape = binary_shape(expr, lookup)?;
-            let flags = if matches!(expr, Expr::Value(Literal::HexStringLiteral(_))) {
+            let flags = if matches!(
+                expr,
+                Expr::Value(ValueWithSpan {
+                    value: Literal::HexStringLiteral(_),
+                    ..
+                })
+            ) {
                 161
             } else {
                 129
@@ -970,7 +1064,7 @@ fn computed_field<'a>(
         }
         Expr::BinaryOp { .. }
         | Expr::UnaryOp {
-            op: UnaryOperator::PGBitwiseNot,
+            op: UnaryOperator::BitwiseNot,
             ..
         } => {
             if let Some(shape) = binary_shape(expr, lookup) {
@@ -1009,9 +1103,19 @@ fn computed_field<'a>(
             let [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))] = list.args.as_slice() else {
                 return None;
             };
-            let length = if matches!(arg, Expr::Convert { charset: Some(_), .. }
-                | Expr::Value(Literal::SingleQuotedString(_) | Literal::DoubleQuotedString(_)))
-                || lookup(arg).is_some_and(|c| matches!(c.kind, DataType::Char(_) | DataType::Varchar(_)) || text_capacity(&c.kind).is_some()) {
+            let length = if matches!(
+                arg,
+                Expr::Convert {
+                    charset: Some(_),
+                    ..
+                } | Expr::Value(ValueWithSpan {
+                    value: Literal::SingleQuotedString(_) | Literal::DoubleQuotedString(_),
+                    ..
+                })
+            ) || lookup(arg).is_some_and(|c| {
+                matches!(c.kind, DataType::Char(_) | DataType::Varchar(_))
+                    || text_capacity(&c.kind).is_some()
+            }) {
                 let (chars, bytes) = conversion_width(arg, lookup)?;
                 chars.checked_mul(bytes)?.checked_mul(8)?
             } else if let Some(shape) = binary_shape(arg, lookup) {
@@ -1044,10 +1148,14 @@ fn computed_field<'a>(
                     return None;
                 };
                 length += match value {
-                    Expr::Value(
-                        Literal::SingleQuotedString(text) | Literal::DoubleQuotedString(text),
-                    ) => text.chars().count() as u64,
-                    Expr::Value(Literal::Null) => 0,
+                    Expr::Value(ValueWithSpan {
+                        value: Literal::SingleQuotedString(text) | Literal::DoubleQuotedString(text),
+                        ..
+                    }) => text.chars().count() as u64,
+                    Expr::Value(ValueWithSpan {
+                        value: Literal::Null,
+                        ..
+                    }) => 0,
                     _ => return None,
                 };
             }
@@ -1074,9 +1182,25 @@ fn computed_field<'a>(
                 (1, false, None, arg(0)?)
             } else {
                 let input = arg(0)?;
-                let chars = if name == "REPEAT" { conversion_width(input, lookup)?.0 } else { 1 };
-                let binary = binary_shape(input, lookup).is_some() || matches!(input, Expr::Value(Literal::Null));
-                (chars, binary, lookup(input).map(|c| c.collation.as_str()), arg(1)?)
+                let chars = if name == "REPEAT" {
+                    conversion_width(input, lookup)?.0
+                } else {
+                    1
+                };
+                let binary = binary_shape(input, lookup).is_some()
+                    || matches!(
+                        input,
+                        Expr::Value(ValueWithSpan {
+                            value: Literal::Null,
+                            ..
+                        })
+                    );
+                (
+                    chars,
+                    binary,
+                    lookup(input).map(|c| c.collation.as_str()),
+                    arg(1)?,
+                )
             };
             // Parameter and column counts have a fixed maximum independent of the current row.
             let width = if binary { 1 } else { 4 };
@@ -1115,7 +1239,13 @@ fn computed_field<'a>(
                 let FunctionArg::Unnamed(FunctionArgExpr::Expr(arg)) = arg else {
                     return None;
                 };
-                if matches!(arg, Expr::Value(Literal::Null)) {
+                if matches!(
+                    arg,
+                    Expr::Value(ValueWithSpan {
+                        value: Literal::Null,
+                        ..
+                    })
+                ) {
                     continue;
                 }
                 let (capacity, width) = conversion_width(arg, lookup)?;
@@ -1155,16 +1285,16 @@ impl Table {
         let (ty, length, mut flags, decimals, cs): (u8, u32, u16, u32, u16) = match &c.kind {
             TinyInt(w) => (1, w.unwrap_or(4) as u32, 0, 0, 63),
             Bool | Boolean => (1, 1, 0, 0, 63),
-            UnsignedTinyInt(_) => (1, 3, 32, 0, 63),
+            TinyIntUnsigned(_) => (1, 3, 32, 0, 63),
             SmallInt(_) => (2, 6, 0, 0, 63),
-            UnsignedSmallInt(_) => (2, 5, 32, 0, 63),
+            SmallIntUnsigned(_) => (2, 5, 32, 0, 63),
             MediumInt(_) => (9, 9, 0, 0, 63),
-            UnsignedMediumInt(_) => (9, 8, 32, 0, 63),
+            MediumIntUnsigned(_) => (9, 8, 32, 0, 63),
             Int(_) | Integer(_) => (3, 11, 0, 0, 63),
-            UnsignedInt(_) | UnsignedInteger(_) => (3, 10, 32, 0, 63),
+            IntUnsigned(_) | IntegerUnsigned(_) => (3, 10, 32, 0, 63),
             BigInt(_) => (8, 20, 0, 0, 63),
-            UnsignedBigInt(_) => (8, 20, 32, 0, 63),
-            Double | DoublePrecision => (5, 22, 0, 31, 63),
+            BigIntUnsigned(_) => (8, 20, 32, 0, 63),
+            Double(_) | DoublePrecision => (5, 22, 0, 31, 63),
             Float(_) => (4, 12, 0, 31, 63),
             Decimal(spec) => {
                 let Ok((p, s)) = precision(*spec) else {
@@ -1202,7 +1332,11 @@ impl Table {
                 (16, width.unwrap_or(1) as u32, 32, 0, 63)
             }
             Binary(Some(n)) if *n <= 255 => (254, *n as u32, 128, 0, 63),
-            Varbinary(Some(n)) if *n <= 65535 => (253, *n as u32, 128, 0, 63),
+            Varbinary(Some(sqlparser::ast::BinaryLength::IntegerLength { length: n }))
+                if *n <= 65535 =>
+            {
+                (253, *n as u32, 128, 0, 63)
+            }
             Date => (10, 10, 128, 0, 63),
             Datetime(p) | Timestamp(p, _) => {
                 let d = p.unwrap_or(0) as u32;
@@ -1280,14 +1414,14 @@ impl Database {
         if !self.in_transaction() {
             self.refresh()
         }
-        let key = self.table_key(&insert.table_name)?;
+        let key = self.table_key(target_name(insert)?)?;
         let table = self.table(&key)?;
         let ids = if insert.columns.is_empty() {
             (0..table.columns.len())
                 .filter(|&i| !table.hidden(i))
                 .collect()
         } else {
-            table.fields(&insert.columns)?
+            table.fields(&column_names(&insert.columns)?)?
         };
         require(
             ids.iter().collect::<std::collections::HashSet<_>>().len() == ids.len(),
@@ -1388,7 +1522,7 @@ impl LocalLoad {
             let mut initial: Row = self.columns.iter().map(|c| c.default.clone()).collect();
             initial.resize(size + self.variables.len(), Null);
             initial.extend_from_slice(&self.session_values);
-            let parameter = Expr::Value(Literal::Placeholder("?".into()));
+            let parameter = Expr::Value(Literal::Placeholder("?".into()).into());
             for (input, width) in args.chunks_exact(self.width()).zip(widths) {
                 let mut row = initial.clone();
                 let mut missing = 0;
@@ -1445,7 +1579,7 @@ impl Column {
                 self.kind,
                 DataType::Decimal(_)
                     | DataType::Float(_)
-                    | DataType::Double
+                    | DataType::Double(_)
                     | DataType::DoublePrecision
             )
         {
@@ -1486,8 +1620,14 @@ fn epoch_field(f: &Function, table: Option<&Table>) -> Option<Value> {
     let (p, required) = match list.args.first() {
         None if unix => (0, true),
         Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))) => match arg {
-            Expr::Value(Literal::Null) => (0, false),
-            Expr::Value(Literal::SingleQuotedString(t) | Literal::DoubleQuotedString(t)) => {
+            Expr::Value(ValueWithSpan {
+                value: Literal::Null,
+                ..
+            }) => (0, false),
+            Expr::Value(ValueWithSpan {
+                value: Literal::SingleQuotedString(t) | Literal::DoubleQuotedString(t),
+                ..
+            }) => {
                 let scale = if from || temporal::datetime(t).is_err() {
                     6
                 } else {
@@ -1495,7 +1635,10 @@ fn epoch_field(f: &Function, table: Option<&Table>) -> Option<Value> {
                 };
                 (scale, true)
             }
-            Expr::Value(Literal::Number(n, _)) => (temporal::fraction_width(n), true),
+            Expr::Value(ValueWithSpan {
+                value: Literal::Number(n, _),
+                ..
+            }) => (temporal::fraction_width(n), true),
             Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
                 let id = match arg {
                     Expr::Identifier(i) => i,
@@ -1513,8 +1656,8 @@ fn epoch_field(f: &Function, table: Option<&Table>) -> Option<Value> {
                     DataType::Date if !from => 0,
                     DataType::Int(_)
                     | DataType::BigInt(_)
-                    | DataType::UnsignedInt(_)
-                    | DataType::UnsignedBigInt(_)
+                    | DataType::IntUnsigned(_)
+                    | DataType::BigIntUnsigned(_)
                         if from =>
                     {
                         0
@@ -1543,13 +1686,16 @@ fn epoch_field(f: &Function, table: Option<&Table>) -> Option<Value> {
 
 fn period_required<'a>(e: &Expr, lookup: &impl Fn(&Expr) -> Option<&'a Column>) -> bool {
     match e {
-        Expr::IntroducedString { .. }
-        | Expr::Value(Literal::HexStringLiteral(_) | Literal::SingleQuotedByteStringLiteral(_)) => {
-            true
-        }
-        Expr::Value(
-            Literal::Number(..) | Literal::SingleQuotedString(_) | Literal::DoubleQuotedString(_),
-        ) => true,
+        Expr::Prefixed { .. }
+        | Expr::Value(ValueWithSpan {
+            value: Literal::HexStringLiteral(_) | Literal::SingleQuotedByteStringLiteral(_),
+            ..
+        }) => true,
+        Expr::Value(ValueWithSpan {
+            value:
+                Literal::Number(..) | Literal::SingleQuotedString(_) | Literal::DoubleQuotedString(_),
+            ..
+        }) => true,
         Expr::Nested(expr) | Expr::UnaryOp { expr, .. } => period_required(expr, lookup),
         Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
             lookup(e).is_some_and(|c| c.required)
@@ -1560,8 +1706,14 @@ fn period_required<'a>(e: &Expr, lookup: &impl Fn(&Expr) -> Option<&'a Column>) 
 
 fn seconds_precision(arg: &Expr, table: Option<&Table>) -> u32 {
     match arg {
-        Expr::Value(Literal::Number(n, _)) => temporal::fraction_width(n),
-        Expr::Value(Literal::Null) => 0,
+        Expr::Value(ValueWithSpan {
+            value: Literal::Number(n, _),
+            ..
+        }) => temporal::fraction_width(n),
+        Expr::Value(ValueWithSpan {
+            value: Literal::Null,
+            ..
+        }) => 0,
         Expr::Nested(e) | Expr::UnaryOp { expr: e, .. } => seconds_precision(e, table),
         Expr::Identifier(id) => table
             .and_then(|t| {
@@ -1573,8 +1725,8 @@ fn seconds_precision(arg: &Expr, table: Option<&Table>) -> u32 {
                 DataType::Decimal(spec) => precision(spec).map_or(6, |(_, p)| p.min(6)),
                 DataType::Int(_)
                 | DataType::BigInt(_)
-                | DataType::UnsignedInt(_)
-                | DataType::UnsignedBigInt(_) => 0,
+                | DataType::IntUnsigned(_)
+                | DataType::BigIntUnsigned(_) => 0,
                 _ => 6,
             }),
         _ => 6,
@@ -1611,8 +1763,14 @@ fn arithmetic_field(
                         .kind,
                 )
             }
-            Expr::Value(Literal::Placeholder(_)) => Kind::Time(6),
-            Expr::Value(Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s)) => {
+            Expr::Value(ValueWithSpan {
+                value: Literal::Placeholder(_),
+                ..
+            }) => Kind::Time(6),
+            Expr::Value(ValueWithSpan {
+                value: Literal::SingleQuotedString(s) | Literal::DoubleQuotedString(s),
+                ..
+            }) => {
                 return Some((
                     Kind::Literal,
                     if s.bytes().any(|c| c.is_ascii_digit()) {

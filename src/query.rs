@@ -66,7 +66,11 @@ impl Output {
             };
         };
         let name = match f.name.0.as_slice() {
-            [n] => n.value.to_ascii_uppercase(),
+            [n] => n
+                .as_ident()
+                .expect("MySQL identifier")
+                .value
+                .to_ascii_uppercase(),
             _ => f.name.to_string().to_ascii_uppercase(),
         };
         if matches!(&f.args,FunctionArguments::List(a) if a.args.is_empty() && a.clauses.is_empty())
@@ -422,7 +426,7 @@ pub(super) fn aggregate_values<'a>(
 pub(super) fn using_keys(
     scope: &mut Scope,
     start: usize,
-    names: &[Ident],
+    names: &[ObjectName],
     wildcard_order: &mut Vec<usize>,
 ) -> Result<Vec<(usize, usize)>> {
     let mut keys = std::collections::BTreeSet::new();
@@ -430,7 +434,7 @@ pub(super) fn using_keys(
     let rhs = scope[start..].to_vec();
     let mut pairs = Vec::new();
     for name in names {
-        let field = Expr::Identifier(name.clone());
+        let field = Expr::Identifier(single(name)?.clone());
         let l = col(&left, &field)?;
         require(keys.insert(l), "1060 42S21 Duplicate USING column")?;
         let r = start + col(&rhs, &field)?;
@@ -450,8 +454,14 @@ pub(super) fn wildcard_matches(owner: Option<&ObjectName>, t: &str) -> bool {
     };
     let t = t.trim_start_matches('\0');
     match owner.0.as_slice() {
-        [name] => schema::parts(t).1 == name.value,
-        [db, name] => schema::parts(t) == (&db.value[..], &name.value[..]),
+        [name] => schema::parts(t).1 == name.as_ident().expect("MySQL identifier").value,
+        [db, name] => {
+            schema::parts(t)
+                == (
+                    &db.as_ident().expect("MySQL identifier").value[..],
+                    &name.as_ident().expect("MySQL identifier").value[..],
+                )
+        }
         _ => false,
     }
 }
@@ -484,9 +494,14 @@ fn projection<'a>(
     let mut labels = labels.iter().peekable();
     for (index, item) in items.iter().enumerate() {
         match item {
+            SelectItem::ExprWithAliases { .. } => return Err("multiple aliases unsupported".into()),
             SelectItem::Wildcard(opts) | SelectItem::QualifiedWildcard(_, opts) => {
                 require(opts.to_string().is_empty(), "unsupported wildcard")?;
-                let owner = if let SelectItem::QualifiedWildcard(n, _) = item {
+                let owner = if let SelectItem::QualifiedWildcard(
+                    SelectItemQualifiedWildcardKind::ObjectName(n),
+                    _,
+                ) = item
+                {
                     Some(n)
                 } else {
                     None
@@ -870,11 +885,27 @@ impl Database {
             if let TableFactor::Table { name, .. } = &mut factor {
                 if name.0.len() == 2 {
                     system = matches!(
-                        name.0[0].value.to_ascii_lowercase().as_str(),
+                        name.0[0]
+                            .as_ident()
+                            .expect("MySQL identifier")
+                            .value
+                            .to_ascii_lowercase()
+                            .as_str(),
                         "information_schema" | "mysql" | "performance_schema"
                     );
-                    if system && !name.0[0].value.eq_ignore_ascii_case("information_schema") {
-                        name.0[1].value = format!("{}.{}", name.0[0].value, name.0[1].value);
+                    if system
+                        && !name.0[0]
+                            .as_ident()
+                            .expect("MySQL identifier")
+                            .value
+                            .eq_ignore_ascii_case("information_schema")
+                    {
+                        let qualified = format!(
+                            "{}.{}",
+                            name.0[0].as_ident().expect("MySQL identifier").value,
+                            name.0[1].as_ident().expect("MySQL identifier").value
+                        );
+                        name.0[1] = ObjectNamePart::Identifier(Ident::new(qualified));
                     }
                     if system {
                         name.0.remove(0);
@@ -916,11 +947,14 @@ impl Database {
         let mut wildcard_order = Vec::new();
         for (factor, op) in s.from.iter().enumerate().flat_map(|(i, from)| {
             (i > 0)
-                .then_some((&from.relation, &JoinOperator::CrossJoin))
+                .then_some((
+                    &from.relation,
+                    &JoinOperator::CrossJoin(JoinConstraint::None),
+                ))
                 .into_iter()
                 .chain(from.joins.iter().map(|j| (&j.relation, &j.join_operator)))
         }) {
-            let metadata = matches!(factor,TableFactor::Table{name,..} if name.0.len()==2 && name.0[0].value.eq_ignore_ascii_case("information_schema"));
+            let metadata = matches!(factor,TableFactor::Table{name,..} if name.0.len()==2 && name.0[0].as_ident().expect("MySQL identifier").value.eq_ignore_ascii_case("information_schema"));
             let (n, a) = if metadata {
                 relation(factor)?
             } else {
@@ -945,19 +979,23 @@ impl Database {
             let start = scope.len();
             scope.extend(right.scope(&a));
             hidden.extend((0..scope.len() - start).map(|i| right.hidden(i)));
-            let outer = matches!(op, JoinOperator::LeftOuter(_));
+            let outer = matches!(op, JoinOperator::LeftOuter(_) | JoinOperator::Left(_));
             let mut on = None;
             let predicate = match op {
-                JoinOperator::CrossJoin | JoinOperator::Inner(JoinConstraint::None) => {
-                    Term::Const(Num(1))
-                }
+                JoinOperator::CrossJoin(JoinConstraint::None)
+                | JoinOperator::Inner(JoinConstraint::None)
+                | JoinOperator::Join(JoinConstraint::None) => Term::Const(Num(1)),
                 JoinOperator::Inner(JoinConstraint::On(e))
-                | JoinOperator::LeftOuter(JoinConstraint::On(e)) => {
+                | JoinOperator::Join(JoinConstraint::On(e))
+                | JoinOperator::LeftOuter(JoinConstraint::On(e))
+                | JoinOperator::Left(JoinConstraint::On(e)) => {
                     on = Some(e);
                     self.subterm(e, &scope, args)?
                 }
                 JoinOperator::Inner(JoinConstraint::Using(names))
-                | JoinOperator::LeftOuter(JoinConstraint::Using(names)) => {
+                | JoinOperator::Join(JoinConstraint::Using(names))
+                | JoinOperator::LeftOuter(JoinConstraint::Using(names))
+                | JoinOperator::Left(JoinConstraint::Using(names)) => {
                     let tests = using_keys(&mut scope, start, names, &mut wildcard_order)?
                         .into_iter()
                         .map(|(l, r)| {
@@ -1012,16 +1050,17 @@ impl Database {
                         match f.name.to_string().to_ascii_uppercase().as_str() {
                             "DATABASE" => {
                                 *expr = Expr::Value(
-                                    self.current_database().map_or(Literal::Null, |name| {
-                                        Literal::SingleQuotedString(name.into())
-                                    }),
+                                    self.current_database()
+                                        .map_or(Literal::Null, |name| {
+                                            Literal::SingleQuotedString(name.into())
+                                        })
+                                        .into(),
                                 );
                             }
                             "CONNECTION_ID" | "PS_CURRENT_THREAD_ID" => {
-                                *expr = Expr::Value(Literal::Number(
-                                    self.session_id.to_string(),
-                                    false,
-                                ));
+                                *expr = Expr::Value(
+                                    Literal::Number(self.session_id.to_string(), false).into(),
+                                );
                             }
                             _ => {}
                         }
@@ -1186,9 +1225,9 @@ impl Database {
         let mut ordering = vec![];
         if let Some(order) = &q.order_by {
             require(order.interpolate.is_none(), "unsupported ordering")?;
-            for e in &order.exprs {
+            for e in order.expressions() {
                 require(
-                    e.nulls_first.is_none() && e.with_fill.is_none(),
+                    e.options.nulls_first.is_none() && e.with_fill.is_none(),
                     "unsupported ordering options",
                 )?;
                 let expr = positions::unwrap(&e.expr);
@@ -1259,7 +1298,7 @@ impl Database {
                     },
                     _ => None,
                 };
-                ordering.push((i, e.asc.unwrap_or(true), ranks));
+                ordering.push((i, e.options.sort != Some(OrderBySort::Desc), ranks));
             }
         }
         // Resolve expressions and consume pagination parameters even for
@@ -1399,18 +1438,33 @@ pub(super) fn page_bounds(q: &Query, args: &mut Args) -> Result<(usize, usize)> 
         Num(v) if v >= 0 => Ok(usize::try_from(v).unwrap_or(usize::MAX)),
         _ => Err("invalid LIMIT or OFFSET".to_string()),
     };
-    let limit = q
-        .limit
-        .as_ref()
-        .map(&mut bound)
-        .transpose()?
-        .unwrap_or(usize::MAX);
-    let offset = q
-        .offset
-        .as_ref()
-        .map(|o| bound(&o.value))
-        .transpose()?
-        .unwrap_or(0);
+    use sqlparser::ast::LimitClause;
+    let (limit, offset) = match &q.limit_clause {
+        None => return Ok((usize::MAX, 0)),
+        Some(LimitClause::OffsetCommaLimit { offset, limit }) => {
+            let offset = bound(offset)?;
+            return Ok((bound(limit)?, offset));
+        }
+        Some(LimitClause::LimitOffset {
+            limit,
+            offset,
+            limit_by,
+        }) => {
+            require(limit_by.is_empty(), "unsupported LIMIT BY")?;
+            (
+                limit
+                    .as_ref()
+                    .map(&mut bound)
+                    .transpose()?
+                    .unwrap_or(usize::MAX),
+                offset
+                    .as_ref()
+                    .map(|o| bound(&o.value))
+                    .transpose()?
+                    .unwrap_or(0),
+            )
+        }
+    };
     Ok((limit, offset))
 }
 pub(super) fn paginate(q: &Query, args: &mut Args, results: &mut Vec<Row>) -> Result<()> {

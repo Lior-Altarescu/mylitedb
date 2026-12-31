@@ -20,7 +20,7 @@ pub(super) fn parent(schema: &str, name: &ObjectName) -> Result<String> {
     let local = table_name(name)?;
     Ok(key(
         if name.0.len() == 2 {
-            &name.0[0].value
+            &name.0[0].as_ident().expect("MySQL identifier").value
         } else {
             schema
         },
@@ -158,7 +158,7 @@ impl Database {
     ) -> Result<String> {
         let name = table_name(n)?;
         let schema = if n.0.len() == 2 {
-            &n.0[0].value
+            &n.0[0].as_ident().expect("MySQL identifier").value
         } else {
             self.schema()
         };
@@ -189,9 +189,11 @@ impl Database {
             return false;
         }
         let name = match stmt {
-            Statement::AlterTable { name, .. } => name,
+            Statement::AlterTable(sqlparser::ast::AlterTable { name, .. }) => name,
             Statement::CreateIndex(i) => &i.table_name,
-            Statement::Truncate { table_names, .. } if table_names.len() == 1 => {
+            Statement::Truncate(sqlparser::ast::Truncate { table_names, .. })
+                if table_names.len() == 1 =>
+            {
                 &table_names[0].name
             }
             _ => return false,
@@ -206,7 +208,7 @@ impl Database {
             || !matches!(
                 stmt,
                 Statement::Insert(_)
-                    | Statement::Update { .. }
+                    | Statement::Update(_)
                     | Statement::Delete(_)
                     | Statement::Query(_)
             )

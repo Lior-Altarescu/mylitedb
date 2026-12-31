@@ -126,14 +126,14 @@ impl State {
             program::Command::Sql(stmt, _) => matches!(
                 stmt,
                 Insert(_)
-                    | Update { .. }
+                    | Update(_)
                     | Delete(_)
-                    | Truncate { .. }
+                    | Truncate(_)
                     | CreateTable(_)
-                    | AlterTable { .. }
+                    | AlterTable(_)
                     | Drop { .. }
                     | CreateIndex(_)
-                    | CreateView { .. }
+                    | CreateView(_)
                     | CreateDatabase { .. }
             ),
             program::Command::Admin(t) => account_change(t),

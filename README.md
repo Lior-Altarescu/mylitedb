@@ -15,6 +15,17 @@ Start a temporary database from Node.js, connect your application with `mysql2`,
 
 If you only need SQL, run the same Rust engine inside Node.js or a browser with WebAssembly. Load your fixtures once and call `fork()` to give each test an independent copy.
 
+## Try two checkout tests
+
+A bookstore has five copies in stock. Each test forks the same seed database and tries one conditional update. The second test can run first and get the same result.
+
+| Requested | Stock in test copy | Stock in seed |
+| ---: | ---: | ---: |
+| 2 | 3 | 5 |
+| 7 | 5 · insufficient stock | 5 |
+
+Run `node --test examples/stock.test.mjs` from a checkout with Node 24. [Read the test](https://github.com/Lior-Altarescu/mylitedb/blob/main/examples/stock.test.mjs) · [Try forks in the browser](https://lior-altarescu.github.io/mylitedb/tools/forks/) · [Review schema changes with SQL DDL Kit](https://lior-altarescu.github.io/sql-ddl-kit/)
+
 ## See it in action
 
 MyLiteDB is an embedded, MySQL-compatible database for Node.js and browsers. See how to run SQL in memory, connect with `mysql2`, isolate parallel tests, and promote a local replica.
@@ -258,6 +269,8 @@ A fork shares unchanged data with its seed. Writes copy the affected tree paths.
 - [Release history](https://github.com/Lior-Altarescu/mylitedb/releases)
 
 ## Contributing
+
+Start with the [bookstore test exercise](https://lior-altarescu.github.io/mylitedb/CONTRIBUTING.html#first-contribution). If you want to come back to the examples, [star MyLiteDB on GitHub](https://github.com/Lior-Altarescu/mylitedb).
 
 To test the latest `main` build without Rust, open a successful [build on GitHub Actions](https://github.com/Lior-Altarescu/mylitedb/actions/workflows/build.yml?query=branch%3Amain), download the **npm-package** artifact and unzip it. In the extracted directory, run `npm install --save-dev ./mylitedb-*.tgz mysql2`. GitHub requires sign-in for artifact downloads. The Apple Silicon preview is cross-compiled on Intel macOS. Preview builds do not change the npm release.
 

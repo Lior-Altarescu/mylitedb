@@ -499,7 +499,9 @@ test("metadata preserves declared program names and distinguishes utf8mb4 from u
     assert.deepEqual(await s.query("SELECT TRIGGER_NAME FROM information_schema.triggers WHERE trigger_schema='d931'"), []);
     const [row] = await s.query("SELECT character_set_name FROM information_schema.columns WHERE table_schema='d931' AND column_name='c932'");
     assert.equal(row.character_set_name, "utf8mb3");
-    const [joined] = await s.query("SELECT c.CHARACTER_SET_NAME, t.TABLE_NAME FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY c JOIN information_schema.TABLES t ON c.COLLATION_NAME = t.TABLE_COLLATION WHERE t.TABLE_SCHEMA='d931'");
+    const [joined] = await s.query("SELECT c.CHARACTER_SET_NAME, t.TABLE_NAME, t.TABLE_COLLATION FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY c JOIN information_schema.TABLES t ON c.COLLATION_NAME = t.TABLE_COLLATION WHERE t.TABLE_SCHEMA='d931'");
+    assert.equal(joined.CHARACTER_SET_NAME, "utf8mb3");
+    assert.equal(joined.TABLE_COLLATION, "utf8mb3_general_ci");
     assert.equal(normalizeCharset(joined.CHARACTER_SET_NAME), normalizeCharset("utf8"));
     const [key] = await s.query(
       "SELECT CASE WHEN c.CHARACTER_SET_NAME='utf8mb3' THEN 'utf8' ELSE c.CHARACTER_SET_NAME END AS cs " +

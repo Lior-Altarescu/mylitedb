@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { normalizeCharset, withCluster, withServer } from 'mylitedb/testing';
+import { withCluster, withServer } from 'mylitedb/testing';
 
 const options = { version: '8.4', database: 'demo' };
 
@@ -39,11 +39,6 @@ export async function withDelayedReplica(check) {
     assert.equal((await replica.query("SHOW TABLES LIKE 'pending_write'")).length, 1);
     return result;
   }, { ...options, replicas: 1 });
-}
-
-// Apply before building a validation identifier. Keep raw SQL rows intact.
-export function validationRow(row) {
-  return { ...row, CHARSET_NAME: normalizeCharset(row.CHARSET_NAME, { utf8Alias: 'utf8' }) };
 }
 
 async function verify() {
@@ -87,15 +82,15 @@ async function verify() {
 
   await withServer(async server => {
     await server.query('CREATE TABLE labels (name VARCHAR(8) PRIMARY KEY) DEFAULT CHARSET=utf8');
-    const [row] = await server.query(`SELECT c.CHARACTER_SET_NAME AS CHARSET_NAME, t.TABLE_NAME
+    const [row] = await server.query(`SELECT c.CHARACTER_SET_NAME AS CHARSET_NAME, t.TABLE_NAME, t.TABLE_COLLATION
       FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY c
       JOIN information_schema.TABLES t ON c.COLLATION_NAME=t.TABLE_COLLATION
       WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='labels'`);
-    assert.deepEqual(validationRow(row), { CHARSET_NAME: 'utf8', TABLE_NAME: 'labels' });
+    assert.equal(row.TABLE_NAME, 'labels');
     assert.equal(row.CHARSET_NAME, 'utf8mb3');
-    assert.equal(validationRow({ CHARSET_NAME: 'utf8mb4' }).CHARSET_NAME, 'utf8mb4');
+    assert.equal(row.TABLE_COLLATION, 'utf8mb3_general_ci');
   }, options);
-  console.log('Verified charset normalization for validation');
+  console.log('Verified character set and table collation separately');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await verify();

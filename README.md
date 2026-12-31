@@ -1,4 +1,8 @@
-# MyLiteDB — In-memory MySQL for tests
+# MyLiteDB — In-memory MySQL-compatible database for Node.js and browser tests
+
+[SQL playground](https://lior-altarescu.github.io/mylitedb/tools/playground/) · [Try isolated forks](https://lior-altarescu.github.io/mylitedb/tools/forks/) · [SQL compatibility](https://lior-altarescu.github.io/mylitedb/tools/compatibility/) · [Tutorials](https://lior-altarescu.github.io/mylitedb/#tutorials) · [Comparisons](https://lior-altarescu.github.io/mylitedb/#compare)
+
+MyLiteDB implements a subset of MySQL for application tests.
 
 [![npm latest](https://img.shields.io/npm/v/mylitedb/latest?label=npm%20latest)](https://www.npmjs.com/package/mylitedb?activeTab=versions)
 [![npm downloads](https://img.shields.io/npm/dm/mylitedb)](https://www.npmjs.com/package/mylitedb)

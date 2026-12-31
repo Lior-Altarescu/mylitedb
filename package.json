@@ -2,7 +2,7 @@
   "name": "mylitedb",
   "version": "1.4.0-rc.1",
   "license": "MIT",
-  "description": "In-memory Rust database for testing a subset of MySQL SQL in Node and browsers",
+  "description": "In-memory MySQL-compatible database for Node.js and browser tests. Run a MySQL subset with WebAssembly or test mysql2 over TCP without Docker.",
   "exports": {
     ".": {
       "types": "./index.d.mts",
@@ -79,6 +79,19 @@
   "bugs": "https://github.com/Lior-Altarescu/mylitedb/issues",
   "keywords": [
     "mysql",
+    "mysql2",
+    "in-memory-database",
+    "embedded-database",
+    "database-testing",
+    "integration-testing",
+    "test-database",
+    "mysql-testing",
+    "sql",
+    "nodejs",
+    "typescript",
+    "webassembly",
+    "browser-database",
+    "replication",
     "in-memory",
     "wasm",
     "testing",

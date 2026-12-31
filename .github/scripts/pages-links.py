@@ -30,6 +30,8 @@ def check(site):
         if not path.startswith(BASE):
             continue
         target = site / (path[len(BASE):] or "index.html")
+        if target.is_dir():
+            target = target / "index.html"
         page = Anchors()
         page.feed(target.read_text())
         if not target.stat().st_size or (anchor and anchor not in page.ids):

@@ -147,6 +147,30 @@ test('the fixture contains five pens', async () => {
 
 For Jest or Vitest, use the test runner's own `test` import. If your setup already uses a container builder, see [MyLiteDBContainer](https://lior-altarescu.github.io/mylitedb/docs/testing-patterns.html#connect-an-application-with-mylitedbcontainer).
 
+### Isolate Vitest tests
+
+With Vitest 5.1.2 or a later 5.x release, import the optional fixture from `mylitedb/vitest`. Run this file in a Node environment. The first test that requests `db` initializes the seed. Every test gets its own embedded database fork, including concurrent tests. Vitest closes each fork after its test and the seed after the file.
+
+```js
+import { expect } from 'vitest';
+import { createMyLiteTest } from 'mylitedb/vitest';
+
+const test = createMyLiteTest({
+  seed: 'CREATE TABLE books (id INT PRIMARY KEY, stock INT); INSERT INTO books VALUES (1, 5);',
+});
+
+test.concurrent('reserve two copies', ({ db }) => {
+  db.query('UPDATE books SET stock = stock - 2 WHERE id = 1');
+  expect(db.query('SELECT stock FROM books').rows[0].stock).toBe(3);
+});
+
+test.concurrent('start with the original inventory', ({ db }) => {
+  expect(db.query('SELECT stock FROM books').rows[0].stock).toBe(5);
+});
+```
+
+The optional `seed` also accepts an async function that receives the seed database. Finish all setup before it returns. Omit it to start empty. For MySQL wire protocol clients, use `withServer` instead. The fixture uses the embedded engine and defaults to MySQL 8.4.
+
 ### TCP and replication
 
 Start a primary and two replicas. Pause one replica, insert a row on the primary, and check the replica before and after catch-up. Promote it only after replication finishes.

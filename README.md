@@ -33,6 +33,7 @@ MyLiteDB is an embedded, MySQL-compatible database for Node.js and browsers. See
   - [Server options](#server-options)
   - [Load a fixture and connect an application](#load-a-fixture-and-connect-an-application)
   - [TCP and replication](#tcp-and-replication)
+  - [Check replication and schema metadata](#check-replication-and-schema-metadata)
   - [Test with a reusable fixture](#test-with-a-reusable-fixture)
   - [Run a SQL file](#run-a-sql-file)
   - [Load SQL in a browser](#load-sql-in-a-browser)
@@ -164,6 +165,18 @@ For a cluster or a pair configured with SQL, import `isReadOnlyCoPrimary` from `
 If a monitor samples after one second, configure a longer delay such as `SOURCE_DELAY=3` and check `Seconds_Behind_Source` while the write is pending. Once the replica catches up, lag returns to zero even if `SQL_Delay` is still configured.
 
 The local cluster runs in one process. You can [configure independent servers with SQL](https://lior-altarescu.github.io/mylitedb/GUIDE.html#replication-between-test-servers), [follow a running MySQL source](https://lior-altarescu.github.io/mylitedb/GUIDE.html#following-a-running-mysql-source) or [replay additive migrations](https://lior-altarescu.github.io/mylitedb/GUIDE.html#replaying-additive-migrations).
+
+### Check replication and schema metadata
+
+MyLiteDB 1.10.0 includes a runnable monitoring example. After installing MyLiteDB and `mysql2`, run it from your project root with Node.js 22 or later.
+
+```sh
+node node_modules/mylitedb/examples/monitoring.mjs
+```
+
+The example starts disposable MySQL 8.4 test servers, checks both replication directions, observes lag and catch-up, and verifies the character set separately from the collation. It stops the servers when it finishes.
+
+If your application compares hostnames to detect co-primaries, see [how to check both server UUIDs](https://github.com/Lior-Altarescu/mylitedb/blob/main/docs/testing-patterns.md#how-do-i-identify-a-read-only-co-primary). The detector is an example you can adopt in your application. Installing MyLiteDB leaves your existing detector in place.
 
 ### Test with a reusable fixture
 

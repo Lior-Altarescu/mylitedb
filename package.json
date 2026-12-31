@@ -55,6 +55,8 @@
     "examples/stock.sql",
     "examples/run-file.mjs",
     "examples/fork.mjs",
+    "examples/detect-role.mjs",
+    "examples/monitoring.mjs",
     "live-results.txt",
     "bench.mjs",
     "tcp.mjs",

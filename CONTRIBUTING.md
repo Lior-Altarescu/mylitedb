@@ -2,6 +2,18 @@
 
 Fork the repository and open a pull request against main. Include a minimal SQL or client example, the MySQL release and the observed and expected results. Use only synthetic data. Read the [conduct policy](CODE_OF_CONDUCT.md) and [private reporting guidance](SECURITY.md).
 
+## First contribution
+
+From a fresh checkout with Node 24, run the embedded bookstore test. It uses the checked-in WebAssembly build, so you can try it before installing Rust.
+
+```sh
+node --test examples/stock.test.mjs
+```
+
+Both cases should pass. In `examples/stock.test.mjs`, add the boundary case `[5, 0]` to the list of quantity and expected stock pairs. Verify that ordering exactly five leaves zero in the test copy and five in the seed. Run the file again and include the three test results in your PR. If you change the Rust engine, rebuild before relying on these results.
+
+## Full development checks
+
 Use Node 24, Rust and the locked Cargo workspace. Start with these checks.
 
 ```sh

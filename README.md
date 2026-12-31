@@ -15,6 +15,17 @@ Start a temporary database from Node.js, connect your application with `mysql2`,
 
 If you only need SQL, run the same Rust engine inside Node.js or a browser with WebAssembly. Load your fixtures once and call `fork()` to give each test an independent copy.
 
+## Try two checkout tests
+
+A bookstore has five copies in stock. Each test forks the same seed database and tries one conditional update. The second test can run first and get the same result.
+
+| Requested | Stock in test copy | Stock in seed |
+| ---: | ---: | ---: |
+| 2 | 3 | 5 |
+| 7 | 5 · insufficient stock | 5 |
+
+Run `node --test examples/stock.test.mjs` from a checkout with Node 24. [Read the test](https://github.com/Lior-Altarescu/mylitedb/blob/main/examples/stock.test.mjs) · [Try forks in the browser](https://lior-altarescu.github.io/mylitedb/tools/forks/) · [Review schema changes with SQL DDL Kit](https://lior-altarescu.github.io/sql-ddl-kit/)
+
 ## See it in action
 
 MyLiteDB is an embedded, MySQL-compatible database for Node.js and browsers. See how to run SQL in memory, connect with `mysql2`, isolate parallel tests, and promote a local replica.
@@ -32,7 +43,9 @@ MyLiteDB is an embedded, MySQL-compatible database for Node.js and browsers. See
   - [Start a server](#start-a-server)
   - [Server options](#server-options)
   - [Load a fixture and connect an application](#load-a-fixture-and-connect-an-application)
+  - [Isolate Vitest tests](#isolate-vitest-tests)
   - [TCP and replication](#tcp-and-replication)
+  - [Check replication and schema metadata](#check-replication-and-schema-metadata)
   - [Test with a reusable fixture](#test-with-a-reusable-fixture)
   - [Run a SQL file](#run-a-sql-file)
   - [Load SQL in a browser](#load-sql-in-a-browser)
@@ -67,6 +80,7 @@ Use `mylitedb@next` to follow prereleases. The examples below use ES modules and
 | --- | --- | --- |
 | Use my existing MySQL client or ORM | `mylitedb/server` | `await MyLiteDBServer.start()` |
 | Start and clean up a server for one test | `mylitedb/testing` | `withServer()` |
+| Give each Vitest test an isolated database | `mylitedb/vitest` | `createMyLiteTest({ seed })` |
 | Test replication or failover | `mylitedb/testing` | `withCluster()` |
 | Run SQL in Node.js without a socket | `mylitedb` | `new MyLiteDB()` |
 | Run SQL in a browser | `mylitedb/browser` | `await initMyLiteDB()` |
@@ -135,6 +149,32 @@ test('the fixture contains five pens', async () => {
 
 For Jest or Vitest, use the test runner's own `test` import. If your setup already uses a container builder, see [MyLiteDBContainer](https://lior-altarescu.github.io/mylitedb/docs/testing-patterns.html#connect-an-application-with-mylitedbcontainer).
 
+### Isolate Vitest tests
+
+Install the optional peer with `npm install --save-dev vitest@^5.1.2`. Save the example as `checkout.test.mjs` and run `npx vitest run checkout.test.mjs`.
+
+With Vitest 5.1.2 or a later 5.x release, import the optional fixture from `mylitedb/vitest`. Run this file in a Node environment. The first test that requests `db` initializes the seed. Every test gets its own embedded database fork, including concurrent tests. Vitest closes each fork after its test and the seed after the file.
+
+```js
+import { expect } from 'vitest';
+import { createMyLiteTest } from 'mylitedb/vitest';
+
+const test = createMyLiteTest({
+  seed: 'CREATE TABLE books (id INT PRIMARY KEY, stock INT); INSERT INTO books VALUES (1, 5);',
+});
+
+test.concurrent('reserve two copies', ({ db }) => {
+  db.query('UPDATE books SET stock = stock - 2 WHERE id = 1');
+  expect(db.query('SELECT stock FROM books').rows[0].stock).toBe(3);
+});
+
+test.concurrent('start with the original inventory', ({ db }) => {
+  expect(db.query('SELECT stock FROM books').rows[0].stock).toBe(5);
+});
+```
+
+The optional `seed` also accepts an async function that receives the seed database. Finish all setup before it returns. Omit it to start empty. For MySQL wire protocol clients, use `withServer` instead. The fixture uses the embedded engine and defaults to MySQL 8.4.
+
 ### TCP and replication
 
 Start a primary and two replicas. Pause one replica, insert a row on the primary, and check the replica before and after catch-up. Promote it only after replication finishes.
@@ -164,6 +204,18 @@ For a cluster or a pair configured with SQL, import `isReadOnlyCoPrimary` from `
 If a monitor samples after one second, configure a longer delay such as `SOURCE_DELAY=3` and check `Seconds_Behind_Source` while the write is pending. Once the replica catches up, lag returns to zero even if `SQL_Delay` is still configured.
 
 The local cluster runs in one process. You can [configure independent servers with SQL](https://lior-altarescu.github.io/mylitedb/GUIDE.html#replication-between-test-servers), [follow a running MySQL source](https://lior-altarescu.github.io/mylitedb/GUIDE.html#following-a-running-mysql-source) or [replay additive migrations](https://lior-altarescu.github.io/mylitedb/GUIDE.html#replaying-additive-migrations).
+
+### Check replication and schema metadata
+
+MyLiteDB 1.10.0 includes a runnable monitoring example. After installing MyLiteDB and `mysql2`, run it from your project root with Node.js 22 or later.
+
+```sh
+node node_modules/mylitedb/examples/monitoring.mjs
+```
+
+The example starts disposable MySQL 8.4 test servers, checks both replication directions, observes lag and catch-up, and verifies the character set separately from the collation. It stops the servers when it finishes.
+
+If your application compares hostnames to detect co-primaries, see [how to check both server UUIDs](https://lior-altarescu.github.io/mylitedb/docs/testing-patterns.html#how-do-i-identify-a-read-only-co-primary). The detector is an example you can adopt in your application. Installing MyLiteDB leaves your existing detector in place.
 
 ### Test with a reusable fixture
 
@@ -245,6 +297,8 @@ A fork shares unchanged data with its seed. Writes copy the affected tree paths.
 - [Release history](https://github.com/Lior-Altarescu/mylitedb/releases)
 
 ## Contributing
+
+Start with the [bookstore test exercise](https://lior-altarescu.github.io/mylitedb/CONTRIBUTING.html#first-contribution). If you want to come back to the examples, [star MyLiteDB on GitHub](https://github.com/Lior-Altarescu/mylitedb).
 
 To test the latest `main` build without Rust, open a successful [build on GitHub Actions](https://github.com/Lior-Altarescu/mylitedb/actions/workflows/build.yml?query=branch%3Amain), download the **npm-package** artifact and unzip it. In the extracted directory, run `npm install --save-dev ./mylitedb-*.tgz mysql2`. GitHub requires sign-in for artifact downloads. The Apple Silicon preview is cross-compiled on Intel macOS. Preview builds do not change the npm release.
 

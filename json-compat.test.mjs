@@ -5,7 +5,7 @@ import { withServer } from "mylitedb/testing";
 const options = { executable: process.env.MYLITEDB_TEST_BINARY };
 const docs = (name, check) => test(name, () => withServer(async server => {
   const q = sql => server.query(sql);
-  await q("CREATE TABLE docs (id INT PRIMARY KEY, entity JSON)");
+  await q("CREATE TABLE docs (id INT PRIMARY KEY, data JSON)");
   await q(`INSERT INTO docs VALUES (1,'{"int":3,"arr":[7,8],"_revision":2}'),
     (2,'{"int":5,"arr":["7",[7]]}'), (3,'{}')`);
   await check(q);
@@ -25,25 +25,25 @@ test("SET NAMES is available to readers without granting administrative rights",
   }, options));
 
 docs("MEMBER OF distinguishes JSON strings, numbers and nested arrays", async q => {
-  assert.deepEqual(await q("SELECT id FROM docs WHERE 7 MEMBER OF(JSON_EXTRACT(entity,'$.arr[*]'))"), [{id:1}]);
-  assert.deepEqual(await q("SELECT id FROM docs WHERE '7' MEMBER OF(JSON_EXTRACT(entity,'$.arr')) AND id>1"), [{id:2}]);
+  assert.deepEqual(await q("SELECT id FROM docs WHERE 7 MEMBER OF(JSON_EXTRACT(data,'$.arr[*]'))"), [{id:1}]);
+  assert.deepEqual(await q("SELECT id FROM docs WHERE '7' MEMBER OF(JSON_EXTRACT(data,'$.arr')) AND id>1"), [{id:2}]);
   assert.deepEqual(await q("SELECT 3+4 MEMBER OF('[7]') AS found, NULL MEMBER OF('[]') AS absent"), [{found:1, absent:null}]);
 });
 
 docs("aggregate arguments accept JSON expressions and skip missing paths", async q => {
-  const n = "CAST(JSON_EXTRACT(entity,'$.int') AS SIGNED)";
+  const n = "CAST(JSON_EXTRACT(data,'$.int') AS SIGNED)";
   const [row] = await q(`SELECT SUM(${n}) AS total, AVG(${n}) AS mean, COUNT(DISTINCT ${n}) AS n FROM docs`);
   assert.deepEqual([Number(row.total), Number(row.mean), row.n], [8,4,2]);
   assert.deepEqual(await q(`SELECT SUM(${n}) AS total FROM docs WHERE id=3`), [{total:null}]);
 });
 
 docs("JSON arithmetic stores a numeric revision", async q => {
-  await q("UPDATE docs SET entity=JSON_SET(entity,'$._revision',CAST((JSON_EXTRACT(entity,'$._revision')+1) AS UNSIGNED)) WHERE id=1");
-  assert.equal((await q("SELECT entity FROM docs WHERE id=1"))[0].entity._revision, 3);
+  await q("UPDATE docs SET data=JSON_SET(data,'$._revision',CAST((JSON_EXTRACT(data,'$._revision')+1) AS UNSIGNED)) WHERE id=1");
+  assert.equal((await q("SELECT data FROM docs WHERE id=1"))[0].data._revision, 3);
 });
 
 docs("UPDATE IGNORE recognizes the modifier and skips duplicate keys", async q => {
-  await q("UPDATE IGNORE docs SET entity=entity WHERE id=1");
+  await q("UPDATE IGNORE docs SET data=data WHERE id=1");
   await q("UPDATE IGNORE docs SET id=2 WHERE id=1");
   assert.deepEqual(await q("SELECT id FROM docs ORDER BY id"), [{id:1},{id:2},{id:3}]);
   await assert.rejects(q("UPDATE docs SET id=2 WHERE id=1"), {errno:1062});
@@ -55,9 +55,9 @@ docs("DELETE IGNORE respects the predicate", async q => {
 });
 
 docs("parenthesized SELECT retains WHERE and LIMIT", async q => {
-  const rows = await q("(SELECT entity FROM docs WHERE id=1 AND JSON_UNQUOTE(JSON_EXTRACT(entity,'$.int'))='3' LIMIT 1);");
+  const rows = await q("(SELECT data FROM docs WHERE id=1 AND JSON_UNQUOTE(JSON_EXTRACT(data,'$.int'))='3' LIMIT 1);");
   assert.equal(rows.length,1);
-  assert.equal(rows[0].entity.int,3);
+  assert.equal(rows[0].data.int,3);
 });
 
 docs("IGNORE skips only rows that violate foreign keys", async q => {
@@ -95,7 +95,7 @@ docs("JSON_OVERLAPS compares complete elements and shared key-value pairs", asyn
     const [row] = await q(`SELECT JSON_OVERLAPS('${a}','${b}') AS x, JSON_OVERLAPS('${b}','${a}') AS y`);
     assert.deepEqual(row, {x:want, y:want});
   }
-  assert.deepEqual(await q("SELECT id FROM docs WHERE JSON_OVERLAPS(JSON_EXTRACT(entity,'$.arr'), JSON_ARRAY(8,9))"), [{id:1}]);
+  assert.deepEqual(await q("SELECT id FROM docs WHERE JSON_OVERLAPS(JSON_EXTRACT(data,'$.arr'), JSON_ARRAY(8,9))"), [{id:1}]);
   assert.deepEqual(await q("SELECT JSON_OVERLAPS('[]',NULL) AS x"), [{x:null}]);
   await assert.rejects(q("SELECT JSON_OVERLAPS('bad','[]')"), {errno:3141});
 });

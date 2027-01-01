@@ -1610,10 +1610,10 @@ Text prefix indexes such as `CREATE TABLE t (d LONGTEXT, INDEX i (d(50)))` use c
 A composite index can combine ordinary columns and expressions, including one array cast. For example,
 
 ```sql
-CREATE TABLE inventory (
-  tenant_id INT NOT NULL,
-  entity JSON,
-  KEY item_codes (tenant_id, (CAST(JSON_EXTRACT(entity, '$.items[*].code') AS CHAR(5) ARRAY)))
+CREATE TABLE sample_rows (
+  id SMALLINT UNSIGNED NOT NULL,
+  data JSON,
+  KEY item_codes (id, (CAST(JSON_EXTRACT(data, '$.items[*].code') AS CHAR(8) ARRAY)))
 );
 ```
 

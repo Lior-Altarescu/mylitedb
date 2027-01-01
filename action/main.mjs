@@ -16,7 +16,10 @@ const env = process.env;
 // A local invocation has no command processor and must never print a secret.
 function mask(value) {
   if (env.GITHUB_ACTIONS !== "true") return;
-  const encoded = value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+  const encoded = value
+    .replaceAll("%", "%25")
+    .replaceAll("\r", "%0D")
+    .replaceAll("\n", "%0A");
   process.stdout.write("::add-mask::" + encoded + "\n");
 }
 

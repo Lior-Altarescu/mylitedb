@@ -26,17 +26,25 @@ delete env.DATABASE_URL;
 const run = (file, extra) =>
   execFileSync(process.execPath, ["action/" + file + ".mjs"], {
     env: { ...env, ...extra },
-    stdio: "ignore",
+    stdio: ["ignore", "pipe", "ignore"],
+    encoding: "utf8",
   });
 try {
   assert.throws(() => run("main", { INPUT_DATABASE: "bad\nvalue" }));
   assert.throws(() => run("main", { INPUT_PORT: "65536" }));
-  run("main", { "INPUT_MYSQL-VERSION": "9.7" });
+  const log = run("main", {
+    "INPUT_MYSQL-VERSION": "9.7",
+    GITHUB_ACTIONS: "false",
+  });
   const instance = readFileSync(env.GITHUB_STATE, "utf8").trim().slice(4);
   try {
     const url = readFileSync(env.GITHUB_OUTPUT, "utf8")
       .match(/^url=(.+)$/m)[1]
       .trim();
+    assert(
+      !log.includes(new URL(url).password),
+      "Local logs must omit the password",
+    );
     const other = await mysql.createConnection(url);
     try {
       assert.equal(other.config.database, "test_db");

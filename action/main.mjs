@@ -12,6 +12,14 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { install } from "./install.mjs";
 
 const env = process.env;
+// Register generated values with the runner before writing step outputs.
+// A local invocation has no command processor and must never print a secret.
+function mask(value) {
+  if (env.GITHUB_ACTIONS !== "true") return;
+  const encoded = value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+  process.stdout.write("::add-mask::" + encoded + "\n");
+}
+
 async function start() {
   const version = env["INPUT_MYSQL-VERSION"] || "8.4";
   const database = env.INPUT_DATABASE || "test_db";
@@ -40,7 +48,7 @@ async function start() {
   const dir = await mkdtemp(join(env.RUNNER_TEMP, "mylitedb-"));
   const user = "root";
   const password = randomBytes(24).toString("hex");
-  console.log("::add-mask::" + password);
+  mask(password);
   let child;
   try {
     await install(dir);
@@ -90,7 +98,7 @@ async function start() {
       port +
       "/" +
       database;
-    console.log("::add-mask::" + url);
+    mask(url);
     await appendFile(env.GITHUB_STATE, "dir=" + dir + "\n");
     for (const [key, value] of Object.entries({
       host,

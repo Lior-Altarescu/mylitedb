@@ -29,8 +29,8 @@ fn reflect_index_order_and_defaults() {
 #[test]
 fn binary_and_json_generated_values() {
     let mut db = Database::new();
-    db.execute("CREATE TABLE t(id BINARY(2), entity JSON, n BIGINT UNSIGNED AS (entity -> '$.x') STORED, v VARCHAR(100) AS (entity->>'$._id'), z BINARY(4) DEFAULT 0, b DECIMAL(6,2) DEFAULT X'20')",&[]).unwrap();
-    db.execute(r#"INSERT INTO t(id,entity) VALUES (UNHEX('ff'),'{"x":1,"_id":"a"}'),(UNHEX('aa'),'{"x":2,"_id":"b"}')"#,&[]).unwrap();
+    db.execute("CREATE TABLE t(id BINARY(2), data JSON, n BIGINT UNSIGNED AS (data -> '$.x') STORED, v VARCHAR(100) AS (data->>'$._id'), z BINARY(4) DEFAULT 0, b DECIMAL(6,2) DEFAULT X'20')",&[]).unwrap();
+    db.execute(r#"INSERT INTO t(id,data) VALUES (UNHEX('ff'),'{"x":1,"_id":"a"}'),(UNHEX('aa'),'{"x":2,"_id":"b"}')"#,&[]).unwrap();
     let q = db
         .execute(
             "SELECT HEX(id) AS h,n,v,HEX(z) AS z, b FROM t ORDER BY n",

@@ -551,15 +551,15 @@ test("two replicas expose independent receiver, applier, lag and read-only sourc
 
 test("generated JSON column DDL is canonical and can be replayed", () =>
   withServer(async s => {
-    await s.query("CREATE TABLE docs (entity JSON, entity_id VARCHAR(36) CHARACTER SET latin1 COLLATE latin1_general_cs GENERATED ALWAYS AS (entity ->> '$._id') STORED NOT NULL)");
+    await s.query("CREATE TABLE docs (data JSON, code CHAR(24) CHARACTER SET latin1 COLLATE latin1_general_cs GENERATED ALWAYS AS (data ->> '$.code') STORED NOT NULL)");
     const ddl = async () => (await s.query("SHOW CREATE TABLE docs"))[0]["Create Table"];
     const sql = await ddl();
-    assert.ok(sql.includes("`entity_id` varchar(36) CHARACTER SET latin1 COLLATE latin1_general_cs GENERATED ALWAYS AS (json_unquote(json_extract(`entity`,_utf8mb4'$._id'))) STORED NOT NULL"), sql);
+    assert.ok(sql.includes("`code` char(24) CHARACTER SET latin1 COLLATE latin1_general_cs GENERATED ALWAYS AS (json_unquote(json_extract(`data`,_utf8mb4'$.code'))) STORED NOT NULL"), sql);
     await s.query("DROP TABLE docs");
     await s.query(sql);
     assert.equal(await ddl(), sql);
-    await s.query("INSERT INTO docs(entity) VALUES (?)", [JSON.stringify({_id: "abc"})]);
-    assert.deepEqual(await s.query("SELECT entity_id FROM docs"), [{entity_id: "abc"}]);
+    await s.query("INSERT INTO docs(data) VALUES (?)", [JSON.stringify({code: "abc"})]);
+    assert.deepEqual(await s.query("SELECT code FROM docs"), [{code: "abc"}]);
   }, options));
 
 test("trailing REMOVE PARTITIONING rebuilds keys and columns atomically", () =>

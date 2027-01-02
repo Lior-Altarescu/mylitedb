@@ -39,7 +39,7 @@ jobs:
       - uses: Lior-Altarescu/mylitedb@action-v1
         id: db
         with:
-          mysql-version: '8.4'
+          mysql-version: '26.10'
           database: test_db
       - run: npm test
         env:

@@ -18,6 +18,51 @@ Start a temporary database from Node.js, connect your application with `mysql2`,
 
 If you only need SQL, run the same Rust engine inside Node.js or a browser with WebAssembly. Load your fixtures once and call `fork()` to give each test an independent copy.
 
+## GitHub Action
+
+Start a MySQL-compatible database for a test job without Docker. The Action downloads
+[MyLiteDB 1.11.0](https://github.com/Lior-Altarescu/mylitedb/releases/tag/v1.11.0)
+from npm, verifies the archive against a pinned SHA-512 digest, and waits for SQL
+initialization. It stops the server and removes its temporary files after the job.
+
+```yaml
+name: Database tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci
+      - uses: Lior-Altarescu/mylitedb@action-v1
+        id: db
+        with:
+          mysql-version: '8.4'
+          database: test_db
+      - run: npm test
+        env:
+          DATABASE_URL: ${{ steps.db.outputs.url }}
+```
+
+Use a Linux, Windows or macOS hosted runner with `tar` and access to
+`registry.npmjs.org`. Tests must connect from the runner itself. The Action
+binds to `127.0.0.1` and generates a masked password for each instance.
+
+| Input | Default | Use |
+| --- | --- | --- |
+| `mysql-version` | `'8.4'` | Choose a compatibility profile from `'8.4'`, `'9.7'`, `'26.7'` or `'26.10'`. |
+| `database` | `test_db` | Use up to 64 ASCII letters, digits and underscores, starting with a letter or underscore. |
+| `port` | `0` | Let the runner pick a free port or request a specific one. |
+| `init-file` | omitted | Load a trusted UTF-8 `.sql` file relative to the checkout, for example `test/seed.sql`. |
+
+The step exposes `url`, `host`, `port`, `database`, `user` and `password`.
+Pass outputs through step environment variables within the same job.
+Avoid logging credentials or using production data. For a reproducible workflow,
+pin the Action to the full commit SHA from its release. Action tags are independent
+of the npm package version.
+
 ## Try two checkout tests
 
 A bookstore has five copies in stock. Each test forks the same seed database and tries one conditional update. The second test can run first and get the same result.

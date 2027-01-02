@@ -8,6 +8,9 @@ MyLiteDB implements a subset of MySQL for application tests.
 [![npm downloads](https://img.shields.io/npm/dm/mylitedb)](https://www.npmjs.com/package/mylitedb)
 [![TypeScript](https://img.shields.io/badge/TypeScript-types_included-3178c6)](https://github.com/Lior-Altarescu/mylitedb/blob/main/index.d.mts)
 [![License](https://img.shields.io/badge/license-MIT-168565)](https://github.com/Lior-Altarescu/mylitedb/blob/main/LICENSE)
+[![Build and test MyLiteDB](https://github.com/Lior-Altarescu/mylitedb/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/Lior-Altarescu/mylitedb/actions/workflows/build.yml)
+[![MySQL differential tests](https://github.com/Lior-Altarescu/mylitedb/actions/workflows/differential.yml/badge.svg?branch=main)](https://github.com/Lior-Altarescu/mylitedb/actions/workflows/differential.yml)
+[![Vitest fixture](https://img.shields.io/badge/Vitest-isolated_fixtures-168565)](#isolate-vitest-tests)
 
 **[Documentation →](https://lior-altarescu.github.io/mylitedb/)** · [Quick start](https://lior-altarescu.github.io/mylitedb/GUIDE.html#quick-start) · [Contributing](https://lior-altarescu.github.io/mylitedb/CONTRIBUTING.html) · [Release policy](https://lior-altarescu.github.io/mylitedb/RELEASE.html) · [Security](https://lior-altarescu.github.io/mylitedb/SECURITY.html)
 
